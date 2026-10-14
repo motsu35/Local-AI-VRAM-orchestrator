@@ -1,0 +1,134 @@
+"""llama-server model presets (--models-preset INI) and the models it can serve (--models-dir).
+
+The file is kept as text: each section's body is edited as-is, so comments survive.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .config import LLAMA_PRESETS_PATH, ServiceConfig
+
+DEFAULTS = "*"
+_SECTION = re.compile(r"^\s*\[(.+)\]\s*$")
+# Same rules as llama.cpp common/preset.cpp
+_DRAFT_PREFIXES = ("mtp-", "dspark-", "dflash-")
+
+
+@dataclass
+class Presets:
+    header: str = "version = 1\n"
+    # Section name -> body text (the lines after "[name]", comments included).
+    sections: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def parse(cls, text: str) -> Presets:
+        header: list[str] = []
+        sections: dict[str, list[str]] = {}
+        current = header
+        for line in text.splitlines():
+            if m := _SECTION.match(line):
+                current = sections.setdefault(m.group(1).strip(), [])
+            else:
+                current.append(line)
+        return cls(
+            header="\n".join(header).strip("\n") + "\n",
+            sections={name: "\n".join(lines).strip("\n") for name, lines in sections.items()},
+        )
+
+    @classmethod
+    def load(cls, path: Path) -> Presets:
+        try:
+            return cls.parse(path.read_text())
+        except FileNotFoundError:
+            return cls(sections={DEFAULTS: ""})
+
+    def dumps(self) -> str:
+        parts = [self.header.strip("\n")]
+        for name, body in self.sections.items():
+            # An override with nothing left in it is dropped; the defaults section always stays.
+            if name != DEFAULTS and not body.strip():
+                continue
+            parts.append(f"[{name}]\n{body.strip(chr(10))}".rstrip())
+        return "\n\n".join(p for p in parts if p) + "\n"
+
+    def save(self, path: Path) -> None:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(self.dumps())
+        tmp.replace(path)
+
+
+def options(body: str) -> dict[str, str]:
+    """key -> value for the non-comment lines of a section body."""
+    out = {}
+    for line in body.splitlines():
+        line = line.strip()
+        if line and line[0] not in ";#" and "=" in line:
+            key, value = line.split("=", 1)
+            out[key.strip()] = value.strip()
+    return out
+
+
+def inherited(defaults: str, override: str) -> dict[str, str]:
+    """Default options a model gets because its override does not set them."""
+    own = options(override)
+    return {k: v for k, v in options(defaults).items() if k not in own}
+
+
+def _arg(argv: list[str], flag: str) -> str | None:
+    for i, a in enumerate(argv):
+        if a == flag and i + 1 < len(argv):
+            return argv[i + 1]
+        if a.startswith(flag + "="):
+            return a.split("=", 1)[1]
+    return None
+
+
+def _resolve(svc: ServiceConfig, value: str) -> Path:
+    p = Path(os.path.expanduser(value))
+    if not p.is_absolute() and svc.cwd:
+        p = Path(os.path.expanduser(svc.cwd)) / p
+    return p
+
+
+def preset_path(svc: ServiceConfig | None) -> Path:
+    value = _arg(svc.argv(), "--models-preset") if svc else None
+    return _resolve(svc, value) if value else LLAMA_PRESETS_PATH
+
+
+def models_dir(svc: ServiceConfig | None) -> Path | None:
+    value = _arg(svc.argv(), "--models-dir") if svc else None
+    return _resolve(svc, value) if value else None
+
+
+def _is_companion(fname: str) -> bool:
+    return "mmproj" in fname or fname.startswith(_DRAFT_PREFIXES)
+
+
+def model_names(directory: Path | None) -> list[str]:
+    """Model names llama-server derives from --models-dir (file names only, nothing is opened).
+
+    A .gguf directly in the folder is named after its file without ".gguf"; a subfolder
+    holding a model .gguf is one model named after the subfolder.
+    """
+    if directory is None:
+        return []
+    names = []
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return []
+    for entry in entries:
+        if entry.is_dir():
+            try:
+                files = [e.name for e in os.scandir(entry.path) if e.is_file()]
+            except OSError:
+                continue
+            if any(f.endswith(".gguf") and not _is_companion(f) for f in files):
+                names.append(entry.name)
+        elif entry.is_file() and entry.name.endswith(".gguf") and not _is_companion(entry.name):
+            names.append(entry.name.replace(".gguf", ""))
+    return sorted(names, key=str.lower)

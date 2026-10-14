@@ -1,0 +1,391 @@
+"""Decides which service may load into VRAM next.
+
+Pure logic with no I/O: the orchestrator feeds in observations (GPU snapshot, per-service
+VRAM usage, busy state) and plugin requests, and executes the actions returned by `tick()`.
+Not thread-safe; the caller serializes access.
+
+Rules:
+- Requests are served first come, first served.
+- A later request may skip the line if it fits in free VRAM right now.
+- Once the effective head of the queue is forced or has waited `starvation_seconds`,
+  nothing may skip ahead of it.
+- When the head does not fit, other services are asked to unload (idle ones first). A
+  graceful unload waits for the service's current job to finish.
+- Services idle longer than their idle_timeout are asked to unload.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+MiB = 1024**2
+# Usage above the service's baseline (CUDA context etc.) that counts as "a model is loaded".
+LOADED_THRESHOLD = 300 * MiB
+# Cap for a process's unreclaimable baseline when it has never been seen unloaded.
+DEFAULT_BASELINE = 700 * MiB
+REQUEST_EXPIRY = 20.0  # seconds without a poll before a plugin request is dropped
+GRANT_EXPIRY = 60.0  # seconds a grant waits to be collected by a poll
+RESERVATION_TTL = 120.0  # seconds a grant is reserved before the load shows up in usage
+UNLOAD_TIMEOUT = 90.0  # seconds to wait for an unload to show up in usage
+RETRY_AFTER = 1.0
+
+
+@dataclass
+class ServiceState:
+    id: str
+    idle_timeout: int = 0
+    # Comfy-style services queue the unload themselves until the current job is done,
+    # so a graceful unload can be sent right away instead of waiting for idle.
+    defers_unload: bool = False
+    running: bool = False
+    busy: bool = False
+    usage: int = 0
+    floor: int | None = None  # lowest usage seen since the process started
+    last_active: float = 0.0
+    unload: str | None = None  # None, "graceful" or "force"
+    unload_reason: str = ""
+    unload_sent_at: float | None = None
+    priority_next: bool = False
+
+    @property
+    def baseline(self) -> int:
+        floor = self.floor if self.floor is not None else self.usage
+        return min(floor, DEFAULT_BASELINE)
+
+    @property
+    def held(self) -> int:
+        """VRAM this service could give back by unloading its models."""
+        return max(0, self.usage - self.baseline)
+
+    @property
+    def loaded(self) -> bool:
+        return self.held > LOADED_THRESHOLD
+
+
+@dataclass
+class Request:
+    service: str
+    model: str
+    bytes: int
+    created: float
+    last_seen: float
+    forced: bool = False
+    internal: bool = False  # created by the orchestrator itself (tray force load); never expires
+
+
+@dataclass
+class Reservation:
+    service: str
+    model: str
+    bytes: int
+    usage_at_grant: int
+    expires: float
+
+
+@dataclass
+class Decision:
+    status: str  # granted | wait | unmanaged | error
+    position: int = 0
+    retry_after: float = RETRY_AFTER
+    message: str = ""
+
+
+@dataclass
+class Unload:
+    service: str
+    force: bool
+    reason: str
+
+
+@dataclass
+class Load:
+    service: str
+    model: str
+
+
+@dataclass
+class Scheduler:
+    safety_margin: int = 512 * MiB
+    starvation_seconds: float = 30.0
+    services: dict[str, ServiceState] = field(default_factory=dict)
+    queue: dict[tuple[str, str], Request] = field(default_factory=dict)
+    reservations: list[Reservation] = field(default_factory=list)
+    grants: dict[tuple[str, str], float] = field(default_factory=dict)
+    gpu_available: bool = False
+    total: int = 0
+    free: int = 0
+    _actions: list = field(default_factory=list)
+    _seq: int = 0
+
+    # ----- observations -------------------------------------------------------------
+
+    def set_services(self, configs: dict[str, tuple[int, bool]]) -> None:
+        """configs: service id -> (idle_timeout, defers_unload). Keeps runtime state."""
+        for sid in list(self.services):
+            if sid not in configs:
+                del self.services[sid]
+        for sid, (idle_timeout, defers) in configs.items():
+            state = self.services.setdefault(sid, ServiceState(id=sid))
+            state.idle_timeout = idle_timeout
+            state.defers_unload = defers
+
+    def observe_gpu(self, available: bool, total: int, free: int) -> None:
+        self.gpu_available = available
+        self.total = total
+        self.free = free
+
+    def observe_service(self, sid: str, running: bool, usage: int, busy: bool, now: float) -> None:
+        s = self.services.get(sid)
+        if s is None:
+            return
+        if not running:
+            s.running = False
+            s.busy = False
+            s.usage = 0
+            s.floor = None
+            s.unload = None
+            s.unload_sent_at = None
+            self.reservations = [r for r in self.reservations if r.service != sid]
+            return
+        if not s.running:
+            s.last_active = now
+        s.running = True
+        s.usage = usage
+        s.floor = usage if s.floor is None else min(s.floor, usage)
+        if busy:
+            s.last_active = now
+        s.busy = busy
+
+    # ----- plugin / user entry points -----------------------------------------------
+
+    def request(self, sid: str, model: str, nbytes: int, now: float) -> Decision:
+        s = self.services.get(sid)
+        if s is None:
+            return Decision("unmanaged", message=f"unknown service {sid!r}")
+        s.last_active = now
+        key = (sid, model)
+        if self.grants.pop(key, None) is not None:
+            return Decision("granted")
+        req = self.queue.get(key)
+        if req is None:
+            req = Request(sid, model, nbytes, created=now, last_seen=now, forced=s.priority_next)
+            s.priority_next = False
+            self.queue[key] = req
+        req.last_seen = now
+        req.bytes = nbytes
+        self._evaluate(now)
+        if self.grants.pop(key, None) is not None:
+            return Decision("granted")
+        position = self._ordered().index(req) + 1 if req in self.queue.values() else 0
+        return Decision("wait", position=position, message=self._wait_reason(req))
+
+    def activity(self, sid: str, now: float) -> None:
+        if s := self.services.get(sid):
+            s.last_active = now
+
+    def confirm_loaded(self, sid: str) -> None:
+        self.reservations = [r for r in self.reservations if r.service != sid]
+
+    def release(self, sid: str, now: float) -> None:
+        """Plugin says it finished and is unloading on its own."""
+        self.confirm_loaded(sid)
+        for key in [k for k in self.queue if k[0] == sid and not self.queue[k].internal]:
+            del self.queue[key]
+
+    def request_unload(self, sid: str, force: bool, reason: str = "manual") -> None:
+        s = self.services.get(sid)
+        if s is None or not s.running:
+            return
+        if s.unload == "force" and not force:
+            return
+        s.unload = "force" if force else "graceful"
+        s.unload_reason = reason
+        s.unload_sent_at = None
+
+    def force_load(self, sid: str, model: str | None, nbytes: int, now: float) -> None:
+        """Tray "force load". With a model, the orchestrator loads it itself once granted;
+        without one, the service's pending (or next) request jumps the queue."""
+        s = self.services.get(sid)
+        if s is None:
+            return
+        if model:
+            key = (sid, model)
+            req = self.queue.get(key) or Request(sid, model, nbytes, created=now, last_seen=now, internal=True)
+            req.forced = True
+            self.queue[key] = req
+        else:
+            pending = [r for r in self.queue.values() if r.service == sid]
+            for r in pending:
+                r.forced = True
+            if not pending:
+                s.priority_next = True
+        self._evaluate(now)
+
+    # ----- periodic -------------------------------------------------------------------
+
+    def tick(self, now: float) -> list:
+        self._expire(now)
+        self._settle_reservations()
+        for s in self.services.values():
+            if (
+                s.running
+                and s.unload is None
+                and s.idle_timeout > 0
+                and s.loaded
+                and not s.busy
+                and now - s.last_active >= s.idle_timeout
+            ):
+                self.request_unload(s.id, force=False, reason="idle")
+        self._evaluate(now)
+        self._dispatch_unloads(now)
+        actions, self._actions = self._actions, []
+        return actions
+
+    # ----- internals ------------------------------------------------------------------
+
+    def _ordered(self) -> list[Request]:
+        return sorted(self.queue.values(), key=lambda r: (not r.forced, r.created))
+
+    def _expire(self, now: float) -> None:
+        for key, req in list(self.queue.items()):
+            if not req.internal and now - req.last_seen > REQUEST_EXPIRY:
+                del self.queue[key]
+            elif req.service not in self.services or not self.services[req.service].running:
+                del self.queue[key]
+        for key, at in list(self.grants.items()):
+            if now - at > GRANT_EXPIRY:
+                del self.grants[key]
+        self.reservations = [r for r in self.reservations if r.expires > now]
+
+    def _settle_reservations(self) -> None:
+        """Drop reservations whose load is now visible in measured usage."""
+        kept = []
+        for r in self.reservations:
+            s = self.services.get(r.service)
+            if s is not None and s.usage - r.usage_at_grant < 0.8 * r.bytes:
+                kept.append(r)
+        self.reservations = kept
+
+    def _reserved_by_others(self, sid: str) -> int:
+        return sum(r.bytes for r in self.reservations if r.service != sid)
+
+    def _max_possible(self, sid: str) -> int:
+        """Largest request that could ever fit if every other service unloaded."""
+        service_usage = sum(s.usage for s in self.services.values())
+        unmanaged = max(0, (self.total - self.free) - service_usage)
+        others_baseline = sum(s.baseline for s in self.services.values() if s.id != sid and s.running)
+        own_baseline = self.services[sid].baseline if sid in self.services else 0
+        return max(0, self.total - self.safety_margin - unmanaged - others_baseline - own_baseline)
+
+    def _effective_bytes(self, req: Request) -> int:
+        # A model larger than the whole card is loaded with offloading; it needs the whole card.
+        return min(req.bytes, self._max_possible(req.service))
+
+    def _available_for(self, req: Request) -> int:
+        s = self.services[req.service]
+        own = s.held if s.unload is None else 0
+        return self.free - self.safety_margin - self._reserved_by_others(req.service) + own
+
+    def _fits(self, req: Request) -> bool:
+        if not self.gpu_available:
+            return True
+        return self._effective_bytes(req) <= self._available_for(req)
+
+    def _evaluate(self, now: float) -> None:
+        head: Request | None = None
+        for req in self._ordered():
+            if head is not None and (head.forced or now - head.created >= self.starvation_seconds):
+                break  # nothing skips past a forced or starved head
+            if self.services[req.service].unload is None and self._fits(req):
+                self._grant(req, now)
+            elif head is None:
+                # First request that cannot be served is the effective head of the queue.
+                head = req
+                self._plan_eviction(req)
+
+    def _grant(self, req: Request, now: float) -> None:
+        del self.queue[(req.service, req.model)]
+        s = self.services[req.service]
+        s.last_active = now
+        nbytes = self._effective_bytes(req)
+        if nbytes > 0:
+            self.reservations.append(
+                Reservation(req.service, req.model, nbytes, usage_at_grant=s.usage, expires=now + RESERVATION_TTL)
+            )
+        if req.internal:
+            self._actions.append(Load(req.service, req.model))
+        else:
+            self.grants[(req.service, req.model)] = now
+
+    def _plan_eviction(self, req: Request) -> None:
+        if not self.gpu_available:
+            return
+        deficit = self._effective_bytes(req) - self._available_for(req)
+        # Memory already on its way out counts toward the deficit.
+        for s in self.services.values():
+            if s.unload is not None and s.id != req.service:
+                deficit -= s.held
+        if deficit <= 0:
+            return
+        candidates = [
+            s for s in self.services.values() if s.id != req.service and s.unload is None and s.running and s.loaded
+        ]
+        candidates.sort(key=lambda s: (s.busy, s.last_active))
+        for s in candidates:
+            if deficit <= 0:
+                break
+            self.request_unload(s.id, force=False, reason=f"making room for {req.service}")
+            deficit -= s.held
+
+    def _dispatch_unloads(self, now: float) -> None:
+        for s in self.services.values():
+            if s.unload is None:
+                continue
+            if s.unload_sent_at is not None:
+                if not s.loaded or now - s.unload_sent_at > UNLOAD_TIMEOUT:
+                    s.unload = None
+                    s.unload_sent_at = None
+                continue
+            if s.unload == "force" or s.defers_unload or not s.busy:
+                self._actions.append(Unload(s.id, force=s.unload == "force", reason=s.unload_reason))
+                s.unload_sent_at = now
+
+    def _wait_reason(self, req: Request) -> str:
+        s = self.services[req.service]
+        if s.unload is not None:
+            return "waiting for this service's models to unload"
+        need = self._effective_bytes(req) / 1024**3
+        have = max(0, self._available_for(req)) / 1024**3
+        return f"needs {need:.1f} GB, {have:.1f} GB available"
+
+    # ----- reporting ------------------------------------------------------------------
+
+    def status(self, now: float) -> dict:
+        return {
+            "gpu": {"available": self.gpu_available, "total": self.total, "free": self.free},
+            "services": {
+                s.id: {
+                    "running": s.running,
+                    "busy": s.busy,
+                    "usage": s.usage,
+                    "held": s.held,
+                    "loaded": s.loaded,
+                    "idle_for": round(now - s.last_active, 1) if s.running else None,
+                    "idle_timeout": s.idle_timeout,
+                    "unload": s.unload,
+                    "unload_reason": s.unload_reason if s.unload else "",
+                    "priority_next": s.priority_next,
+                }
+                for s in self.services.values()
+            },
+            "queue": [
+                {
+                    "service": r.service,
+                    "model": r.model,
+                    "bytes": r.bytes,
+                    "waiting": round(now - r.created, 1),
+                    "forced": r.forced,
+                }
+                for r in self._ordered()
+            ],
+        }

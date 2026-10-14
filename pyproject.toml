@@ -1,0 +1,23 @@
+[project]
+name = "vram-orchestrator"
+version = "0.1.0"
+description = "Coordinates GPU memory between local AI services"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "PySide6-Essentials>=6.8",
+    "nvidia-ml-py>=12.560",
+    "psutil>=6.0",
+    "tomli-w>=1.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[project.scripts]
+vram-orchestrator = "vram_orchestrator.__main__:main"
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

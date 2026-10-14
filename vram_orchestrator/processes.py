@@ -1,0 +1,182 @@
+"""Start/stop services and find their process trees (for per-service VRAM accounting)."""
+
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import socket
+import subprocess
+import threading
+import time
+from dataclasses import dataclass
+
+import psutil
+
+from .config import LOG_DIR, ServiceConfig
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class ProcStatus:
+    state: str  # stopped | starting | running | stopping | external
+    pid: int | None
+    pids: set[int]
+    reachable: bool
+
+
+def port_open(port: int | None, host: str = "127.0.0.1", timeout: float = 0.3) -> bool:
+    if not port:
+        return False
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def pid_listening_on(port: int | None) -> int | None:
+    if not port:
+        return None
+    try:
+        for conn in psutil.net_connections(kind="inet"):
+            if conn.status == psutil.CONN_LISTEN and conn.laddr and conn.laddr.port == port and conn.pid:
+                return conn.pid
+    except psutil.AccessDenied:
+        pass
+    return None
+
+
+def tree(pid: int | None) -> set[int]:
+    if not pid:
+        return set()
+    try:
+        p = psutil.Process(pid)
+        return {pid} | {c.pid for c in p.children(recursive=True)}
+    except psutil.Error:
+        return set()
+
+
+class ManagedProcess:
+    def __init__(self, cfg: ServiceConfig):
+        self.cfg = cfg
+        self.proc: subprocess.Popen | None = None
+        self.external_pid: int | None = None
+        self.stop_requested_at: float | None = None
+        self.crashed: int | None = None  # exit code of an unexpected exit, until reported
+        self.log_path = LOG_DIR / f"{cfg.id}.log"
+        self._log_file = None
+        # status() and start() are called from the tick thread, the proxy and the tray.
+        self._lock = threading.RLock()
+
+    # ----- state --------------------------------------------------------------------
+
+    def _own_alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def status(self) -> ProcStatus:
+        with self._lock:
+            return self._status()
+
+    def _status(self) -> ProcStatus:
+        port = self.cfg.port()
+        reachable = port_open(port)
+        if self._own_alive():
+            pid = self.proc.pid
+            if self.stop_requested_at is not None:
+                state = "stopping"
+            else:
+                state = "running" if reachable or not port else "starting"
+            return ProcStatus(state, pid, tree(pid), reachable)
+        if self.proc is not None:
+            self._reap()
+        # Not started by us: adopt whatever is listening on the service's port.
+        if reachable:
+            pid = self.external_pid if self.external_pid and psutil.pid_exists(self.external_pid) else None
+            pid = pid or pid_listening_on(port)
+            self.external_pid = pid
+            state = "stopping" if self.stop_requested_at is not None else "external"
+            return ProcStatus(state, pid, tree(pid), True)
+        self.external_pid = None
+        self.stop_requested_at = None
+        return ProcStatus("stopped", None, set(), False)
+
+    def _reap(self) -> None:
+        code = self.proc.poll()
+        if code not in (None, 0) and self.stop_requested_at is None:
+            self.crashed = code
+        self.proc = None
+        self.stop_requested_at = None
+        if self._log_file:
+            self._log_file.close()
+            self._log_file = None
+
+    def is_up(self) -> bool:
+        return self.status().state != "stopped"
+
+    # ----- control ------------------------------------------------------------------
+
+    def start(self) -> None:
+        with self._lock:
+            self._start()
+
+    def _start(self) -> None:
+        if self._status().state != "stopped":
+            return
+        argv = self.cfg.argv()
+        if not argv:
+            raise RuntimeError(f"{self.cfg.name}: no command configured")
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        self._log_file = open(self.log_path, "ab", buffering=0)
+        self._log_file.write(f"\n===== {time.strftime('%F %T')} starting: {self.cfg.command}\n".encode())
+        env = self.cfg.resolved_env()
+        env["VRAM_ORCH_SERVICE"] = self.cfg.id
+        cwd = os.path.expanduser(self.cfg.cwd) if self.cfg.cwd else None
+        log.info("Starting %s: %s", self.cfg.name, argv)
+        self.proc = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=self._log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,  # own process group: survives us, and stops as a unit
+        )
+        self.stop_requested_at = None
+
+    def stop(self) -> None:
+        """Normal shutdown: SIGTERM to the service's process group (or the adopted process)."""
+        self._signal(signal.SIGTERM)
+        if self.stop_requested_at is None:
+            self.stop_requested_at = time.monotonic()
+
+    def kill(self) -> None:
+        self._signal(signal.SIGKILL)
+
+    def stuck(self, timeout: float) -> bool:
+        return self.stop_requested_at is not None and time.monotonic() - self.stop_requested_at > timeout
+
+    def _signal(self, sig: int) -> None:
+        if self._own_alive():
+            try:
+                os.killpg(self.proc.pid, sig)
+            except ProcessLookupError:
+                pass
+            return
+        pid = self.external_pid or pid_listening_on(self.cfg.port())
+        if not pid:
+            return
+        try:
+            pgid = os.getpgid(pid)
+            # Only signal the whole group if this process leads it; otherwise we might
+            # hit a terminal or launcher (e.g. Stability Matrix) that started it.
+            if pgid == pid:
+                os.killpg(pgid, sig)
+            elif sig == signal.SIGKILL:
+                for p in tree(pid):
+                    os.kill(p, sig)
+            else:
+                os.kill(pid, sig)  # a normal shutdown lets the service stop its own children
+        except ProcessLookupError:
+            pass
