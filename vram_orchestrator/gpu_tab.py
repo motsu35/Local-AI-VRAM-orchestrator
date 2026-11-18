@@ -206,4 +206,4 @@ class GpuProcessesTab(QWidget):
         except PermissionError:
             QMessageBox.warning(self, "End process", f"Not allowed to end {name} (PID {pid}); it belongs to another user.")
             return
-        QTimer.singleShot(500, self.refresh)
+        QTimer.singleShot(500, self, self.refresh)  # with self as context: dropped if the dialog is closed first

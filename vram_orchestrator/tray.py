@@ -5,22 +5,24 @@ from __future__ import annotations
 import json
 import threading
 
+import shiboken6
+
 from PySide6.QtCore import QRectF, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from .config import Config
+from .config import ROUTER_KINDS, Config
 from .orchestrator import Orchestrator
 from .settings_dialog import SettingsDialog
 
 GB = 1024**3
 
 STATE_LABELS = {
-    "running": "running",
-    "external": "running (started elsewhere)",
-    "starting": "starting…",
-    "stopping": "stopping…",
-    "stopped": "stopped",
+    "running": "Running",
+    "external": "Running, started elsewhere",
+    "starting": "Starting…",
+    "stopping": "Stopping…",
+    "stopped": "Stopped",
     "unknown": "…",
 }
 
@@ -67,6 +69,9 @@ class Tray:
         self.on_config_saved = on_config_saved
         self.menu = QMenu()
         self.menu.aboutToShow.connect(self.rebuild_menu)
+        # Submenus of the current menu. clear() removes only their actions, so each rebuild
+        # deletes the previous ones; otherwise they pile up as children of self.menu.
+        self._submenus: list[QMenu] = []
         self.icon = QSystemTrayIcon()
         self.icon.setContextMenu(self.menu)
         self.icon.activated.connect(self._activated)
@@ -97,12 +102,13 @@ class Tray:
         # Rebuild the menu when something visible changed (the exported DBus menu updates live).
         signature = json.dumps(
             [
-                [s["id"], s["state"], s.get("loaded"), s.get("unload"), s.get("busy"), s.get("stuck"),
+                [s["id"], s["state"], s.get("address"), s.get("loaded"), s.get("unload"), s.get("busy"), s.get("stuck"),
                  round(s.get("held", 0) / GB, 1)]
                 for s in status["services"]
             ]
             + [[q["service"], q["forced"]] for q in status["queue"]]
             + [round(used / GB, 1)]
+            + [status.get("compositor")]
         )
         if signature != self._signature:
             self._signature = signature
@@ -132,6 +138,9 @@ class Tray:
         status = status or self.orch.status()
         m = self.menu
         m.clear()
+        for old in self._submenus:
+            old.deleteLater()  # later: one of them may be open while the refresh rebuilds
+        self._submenus = []
         gpu = status["gpu"]
         if gpu["available"]:
             header = f"{gpu['name']}: {_gb(gpu['total'] - gpu['free'])} / {_gb(gpu['total'])} used"
@@ -144,7 +153,13 @@ class Tray:
         m.addSeparator()
 
         for s in status["services"]:
-            m.addMenu(self._service_menu(s))
+            self._submenus.append(self._service_menu(s))
+            m.addMenu(self._submenus[-1])
+
+        if status.get("compositor") is not None:
+            m.addSeparator()
+            self._submenus.append(self._compositor_menu(status["compositor"]))
+            m.addMenu(self._submenus[-1])
 
         m.addSeparator()
         m.addAction("Settings…", self.open_settings)
@@ -155,7 +170,9 @@ class Tray:
         dot = "●" if up else "○"
         state = STATE_LABELS.get(s["state"], s["state"])
         if s.get("on_demand") and s["state"] == "stopped":
-            state = f"asleep, starts on demand ({s['on_demand']})"
+            state = "Asleep, starts on demand"
+        if s.get("address"):
+            state += f" ({s['address']})"
         title = f"{dot} {s['name']} — {state}"
         if s.get("loaded"):
             title += f" · {_gb(s['held'])}"
@@ -185,7 +202,7 @@ class Tray:
             sub.addAction("Force unload now", lambda: _in_background(self.orch.unload, sid, True)).setEnabled(
                 up and loaded
             )
-            if s["kind"] == "llamacpp":
+            if s["kind"] in ROUTER_KINDS:
                 models_menu = sub.addMenu("Force load model")
                 models = self.orch.models(sid) if up else []
                 current = set(s.get("detail", {}).get("loaded", []))
@@ -209,6 +226,42 @@ class Tray:
         sub.addAction("Show log", lambda p=s["log"]: QDesktopServices.openUrl(QUrl.fromLocalFile(p)))
         return sub
 
+    def _compositor_menu(self, c: dict) -> QMenu:
+        if c["switching"]:
+            title = f"Compositing: switching to {c['switching']} GPU…"
+        elif c["label"]:
+            title = f"Compositing on: {c['label']}"
+        else:
+            title = "Compositing GPU: unknown"
+        sub = QMenu(title, self.menu)
+        if c["error"]:
+            sub.addAction(c["error"]).setEnabled(False)
+        for g in c["gpus"]:
+            # The plugin's own words for the two kinds; a PCI address only if it cannot tell them apart.
+            target = ("integrated" if g["integrated"] else "discrete") if len(c["gpus"]) == 2 else g["pci"]
+            act = sub.addAction(g["label"], lambda t=target: _in_background(self.orch.switch_compositor, t))
+            act.setCheckable(True)
+            act.setChecked(g["pci"] == c["current"])
+            act.setEnabled(not c["switching"] and g["pci"] != c["current"])
+        if not c["gpus"] and not c["error"]:
+            sub.addAction("Reading kwin-gpu status…").setEnabled(False)
+        return sub
+
+    def close(self) -> None:
+        """Delete the tray's Qt objects now, children before parents, while QApplication still
+        exists. Left to the interpreter's exit, PySide deletes them in no particular order and
+        can delete a submenu its parent menu already deleted (a crash in ~QObject)."""
+        self.timer.stop()
+        if self._settings is not None:
+            self._settings.reject()
+        self.icon.hide()
+        self.icon.setContextMenu(None)
+        # findChildren lists a parent before its children; reversed, each goes before its parent.
+        for obj in [*reversed(self.menu.findChildren(QMenu)), self.menu, self.icon, self.timer]:
+            if shiboken6.isValid(obj):
+                shiboken6.delete(obj)
+        self._submenus = []
+
     def _run(self, fn, *args) -> None:
         try:
             fn(*args)
@@ -223,9 +276,15 @@ class Tray:
             self._settings.raise_()
             self._settings.activateWindow()
             return
-        self._settings = SettingsDialog(self.config, self.orch)
-        if self._settings.exec():
-            self.config = self._settings.config
-            self.on_config_saved(self.config)
-            self._signature = None
-        self._settings = None
+        dialog = self._settings = SettingsDialog(self.config, self.orch)
+        try:
+            if dialog.exec():
+                self.config = dialog.config
+                self.on_config_saved(self.config)
+                self._signature = None
+        finally:
+            self._settings = None
+            # Delete it now. Its signal handlers refer back to it, so dropping the reference
+            # does not free it; left to the interpreter's exit, PySide deletes the dialog and
+            # its child widgets in no fixed order and crashes (SIGBUS in ~QObject).
+            shiboken6.delete(dialog)

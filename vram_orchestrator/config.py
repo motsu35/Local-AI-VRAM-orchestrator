@@ -17,7 +17,9 @@ LOG_DIR = STATE_DIR / "logs"
 LLAMA_PRESETS_PATH = APP_DIR / "llama-presets.ini"
 
 # Service kinds. Each kind maps to an adapter that knows how to query/unload that tool.
-KINDS = ("llamacpp", "comfyui", "invokeai", "forge", "generic")
+KINDS = ("llamacpp", "polystrata", "comfyui", "invokeai", "forge", "generic")
+# Kinds that serve several models by name; the tray offers to load a specific one.
+ROUTER_KINDS = ("llamacpp", "polystrata")
 
 
 @dataclass
@@ -39,6 +41,9 @@ class ServiceConfig:
     # On-demand: the orchestrator listens here ("host:port") and starts the service on the
     # first connection, forwarding to the port in `url`. Empty = start/stop manually.
     listen: str = ""
+    # Move KWin compositing to the integrated GPU while this service runs (kwin-gpuswitch);
+    # back to the discrete GPU once every flagged service has stopped.
+    switch_compositor: bool = False
 
     @property
     def manages_memory(self) -> bool:
@@ -78,6 +83,11 @@ class GlobalConfig:
     poll_interval: float = 2.0
     stop_timeout: int = 30
     stop_services_on_quit: bool = False
+    # Master switch for ServiceConfig.switch_compositor.
+    auto_switch_compositor: bool = False
+    # On quit, after stopping flagged services, move compositing back to the discrete GPU.
+    # Off: the compositing GPU is left as it is, so the next launch needs no switch.
+    compositor_discrete_on_exit: bool = False
 
 
 @dataclass
@@ -143,6 +153,23 @@ def default_config() -> Config:
                 ),
                 cwd=str(root),
                 url="http://127.0.0.1:8081",
+                idle_timeout=300,
+            ),
+            # PolyStrata: one server for every strata-*.json profile in its folder. --lazy keeps the
+            # GPU empty until a request is granted; --switch-on-request loads the model it names.
+            # Started through plugins/polystrata/launch.py, which gates every model load.
+            ServiceConfig(
+                id="polystrata",
+                name="PolyStrata",
+                kind="polystrata",
+                command=(
+                    f"{q(root / 'polystrata/.venv/bin/python')} {q(APP_DIR / 'plugins/polystrata/launch.py')}"
+                    " --engine strata"
+                    f" --config {q(root / 'polystrata/strata-model.json')}"
+                    " --switch-on-request --lazy --host 0.0.0.0 --port 8090"
+                ),
+                cwd=str(root / "polystrata"),
+                url="http://127.0.0.1:8090",
                 idle_timeout=300,
             ),
             ServiceConfig(

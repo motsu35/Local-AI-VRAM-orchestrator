@@ -1,13 +1,13 @@
 """
 title: VRAM Orchestrator gate
-description: Waits for the VRAM Orchestrator to approve loading a llama.cpp model before the request is sent.
-version: 0.1.0
+description: Waits for the VRAM Orchestrator to approve loading a llama.cpp / PolyStrata model before the request is sent.
+version: 0.2.0
 requirements:
 """
 
 # Install: Open WebUI > Admin Panel > Functions > "+" (or Import), paste this file, save,
-# then enable it and mark it Global so it runs for every model. Models that llama.cpp
-# does not serve are passed through untouched.
+# then enable it and mark it Global so it runs for every model. Models that none of the
+# listed services serve are passed through untouched.
 
 import asyncio
 import json
@@ -33,14 +33,21 @@ class Filter:
     class Valves(BaseModel):
         priority: int = Field(default=0, description="Filter order (lower runs first).")
         orchestrator_url: str = Field(default="http://127.0.0.1:9555", description="VRAM Orchestrator API.")
-        service: str = Field(default="llama", description="Service ID of llama.cpp in the orchestrator.")
+        service: str = Field(
+            default="llama,polystrata",
+            description="Orchestrator service IDs to ask, comma-separated; the first one that serves the model gates it.",
+        )
         connection_prefix: str = Field(
-            default="", description="Prefix ID of the llama.cpp connection in Open WebUI, if you set one."
+            default="", description="Prefix IDs of those connections in Open WebUI, comma-separated, if you set any."
         )
         max_wait_seconds: int = Field(default=1800, description="Give up waiting after this long and send anyway.")
 
     def __init__(self):
         self.valves = self.Valves()
+        self._service_of: dict[str, str] = {}  # model id -> the service that gated it last
+
+    def _services(self) -> list[str]:
+        return [s.strip() for s in self.valves.service.split(",") if s.strip()]
 
     def _model_id(self, body: dict, model: dict | None) -> str:
         model = model or {}
@@ -49,19 +56,30 @@ class Filter:
             or (model.get("openai") or {}).get("id")
             or body.get("model", "")
         )
-        prefix = self.valves.connection_prefix
-        if prefix and model_id.startswith(prefix + "."):
-            model_id = model_id[len(prefix) + 1 :]
+        for prefix in (p.strip() for p in self.valves.connection_prefix.split(",")):
+            if prefix and model_id.startswith(prefix + "."):
+                return model_id[len(prefix) + 1 :]
         return model_id
 
     async def inlet(self, body: dict, __event_emitter__=None, __model__: dict | None = None) -> dict:
         model_id = self._model_id(body, __model__)
         url = self.valves.orchestrator_url.rstrip("/") + "/v1/request"
-        payload = {"service": self.valves.service, "model": model_id}
+        services = self._services()
+        if self._service_of.get(model_id) in services:  # ask the one that served it last first
+            services.remove(self._service_of[model_id])
+            services.insert(0, self._service_of[model_id])
         started = time.monotonic()
         waited = False
         while True:
-            resp = await asyncio.to_thread(_post, url, payload)
+            resp = None
+            for service in services:
+                resp = await asyncio.to_thread(_post, url, {"service": service, "model": model_id})
+                if resp is None:
+                    break  # orchestrator not running
+                if resp.get("status") != "unmanaged":
+                    self._service_of[model_id] = service
+                    services = [service]  # keep polling the service that claimed it
+                    break
             status = (resp or {}).get("status")
             if resp is None or status != "wait":
                 break  # granted, unmanaged, or orchestrator not running: send as usual
@@ -86,7 +104,9 @@ class Filter:
             )
         return body
 
-    async def outlet(self, body: dict) -> dict:
-        url = self.valves.orchestrator_url.rstrip("/") + "/v1/activity"
-        await asyncio.to_thread(_post, url, {"service": self.valves.service}, 2.0)
+    async def outlet(self, body: dict, __model__: dict | None = None) -> dict:
+        service = self._service_of.get(self._model_id(body, __model__))
+        if service:
+            url = self.valves.orchestrator_url.rstrip("/") + "/v1/activity"
+            await asyncio.to_thread(_post, url, {"service": service}, 2.0)
         return body

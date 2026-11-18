@@ -1,6 +1,6 @@
 # VRAM Orchestrator
 
-Tray app that lets llama.cpp, ComfyUI, InvokeAI and Forge Neo share one GPU, and starts or
+Tray app that lets llama.cpp, PolyStrata, ComfyUI, InvokeAI and Forge Neo share one GPU, and starts or
 stops every tool in the stack in place of the separate run scripts.
 
 ## How it works
@@ -24,8 +24,9 @@ stops every tool in the stack in place of the separate run scripts.
 | `run_orchestrator.sh` | Launcher (also used by the start-menu entry) |
 | `config.toml` | Settings and services. Created on first run; edit via the tray **Settings…** |
 | `llama-presets.ini` | llama-server model presets (context size, KV cache type, sampling); edit in Settings → llama.cpp presets |
-| `state/` | Orchestrator log, per-service logs, measured llama.cpp model sizes |
-| `plugins/` | ComfyUI / InvokeAI / Forge plugins, Open WebUI filter, `install_plugins.sh` |
+| `strata-presets.ini` | Defaults for PolyStrata's `strata-*.json` profiles; edit in Settings → Strata presets |
+| `state/` | Orchestrator log, per-service logs, measured llama.cpp / PolyStrata model sizes |
+| `plugins/` | ComfyUI / InvokeAI / Forge plugins, PolyStrata launcher, Open WebUI filter, `install_plugins.sh` |
 
 ## Setup
 
@@ -44,6 +45,36 @@ exactly one model** (plus an optional `mmproj`). Keep the context size fixed in
 `llama-presets.ini` so the memory estimate stays accurate. After a model's first load,
 its measured size replaces the estimate.
 
+## PolyStrata
+
+PolyStrata runs as one server for every `strata-*.json` profile in its folder
+(`--switch-on-request`), on `:8090`. The `--config` profile is only the one it starts with.
+`--lazy` keeps the engine off the GPU until the first request, so nothing loads before the
+orchestrator grants it. Open WebUI gets a second OpenAI connection, `http://<host>:8090/v1`.
+
+The orchestrator starts it through `plugins/polystrata/launch.py` instead of `serve/server.py`
+(same arguments). The launcher runs PolyStrata's server with its model loads gated: the first
+load after `--lazy`, a reload after an idle unload, and every model switch wait for the
+orchestrator. This works for every client, not only Open WebUI (Claude Code, scripts, PolyStrata's
+own page). If the orchestrator is not running, PolyStrata loads as usual. If a PolyStrata update
+removes the functions it wraps, the log says `model loads are NOT gated` and the server runs
+ungated.
+
+- Requests may name a model by its id, an alias, or its profile file name
+  (`strata-iq3_s.json`). Any other name is passed through without gating.
+- The expert cache (`--expert-cache auto`) grows into all the VRAM that is free when the engine
+  starts. Every model therefore asks for the whole card (its full size, capped to the card),
+  and any other service that later needs memory unloads it. After a model's first load, its
+  measured size replaces the estimate (`state/polystrata_measured.json`).
+- Leave PolyStrata's own `idle_unload_s`, `before_load` and `min_free_vram_mib` unset; the
+  orchestrator decides when to unload.
+- **Force unload** ends the engine processes (PolyStrata cannot cancel a running request). The
+  server stays up and starts the engine again with the next request.
+
+The Open WebUI filter asks each service in its `service` valve (`llama,polystrata`) and gates
+the request through the first service that serves the model. If you gave the connections
+prefix IDs, list them all, comma-separated, in `connection_prefix`.
+
 ## On-demand services (Playwright)
 
 A service with **Start on demand at** set (`listen` in `config.toml`) is socket-activated.
@@ -53,11 +84,28 @@ traffic is forwarded both ways. The service is stopped after `idle_timeout` seco
 traffic (5 min by default). Clients keep using the old ports, so Open WebUI needs no
 changes. A cold start takes about a second because npx serves from its cache.
 
+## Compositing GPU (kwin-gpuswitch)
+
+When `kwin-gpu` is on `PATH`, the tray menu shows which GPU KWin composites on, under the
+services. Hover over it to switch to the other GPU. Compositing on the integrated GPU frees
+the VRAM that KWin holds on the discrete card.
+
+To switch automatically, turn on **Auto switch compositing GPU** (General tab), then tick
+**Auto switch to integrated GPU when started** for each service that should trigger it. When
+the first of those services starts, compositing moves to the integrated GPU, even if the
+service loads no model. It moves back to the discrete GPU once all of them have stopped.
+Only those changes trigger a switch, so starting the orchestrator, or a manual switch from the
+menu, leaves the current GPU alone until a flagged service starts or stops. Turning the
+General option off disables automatic switching without clearing the per-service boxes.
+Quitting the orchestrator leaves the compositing GPU as it is, so relaunching needs no
+switch. To move compositing back to the discrete GPU when quitting stops those services,
+tick **Auto switch to dedicated GPU on VRAM Orchestrator exit**, under the General option.
+
 ## Tray menu
 
 Each service has Start / Stop (SIGTERM; Force stop appears only if it hangs), Unload model
 (after the current job), Force unload now, and Force load. For llama.cpp, Force load picks a
-model. For the image tools, the next load jumps the queue. Settings has the launch-on-login
+model (llama.cpp and PolyStrata). For the image tools, the next load jumps the queue. Settings has the launch-on-login
 toggle (off by default).
 
 ## Settings tabs
@@ -67,7 +115,27 @@ toggle (off by default).
   has overrides. **Preview override** shows the defaults the model inherits in gray beneath
   its own settings; saving, typing, or selecting another model hides them again. Saving
   makes a running llama-server re-read the file (`GET /models?reload=1`). A loaded model
-  whose settings changed is unloaded.
+  whose settings changed is unloaded. A model whose files are gone is listed as
+  "(not installed)"; **Remove model config** deletes its section from the file right away.
+- **Strata presets** (shown when a PolyStrata service exists): the same layout for PolyStrata's
+  `strata-*.json` profiles. Selecting a model shows the settings already in its profile
+  (engine flags such as `--tail-skip = 6`, and keys such as `sampling.temperature = 0.6`;
+  paths and setup's own keys are left out, and Preview lists them in gray). Edit the lines and
+  save to change the profile; deleting a line removes that setting. `--flag` on its own is a
+  flag that takes no value, and `!key` / `!--flag` removes one. The **Defaults** (stored in
+  `strata-presets.ini`) go into every profile that does not set that key itself. A profile's own
+  value always wins, and deleting a model's line makes it use the default. Saving writes every
+  profile (keeping the previous file as `.json.bak`), and the orchestrator writes the defaults
+  again whenever it starts PolyStrata. PolyStrata uses a change the next time it switches to
+  that model, or after it restarts.
+- **Autocomplete** (both presets tabs): press Tab in an editor to list the settings that fit at the
+  cursor. Typing filters the list (any part of the name), the arrow keys move through it, and Tab
+  or Enter completes the name, adding ` = ` and then listing the allowed values where the program
+  documents them. llama.cpp's options come from `llama-server --help`, and each PolyStrata
+  profile's engine flags from its engine's `--help`, so the lists follow updates. PolyStrata's
+  profile keys come from its documented settings (`serve/runconfig.py`) plus the keys already
+  in your profiles. The ⓘ under the Strata model editor lists the keys PolyStrata reads that
+  will not complete, as a best-effort guess from its source code.
 - **GPU processes**: every process holding VRAM, including ones the orchestrator did not
   start. **Kill (nice)** sends SIGTERM and **Kill (force)** sends SIGKILL, both after a
   confirmation. A process that belongs to a managed service stops that whole service through

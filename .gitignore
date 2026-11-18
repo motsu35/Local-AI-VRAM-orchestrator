@@ -1,0 +1,33 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# --- Virtualenv / tooling ---
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Runtime state (logs, locks, measurements) ---
+state/
+
+# --- Local backups ---
+*.bak
+*.bak-*
+*.orig
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# --- Claude Code local settings ---
+.claude/settings.local.json

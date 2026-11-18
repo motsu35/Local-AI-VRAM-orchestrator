@@ -31,5 +31,16 @@ link "$HERE/forge/vram-orchestrator"      "$PACKAGES/Stable Diffusion WebUI Forg
 if [ "${UNINSTALL:-0}" != 1 ]; then
     echo
     echo "Open WebUI: Admin Panel > Functions > Import, paste $HERE/openwebui/vram_orchestrator_filter.py,"
-    echo "then enable it and set it to Global."
+    echo "then enable it and set it to Global. It gates llama.cpp and PolyStrata requests from Open WebUI."
+    echo
+    # PolyStrata needs no link: the orchestrator starts it through the launcher.
+    CONFIG="$HERE/../config.toml"
+    if grep -q 'kind = "polystrata"' "$CONFIG" 2>/dev/null; then
+        if grep -q 'plugins/polystrata/launch.py' "$CONFIG"; then
+            echo "PolyStrata: started through $HERE/polystrata/launch.py (every model load is gated)."
+        else
+            echo "PolyStrata: NOT gated. In Settings > Services, replace serve/server.py in its command with"
+            echo "  $HERE/polystrata/launch.py"
+        fi
+    fi
 fi

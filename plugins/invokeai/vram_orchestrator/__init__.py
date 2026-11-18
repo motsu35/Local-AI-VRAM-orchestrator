@@ -16,7 +16,14 @@ from invokeai.backend.model_manager.load.model_cache.model_cache import ModelCac
 
 GB = 2**30
 SERVICE = vram_orch_client.service_id("invokeai")
-log = logging.getLogger("vram_orchestrator")
+try:
+    # InvokeAI shows only loggers it set up: give "vram_orchestrator" (this file's and the
+    # client's "waiting for GPU memory" messages) InvokeAI's own handlers.
+    from invokeai.backend.util.logging import InvokeAILogger  # noqa: E402
+
+    log = InvokeAILogger.get_logger("vram_orchestrator")
+except Exception:  # noqa: BLE001 - logging must never stop the plugin from loading
+    log = logging.getLogger("vram_orchestrator")
 
 _original = ModelCache._load_locked_model
 

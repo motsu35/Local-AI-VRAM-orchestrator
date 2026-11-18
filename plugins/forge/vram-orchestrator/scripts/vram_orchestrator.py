@@ -7,6 +7,7 @@ adds two routes the orchestrator uses:
 Install by symlinking plugins/forge/vram-orchestrator into Forge's extensions/ directory.
 """
 
+import logging
 import sys
 import threading
 import time
@@ -18,6 +19,16 @@ import vram_orch_client  # noqa: E402
 import vram_orch_comfy_hook  # noqa: E402
 from backend import memory_management as mm  # noqa: E402
 from modules import script_callbacks, shared  # noqa: E402
+
+# Forge logs at ERROR by default (SD_WEBUI_LOG_LEVEL), which hides this plugin's messages:
+# "gating model loads" and "waiting for GPU memory". Give them their own output.
+_log = logging.getLogger("vram_orchestrator")
+if not _log.handlers:
+    _handler = logging.StreamHandler(sys.stdout)
+    _handler.setFormatter(logging.Formatter("%(message)s"))
+    _log.addHandler(_handler)
+    _log.setLevel(logging.INFO)
+    _log.propagate = False
 
 
 def _check_abort():

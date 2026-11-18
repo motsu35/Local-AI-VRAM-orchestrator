@@ -38,6 +38,14 @@ def single_instance():
     return lock
 
 
+def teardown(app, tray, *timers) -> None:
+    """Delete the Qt objects in order before the interpreter exits (see Tray.close)."""
+    for t in timers:
+        t.stop()
+    tray.close()
+    app.shutdown()  # PySide: deletes the QApplication and what is left, before Python's own cleanup
+
+
 def main() -> int:
     setup_logging()
     lock = single_instance()
@@ -79,7 +87,7 @@ def main() -> int:
         new_config.save(CONFIG_PATH)
         orch.apply_config(new_config)
 
-    tray = Tray(app, orch, config, on_config_saved)  # noqa: F841 - keeps the tray alive
+    tray = Tray(app, orch, config, on_config_saved)
     orch.start()
 
     # Let Python handle SIGINT/SIGTERM promptly while Qt's loop runs.
@@ -93,6 +101,7 @@ def main() -> int:
     log.info("Shutting down")
     orch.shutdown()
     server.shutdown()
+    teardown(app, tray, wake)
     return code
 
 

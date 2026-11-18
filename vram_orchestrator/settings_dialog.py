@@ -1,4 +1,4 @@
-"""Settings dialog: general options, services, llama.cpp presets and GPU processes."""
+"""Settings dialog: general options, services, llama.cpp / Strata presets and GPU processes."""
 
 from __future__ import annotations
 
@@ -24,13 +24,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import desktop
+from . import compositor, desktop
 from .config import KINDS, Config, ServiceConfig
 from .gpu_tab import GpuProcessesTab
 from .presets_tab import LlamaPresetsTab
+from .strata_tab import StrataPresetsTab
 
 KIND_LABELS = {
     "llamacpp": "llama.cpp (router mode)",
+    "polystrata": "PolyStrata (--switch-on-request --lazy)",
     "comfyui": "ComfyUI",
     "invokeai": "InvokeAI",
     "forge": "Forge / Forge Neo",
@@ -51,6 +53,10 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._services_tab(), "Services")
         self.presets_tab = LlamaPresetsTab(self.config, orch)
         tabs.addTab(self.presets_tab, "llama.cpp presets")
+        self.strata_tab = None
+        if any(s.kind == "polystrata" for s in self.config.services):
+            self.strata_tab = StrataPresetsTab(self.config, orch)
+            tabs.addTab(self.strata_tab, "Strata presets")
         if orch is not None:
             tabs.addTab(GpuProcessesTab(orch), "GPU processes")
 
@@ -76,6 +82,32 @@ class SettingsDialog(QDialog):
         self.stop_on_quit = QCheckBox("Stop all services when quitting the orchestrator")
         self.stop_on_quit.setChecked(g.stop_services_on_quit)
         form.addRow(self.stop_on_quit)
+
+        self.auto_compositor = QCheckBox("Auto switch compositing GPU")
+        self.auto_compositor.setChecked(g.auto_switch_compositor)
+        self.auto_compositor.setToolTip(
+            "Composite on the integrated GPU while a service marked \"Auto switch to integrated GPU when started\"\n"
+            "runs, and on the discrete GPU again once all of them have stopped. Unchecked: never switch\n"
+            "automatically, whatever the services say. Uses kwin-gpu (kwin-gpuswitch)."
+        )
+        form.addRow(self.auto_compositor)
+
+        self.compositor_exit = QCheckBox("Auto switch to dedicated GPU on VRAM Orchestrator exit")
+        self.compositor_exit.setChecked(g.compositor_discrete_on_exit)
+        self.compositor_exit.setToolTip(
+            "When quitting stops services set to switch to the integrated GPU, move compositing back to the\n"
+            "dedicated GPU. Unchecked: quitting leaves the compositing GPU as it is, so relaunching is quicker."
+        )
+        indented = QHBoxLayout()
+        indented.setContentsMargins(24, 0, 0, 0)
+        indented.addWidget(self.compositor_exit)
+        form.addRow(indented)
+        self.auto_compositor.toggled.connect(self.compositor_exit.setEnabled)
+        self.compositor_exit.setEnabled(g.auto_switch_compositor)
+        if not compositor.available():
+            for box in (self.auto_compositor, self.compositor_exit):
+                box.setEnabled(False)
+                box.setToolTip("kwin-gpu (kwin-gpuswitch) is not installed.")
 
         self.margin = _spin(0, 8192, g.safety_margin_mb, " MB")
         form.addRow("VRAM safety margin:", self.margin)
@@ -111,8 +143,19 @@ class SettingsDialog(QDialog):
         add.clicked.connect(self._add)
         remove = QPushButton("Remove")
         remove.clicked.connect(self._remove)
+        self.up = QPushButton("↑")
+        self.up.setToolTip("Move up (services appear in the tray menu in this order)")
+        self.up.clicked.connect(lambda: self._move(-1))
+        self.down = QPushButton("↓")
+        self.down.setToolTip("Move down (services appear in the tray menu in this order)")
+        self.down.clicked.connect(lambda: self._move(1))
+        for b in (self.up, self.down):
+            b.setFixedWidth(36)
         row.addWidget(add)
         row.addWidget(remove)
+        row.addStretch()
+        row.addWidget(self.up)
+        row.addWidget(self.down)
         left.addLayout(row)
         outer.addLayout(left, 1)
 
@@ -145,6 +188,13 @@ class SettingsDialog(QDialog):
         )
         self.f_idle.setSpecialValueText("never")
         self.f_autostart = QCheckBox("Start together with the orchestrator")
+        self.f_compositor = QCheckBox("Auto switch to integrated GPU when started")
+        self.f_compositor.setToolTip(
+            "While this service runs (model loaded or not), KWin composites on the integrated GPU.\n"
+            "Once every service with this setting has stopped, it goes back to the discrete GPU.\n"
+            "Needs \"Auto switch compositing GPU\" on the General tab."
+        )
+        self.f_compositor.setEnabled(compositor.available())
 
         form.addRow(self.f_enabled)
         form.addRow("Name:", self.f_name)
@@ -157,6 +207,7 @@ class SettingsDialog(QDialog):
         form.addRow("Start on demand at:", self.f_listen)
         form.addRow("Idle timeout:", self.f_idle)
         form.addRow(self.f_autostart)
+        form.addRow(self.f_compositor)
         hint = QLabel("Stopping a service sends SIGTERM to its process group; nothing is force-killed unless you choose Force stop.")
         hint.setWordWrap(True)
         form.addRow(hint)
@@ -166,7 +217,30 @@ class SettingsDialog(QDialog):
             self.list.addItem(svc.name)
         if self.config.services:
             self.list.setCurrentRow(0)
+        self._update_move_buttons()
         return w
+
+    def _update_move_buttons(self) -> None:
+        row = self.list.currentRow()
+        self.up.setEnabled(row > 0)
+        self.down.setEnabled(0 <= row < self.list.count() - 1)
+
+    def _move(self, delta: int) -> None:
+        """Swap the selected service with its neighbour; the tray menu follows this order."""
+        row = self.list.currentRow()
+        new = row + delta
+        if row < 0 or not 0 <= new < len(self.config.services):
+            return
+        if not self._store_current():
+            return
+        services = self.config.services
+        services[row], services[new] = services[new], services[row]
+        self.list.blockSignals(True)
+        self.list.insertItem(new, self.list.takeItem(row))
+        self.list.setCurrentRow(new)
+        self.list.blockSignals(False)
+        self._current = new  # the form still shows the same service, now at its new row
+        self._update_move_buttons()
 
     def _store_current(self) -> bool:
         if self._current is None or self._current >= len(self.config.services):
@@ -201,10 +275,12 @@ class SettingsDialog(QDialog):
         svc.listen = listen
         svc.idle_timeout = self.f_idle.value()
         svc.autostart = self.f_autostart.isChecked()
+        svc.switch_compositor = self.f_compositor.isChecked()
         self.list.item(self._current).setText(svc.name)
         return True
 
     def _select(self, row: int) -> None:
+        self._update_move_buttons()
         if row == self._current:
             return
         if not self._store_current():
@@ -227,6 +303,7 @@ class SettingsDialog(QDialog):
         self.f_listen.setText(svc.listen)
         self.f_idle.setValue(svc.idle_timeout)
         self.f_autostart.setChecked(svc.autostart)
+        self.f_compositor.setChecked(svc.switch_compositor)
 
     def _add(self) -> None:
         if not self._store_current():
@@ -243,6 +320,7 @@ class SettingsDialog(QDialog):
         self._current = None
         del self.config.services[row]
         self.list.takeItem(row)
+        self._update_move_buttons()
 
     def _accept(self) -> None:
         if not self._store_current():
@@ -258,7 +336,11 @@ class SettingsDialog(QDialog):
         g.api_port = self.api_port.value()
         g.gpu_index = self.gpu_index.value()
         g.stop_services_on_quit = self.stop_on_quit.isChecked()
+        g.auto_switch_compositor = self.auto_compositor.isChecked()
+        g.compositor_discrete_on_exit = self.compositor_exit.isChecked()
         if self.presets_tab.has_changes() and not self.presets_tab.save():
+            return
+        if self.strata_tab is not None and self.strata_tab.has_changes() and not self.strata_tab.save():
             return
         desktop.set_autostart(self.login.isChecked())
         self.accept()

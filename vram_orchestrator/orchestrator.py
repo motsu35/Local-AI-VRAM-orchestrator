@@ -8,10 +8,11 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass
 
-from .adapters import Adapter, AdapterError, LlamaAdapter, PollResult, make_adapter
+from . import compositor
+from .adapters import Adapter, AdapterError, PollResult, RouterAdapter, make_adapter
 from .config import Config, ServiceConfig
 from .gpu import Gpu
-from .processes import ManagedProcess, ProcStatus, port_open
+from .processes import ManagedProcess, ProcStatus, describe_addresses, listening_sockets, port_open
 from .proxy import ProxyManager, parse_listen
 from .scheduler import MiB, Decision, Load, Scheduler, Unload
 
@@ -21,6 +22,8 @@ log = logging.getLogger(__name__)
 FALLBACK_REQUEST = 4 * 1024 * MiB
 # How long a connection to an on-demand service waits for it to start.
 ON_DEMAND_START_TIMEOUT = 120.0
+# How often the compositing GPU is read again (it can change outside the orchestrator).
+COMPOSITOR_REFRESH = 10.0
 
 
 @dataclass
@@ -45,7 +48,16 @@ class Orchestrator:
         self._thread: threading.Thread | None = None
         self._start_locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
         self._up_since: dict[str, float] = {}
+        self.addresses: dict[str, str] = {}  # sid -> where it listens, e.g. "lo:8188"
         self.proxy = ProxyManager(self.ensure_running, lambda msg: self.notify("error", msg))
+        # KWin compositing GPU (kwin-gpuswitch); None when kwin-gpu is not installed.
+        self.compositor_available = compositor.available()
+        self.compositor: compositor.CompositorStatus | None = None
+        self.compositor_error = ""
+        self.compositor_switching: str | None = None
+        self._compositor_lock = threading.Lock()
+        self._compositor_read_at = 0.0
+        self._auto_switch = compositor.AutoSwitch()
         self.apply_config(config)
 
     # ----- configuration ----------------------------------------------------------------
@@ -54,6 +66,8 @@ class Orchestrator:
         with self.lock:
             self.config = config
             g = config.general
+            # Flags or the master switch may have changed: look at the running services afresh.
+            self._auto_switch.reset()
             self.scheduler.safety_margin = g.safety_margin_mb * MiB
             self.scheduler.starvation_seconds = g.starvation_seconds
             services = [s for s in config.services if s.enabled]
@@ -106,8 +120,12 @@ class Orchestrator:
         self._stop.set()
         self.proxy.shutdown()
         if self.config.general.stop_services_on_quit:
+            flagged_up = any(p.cfg.switch_compositor and p.is_up() for p in self.procs.values())
             for sid in list(self.procs):
                 self.stop_service(sid)
+            g = self.config.general
+            if flagged_up and g.auto_switch_compositor and g.compositor_discrete_on_exit and self.compositor_available:
+                self.switch_compositor(compositor.DISCRETE, "services stopped on quit")
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -125,9 +143,12 @@ class Orchestrator:
         now = time.monotonic()
         snap = self.gpu.snapshot()
         observed = []
+        flagged_running: list[str] = []
+        sockets = listening_sockets()
         for sid, proc in list(self.procs.items()):
             st = proc.status()
             self.proc_status[sid] = st
+            self.addresses[sid] = self._address(proc.cfg, st, sockets)
             if proc.crashed is not None:
                 self.notify("warning", f"{proc.cfg.name} exited unexpectedly (code {proc.crashed}); see {proc.log_path}")
                 proc.crashed = None
@@ -136,6 +157,8 @@ class Orchestrator:
                 proc.stop_requested_at = time.monotonic()  # re-arm instead of repeating every tick
             if proc.cfg.on_demand:
                 self._stop_if_idle(proc, st, now)
+            if proc.cfg.switch_compositor and st.state != "stopped":
+                flagged_running.append(proc.cfg.name)
             if not proc.cfg.manages_memory:
                 continue
             usage = sum(snap.per_pid.get(p, 0) for p in st.pids)
@@ -155,14 +178,68 @@ class Orchestrator:
                 if sid in self.scheduler.services:
                     adapter = self.adapters[sid]
                     adapter.observe_usage(self.scheduler.services[sid].held, busy)
-                    # A model swap may not grow usage, so confirm llama loads by status instead.
-                    if isinstance(adapter, LlamaAdapter) and any(
+                    # A model swap may not grow usage, so confirm router loads by status instead.
+                    if isinstance(adapter, RouterAdapter) and any(
                         r.service == sid and adapter.is_loaded(r.model) for r in self.scheduler.reservations
                     ):
                         self.scheduler.confirm_loaded(sid)
             actions = self.scheduler.tick(now)
         for action in actions:
             threading.Thread(target=self._execute, args=(action,), daemon=True).start()
+        self._compositor_tick(flagged_running, now)
+
+    # ----- compositing GPU --------------------------------------------------------------
+
+    def _compositor_tick(self, flagged_running: list[str], now: float) -> None:
+        if not self.compositor_available:
+            return
+        target = self._auto_switch.update(self.config.general.auto_switch_compositor, bool(flagged_running))
+        if target is not None:
+            reason = f"{', '.join(flagged_running)} started" if flagged_running else "flagged services stopped"
+            threading.Thread(target=self.switch_compositor, args=(target, reason), daemon=True).start()
+        elif now - self._compositor_read_at >= COMPOSITOR_REFRESH and self.compositor_switching is None:
+            self._compositor_read_at = now
+            threading.Thread(target=self.read_compositor, daemon=True).start()
+
+    def read_compositor(self) -> None:
+        try:
+            self.compositor, self.compositor_error = compositor.status(), ""
+        except compositor.CompositorError as e:
+            if str(e) != self.compositor_error:
+                log.warning("Compositing GPU: %s", e)
+            self.compositor, self.compositor_error = None, str(e)
+
+    def switch_compositor(self, target: str, reason: str = "manual") -> None:
+        """Move KWin compositing to `target` (integrated | discrete | PCI address). Blocks."""
+        with self._compositor_lock:
+            self.read_compositor()
+            cur = self.compositor
+            if cur is not None and target in (cur.current_kind, cur.current):
+                log.info("Compositing already on the %s GPU (%s)", target, reason)
+                return
+            self.compositor_switching = target
+            try:
+                log.info("Switching compositing to the %s GPU (%s)", target, reason)
+                compositor.switch(target)
+            except compositor.CompositorError as e:
+                self.notify("error", f"Could not move compositing to the {target} GPU: {e}")
+            finally:
+                self.compositor_switching = None
+                self.read_compositor()
+                self._compositor_read_at = time.monotonic()
+
+    @staticmethod
+    def _address(cfg: ServiceConfig, st: ProcStatus, sockets: dict) -> str:
+        if cfg.on_demand:  # clients connect to the orchestrator's listener, awake or not
+            try:
+                return describe_addresses([parse_listen(cfg.listen)])
+            except ValueError:
+                return ""
+        if st.state == "stopped":
+            return ""
+        port = cfg.port()
+        found = {a for pid in st.pids for a in sockets.get(pid, ()) if a[1] == port}
+        return describe_addresses(found)
 
     def _stop_if_idle(self, proc: ManagedProcess, st: ProcStatus, now: float) -> None:
         sid = proc.cfg.id
@@ -195,6 +272,7 @@ class Orchestrator:
             if not proc.is_up():
                 log.info("Starting %s on demand", proc.cfg.name)
                 try:
+                    self._before_start(proc.cfg)
                     proc.start()
                 except Exception as e:  # noqa: BLE001 - report any launch failure to the user
                     self.notify("error", f"Could not start {proc.cfg.name}: {e}")
@@ -241,10 +319,12 @@ class Orchestrator:
         adapter = self.adapters.get(sid)
         if adapter is None or not adapter.cfg.manages_memory:
             return Decision("unmanaged", message=f"{sid!r} is not a memory-managed service")
-        if isinstance(adapter, LlamaAdapter):
+        if isinstance(adapter, RouterAdapter):
             # HTTP calls happen outside the lock.
-            if not adapter.is_known(model):
+            resolved = adapter.resolve(model)
+            if resolved is None:
                 return Decision("unmanaged", message=f"{model!r} is not served by {adapter.cfg.name}")
+            model = resolved  # an alias or config name queues as the model it names
             with self.lock:
                 state = self.scheduler.services.get(sid)
                 if adapter.is_loaded(model) and state is not None and state.unload is None:
@@ -268,8 +348,27 @@ class Orchestrator:
 
     # ----- user actions (tray) ---------------------------------------------------------
 
+    def _before_start(self, cfg: ServiceConfig) -> None:
+        if cfg.kind != "polystrata":
+            return
+        from . import strata_presets
+
+        try:
+            presets = strata_presets.load()
+            if problems := strata_presets.problems(presets):
+                self.notify("warning", f"Strata presets not applied: {problems[0]}")
+                return
+            changed = strata_presets.apply(presets.sections.get("*", ""), strata_presets.profiles_dir(cfg))
+        except OSError as e:
+            self.notify("warning", f"Strata presets not applied: {e}")
+            return
+        if changed:
+            log.info("Strata presets re-applied to %s", ", ".join(changed))
+
     def start_service(self, sid: str) -> None:
+        self._before_start(self.procs[sid].cfg)
         self.procs[sid].start()
+        self.tick_soon()  # a flagged service switches compositing without waiting for the poll
 
     def stop_service(self, sid: str) -> None:
         self.procs[sid].stop()
@@ -289,6 +388,7 @@ class Orchestrator:
                     return
                 time.sleep(0.25)
         try:
+            self._before_start(proc.cfg)
             proc.start()
         except Exception as e:  # noqa: BLE001 - report any launch failure
             self.notify("error", f"{proc.cfg.name} failed to start: {e}")
@@ -333,9 +433,28 @@ class Orchestrator:
                 "log": str(self.procs[svc.id].log_path) if svc.id in self.procs else "",
                 "detail": self.poll_results.get(svc.id, PollResult()).detail,
                 "on_demand": svc.listen if svc.on_demand else "",
+                "address": self.addresses.get(svc.id, ""),
             }
             if svc.on_demand and (stats := self.proxy.stats(svc.id)):
                 entry["connections"] = stats[0]
             entry.update(sched["services"].get(svc.id, {}))
             services.append(entry)
-        return {"gpu": {**sched["gpu"], "name": self.gpu.name}, "services": services, "queue": sched["queue"]}
+        return {
+            "gpu": {**sched["gpu"], "name": self.gpu.name},
+            "services": services,
+            "queue": sched["queue"],
+            "compositor": self._compositor_status(),
+        }
+
+    def _compositor_status(self) -> dict | None:
+        if not self.compositor_available:
+            return None
+        cur = self.compositor
+        return {
+            "current": cur.current if cur else None,
+            "kind": cur.current_kind if cur else None,
+            "label": cur.current_gpu.label if cur and cur.current_gpu else (cur.current if cur else None),
+            "gpus": [{"pci": g.pci, "label": g.label, "integrated": g.integrated} for g in cur.gpus] if cur else [],
+            "error": self.compositor_error,
+            "switching": self.compositor_switching,
+        }

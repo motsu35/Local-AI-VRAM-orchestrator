@@ -40,6 +40,7 @@ def test_started_on_first_connection_and_stopped_when_idle(tmp_path, monkeypatch
     try:
         orch.tick()
         assert orch.proc_status["web"].state == "stopped"
+        assert orch.status()["services"][0]["address"] == f"lo:{public}"  # the listener, even asleep
 
         # First request cold-starts the backend and is answered through the proxy.
         body = urllib.request.urlopen(f"http://127.0.0.1:{public}/hello.txt", timeout=30).read()
@@ -84,6 +85,8 @@ def test_restart_stops_then_starts_a_new_process(tmp_path, monkeypatch):
         proc.start()
         assert wait_for(lambda: proc.status().state == "running")
         old_pid = proc.status().pid
+        orch.tick()
+        assert orch.status()["services"][0]["address"] == f"lo:{port}"
         orch.restart_service("web")
         assert wait_for(lambda: proc.status().state == "running")
         assert proc.status().pid != old_pid

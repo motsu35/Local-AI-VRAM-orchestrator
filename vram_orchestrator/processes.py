@@ -48,6 +48,34 @@ def pid_listening_on(port: int | None) -> int | None:
     return None
 
 
+def listening_sockets() -> dict[int, set[tuple[str, int]]]:
+    """PID -> {(ip, port)} of every listening TCP socket on the machine (one scan)."""
+    out: dict[int, set[tuple[str, int]]] = {}
+    try:
+        for conn in psutil.net_connections(kind="tcp"):
+            if conn.status == psutil.CONN_LISTEN and conn.laddr and conn.pid:
+                out.setdefault(conn.pid, set()).add((conn.laddr.ip, conn.laddr.port))
+    except psutil.AccessDenied:
+        pass
+    return out
+
+
+def describe_address(ip: str, port: int) -> str:
+    """"ALL:8188" for a wildcard bind, otherwise "<interface>:<port>" (e.g. "lo:8188")."""
+    ip = ip.split("%", 1)[0]
+    if ip in ("0.0.0.0", "::", ""):
+        return f"ALL:{port}"
+    for name, addrs in psutil.net_if_addrs().items():
+        if any(a.address.split("%", 1)[0] == ip for a in addrs):
+            return f"{name}:{port}"
+    return f"{ip}:{port}"
+
+
+def describe_addresses(addrs) -> str:
+    """Comma-separated, deduplicated (0.0.0.0 and :: are both "ALL")."""
+    return ", ".join(dict.fromkeys(describe_address(ip, port) for ip, port in sorted(addrs)))
+
+
 def tree(pid: int | None) -> set[int]:
     if not pid:
         return set()
