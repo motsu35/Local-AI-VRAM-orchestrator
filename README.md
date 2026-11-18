@@ -1,7 +1,65 @@
 # VRAM Orchestrator
 
-Tray app that lets llama.cpp, PolyStrata, ComfyUI, InvokeAI and Forge Neo share one GPU, and starts or
-stops every tool in the stack in place of the separate run scripts.
+A Linux tray app that lets several local AI tools share one NVIDIA GPU. It queues their model
+loads, unloads idle models to make room, and starts or stops every tool in the stack, replacing
+the separate run scripts.
+
+It supports llama.cpp, PolyStrata, ComfyUI, InvokeAI, Forge Neo and Open WebUI out of the box,
+and can run any other command as a generic service.
+
+## Features
+
+- **Gated model loads.** Each tool's plugin asks the orchestrator before moving a model into VRAM
+  and waits for the grant, so two tools never load at once and run the card out of memory.
+- **Fair queue.** Requests are served first come, first served. A small request may skip the line
+  if it fits right now, but nothing skips a request that has been forced or has waited too long.
+- **Unloading to make room.** When the next request does not fit, other services are asked to
+  unload, idle ones first. A normal unload waits for the current job (prompt, image, video) to
+  finish.
+- **Idle timeouts.** Each service unloads its model after its own idle period.
+- **Measured VRAM.** Each service's VRAM usage is measured through NVML from its process tree.
+  Estimates (from GGUF headers, presets and the tools' own figures) only decide when to grant a
+  request, and each model's measured size replaces its estimate after its first load.
+- **Service manager.** Start, stop, autostart and log every tool from one place, with per-service
+  environment variables and working directories.
+- **Start on demand.** A service can be socket-activated. The orchestrator listens on its port,
+  starts it on the first connection, forwards the traffic, and stops it again when idle. This
+  works for any TCP protocol, including HTTP, websockets and MCP.
+- **Model presets editor.** GUI editors for llama.cpp's `--models-preset` file and PolyStrata's
+  `strata-*.json` profiles, with shared defaults, per-model overrides, and Tab completion built
+  from each program's own `--help`.
+- **GPU process viewer.** A task-manager-style list of every process holding VRAM, including ones
+  the orchestrator did not start, with options to stop them gently or kill them.
+- **Compositing GPU switching (KDE).** Moves KWin's compositing to the integrated GPU while chosen
+  services run, freeing the VRAM it holds on the discrete card, and moves it back afterwards.
+- **Fails open.** If the orchestrator is not running, the plugins do nothing and every tool loads
+  as usual.
+- **Desktop integration.** Start-menu entry and an optional launch-on-login toggle (XDG
+  autostart).
+
+## Requirements
+
+- Linux with an NVIDIA GPU and driver (NVML)
+- Python 3.12 or 3.13 and [uv](https://docs.astral.sh/uv/)
+- A system tray (the GUI uses PySide6)
+- Optional: [kwin-gpuswitch](#compositing-gpu-kwin-gpuswitch) (`kwin-gpu` on `PATH`) for
+  compositing GPU switching on KDE Plasma
+
+## Quick start
+
+```bash
+uv sync --python 3.13                 # install dependencies (once)
+plugins/install_plugins.sh            # symlink plugins into the Stability Matrix packages
+./run_orchestrator.sh                 # start the tray app
+```
+
+Then open **Settings…** from the tray menu to set up services. `config.toml` holds this
+machine's setup; adjust its commands and paths to match yours.
+
+Open WebUI: Admin Panel → Functions → Import `plugins/openwebui/vram_orchestrator_filter.py`,
+enable it, and make it Global.
+
+`plugins/install_plugins.sh --uninstall` removes the plugin links again.
 
 ## How it works
 
@@ -17,6 +75,29 @@ stops every tool in the stack in place of the separate run scripts.
   only decide when to grant a request. Accounting always uses the measured numbers.
 - If the orchestrator is not running, the plugins do nothing and the tools load normally.
 
+### Plugins
+
+| Tool | How it is gated |
+|---|---|
+| ComfyUI | Custom node that wraps `load_models_gpu` |
+| Forge Neo | Extension that wraps the same `load_models_gpu` code |
+| InvokeAI | Node pack that gates its model cache |
+| llama.cpp | Through the Open WebUI filter; llama-server runs in router mode |
+| PolyStrata | `plugins/polystrata/launch.py` wraps its server, so every client is gated |
+| Open WebUI | Filter function that gates chat requests to llama.cpp and PolyStrata |
+
+### HTTP API
+
+The plugins talk to a small local API (`127.0.0.1:9555` by default):
+
+| Endpoint | Body | Purpose |
+|---|---|---|
+| `POST /v1/request` | `{service, model, bytes?}` | Ask to load. Returns `granted`, `wait` (with `retry_after` and `position`) or `unmanaged` |
+| `POST /v1/loaded` | `{service}` | The granted load finished |
+| `POST /v1/activity` | `{service}` | The service did some work (resets its idle timer) |
+| `POST /v1/release` | `{service}` | The service is unloading on its own |
+| `GET /v1/status` | | Full state, for debugging |
+
 ## Files
 
 | Path | What |
@@ -24,19 +105,14 @@ stops every tool in the stack in place of the separate run scripts.
 | `run_orchestrator.sh` | Launcher (also used by the start-menu entry) |
 | `config.toml` | Settings and services. Created on first run; edit via the tray **Settings…** |
 | `llama-presets.ini` | llama-server model presets (context size, KV cache type, sampling); edit in Settings → llama.cpp presets |
+| `llama-presets.example.ini` | A commented starting point for `llama-presets.ini` |
 | `strata-presets.ini` | Defaults for PolyStrata's `strata-*.json` profiles; edit in Settings → Strata presets |
-| `state/` | Orchestrator log, per-service logs, measured llama.cpp / PolyStrata model sizes |
+| `state/` | Orchestrator log, per-service logs, measured llama.cpp / PolyStrata model sizes (not in git) |
 | `plugins/` | ComfyUI / InvokeAI / Forge plugins, PolyStrata launcher, Open WebUI filter, `install_plugins.sh` |
+| `vram_orchestrator/` | The tray app: scheduler, GPU monitor, process manager, adapters, API, GUI |
+| `tests/` | pytest suite |
 
-## Setup
-
-```bash
-uv sync --python 3.13                 # once
-plugins/install_plugins.sh            # symlink plugins into the Stability Matrix packages
-```
-
-Open WebUI: Admin Panel → Functions → Import `plugins/openwebui/vram_orchestrator_filter.py`,
-enable it, and make it Global.
+## llama.cpp
 
 llama.cpp runs in router mode (`--models-dir _llm_models --models-max 1`). Open WebUI's
 connection stays `http://<host>:8081/v1`, and the model dropdown lists every model in the
@@ -104,12 +180,16 @@ tick **Auto switch to dedicated GPU on VRAM Orchestrator exit**, under the Gener
 ## Tray menu
 
 Each service has Start / Stop (SIGTERM; Force stop appears only if it hangs), Unload model
-(after the current job), Force unload now, and Force load. For llama.cpp, Force load picks a
-model (llama.cpp and PolyStrata). For the image tools, the next load jumps the queue. Settings has the launch-on-login
-toggle (off by default).
+(after the current job), Force unload now, and Force load. For llama.cpp and PolyStrata,
+Force load picks a model. For the image tools, the next load jumps the queue. Settings has
+the launch-on-login toggle (off by default).
 
 ## Settings tabs
 
+- **General** and **Services**: global options (launch on login, stopping services on quit,
+  compositor switching, VRAM safety margin, line-skipping limit, stop warning, API port, GPU
+  index) and each service's command, working directory,
+  URL, environment, idle timeout, autostart and on-demand address.
 - **llama.cpp presets**: the `[*]` defaults, plus every model found in `--models-dir` (by file
   name only; the files are not opened). Select a model to write its overrides; a bold name
   has overrides. **Preview override** shows the defaults the model inherits in gray beneath
@@ -140,3 +220,13 @@ toggle (off by default).
   start. **Kill (nice)** sends SIGTERM and **Kill (force)** sends SIGKILL, both after a
   confirmation. A process that belongs to a managed service stops that whole service through
   the orchestrator, so the stop is not reported as a crash.
+
+## Development
+
+```bash
+uv sync --python 3.13
+uv run pytest
+```
+
+The scheduler (`vram_orchestrator/scheduler.py`) is pure logic with no I/O, so most of the
+queueing rules are covered by unit tests without a GPU.
