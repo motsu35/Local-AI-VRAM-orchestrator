@@ -111,6 +111,7 @@ The plugins talk to a small local API (`127.0.0.1:9555` by default):
 | `plugins/` | ComfyUI / InvokeAI / Forge plugins, PolyStrata launcher, Open WebUI filter, `install_plugins.sh` |
 | `vram_orchestrator/` | The tray app: scheduler, GPU monitor, process manager, adapters, API, GUI |
 | `tests/` | pytest suite |
+| `ADDING_A_TOOL.md` | Step-by-step guide for an AI agent adding support for a new tool |
 
 ## llama.cpp
 
@@ -230,3 +231,29 @@ uv run pytest
 
 The scheduler (`vram_orchestrator/scheduler.py`) is pure logic with no I/O, so most of the
 queueing rules are covered by unit tests without a GPU.
+
+## Adding a new tool
+
+A tool that only needs start, stop or start-on-demand needs no code: add it in
+**Settings → Services** with the type **Generic**.
+
+For a tool whose model loads should be gated, such as another image generator or LLM server,
+the project needs a new service kind, an adapter and a plugin. To have an AI coding agent
+(Claude Code, Codex, Cursor and so on) do this, point it at
+[`ADDING_A_TOOL.md`](ADDING_A_TOOL.md), which walks it through the steps, rules and tests. For
+example:
+
+> Read ADDING_A_TOOL.md and add support for **SwarmUI**. It is installed at
+> `~/ai_tools/SwarmUI` and its API runs on `http://127.0.0.1:7801`.
+
+Tell the agent:
+
+- **Which tool** it is, and a link to its repository or docs if it is not well known
+- **Where it is installed** and which Python environment or venv it runs in
+- **Its URL and port**, and the command you use to start it
+- **Anything you already know**, such as the function that loads models, or whether it has an
+  API to unload them or cancel a job
+
+The agent should finish by telling you how to add the service in Settings → Services and how
+to check that loads are gated (the tool's log shows "gating model loads", and
+`curl 127.0.0.1:9555/v1/status` lists the service).
