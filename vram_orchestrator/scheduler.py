@@ -292,9 +292,16 @@ class Scheduler:
         """Largest request that could ever fit if every other service unloaded."""
         service_usage = sum(s.usage for s in self.services.values())
         unmanaged = max(0, (self.total - self.free) - service_usage)
-        others_baseline = sum(s.baseline for s in self.services.values() if s.id != sid and s.running)
+        # What unloading cannot give back: a loaded service keeps its overhead; one with nothing
+        # loaded has nothing to unload, so all it holds stays (ComfyUI's ~0.3 GB CUDA context).
+        # Counting that as freeable made a whole-card request wait forever for memory no unload frees.
+        others_kept = sum(
+            (s.usage - s.held) if s.loaded else s.usage
+            for s in self.services.values()
+            if s.id != sid and s.running
+        )
         own_baseline = self.services[sid].baseline if sid in self.services else 0
-        return max(0, self.total - self.safety_margin - unmanaged - others_baseline - own_baseline)
+        return max(0, self.total - self.safety_margin - unmanaged - others_kept - own_baseline)
 
     def _effective_bytes(self, req: Request) -> int:
         # A model larger than the whole card is loaded with offloading; it needs the whole card.

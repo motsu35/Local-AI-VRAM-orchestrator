@@ -87,6 +87,10 @@ enable it, and make it Global.
   usage it sees once the process has used the GPU, and from what is left once an unload has
   settled (usage unchanged for 10 s on an idle service, up to 700 MB). To free that memory too,
   set the service to start on demand, so it is stopped when idle (see On-demand services).
+- A request larger than the card can ever give it (PolyStrata asks for nearly all of it, since its
+  expert cache fills whatever is free) is cut to what could be freed: the card, less the desktop
+  and driver, less what other services keep however much they unload (their overhead, or all of
+  it when they have no model loaded). The tool then sizes itself to what it gets.
 - VRAM per service is measured by NVML from the service's process tree, so estimates
   only decide when to grant a request. Accounting always uses the measured numbers.
 - If the orchestrator is not running, the plugins do nothing and the tools load normally.

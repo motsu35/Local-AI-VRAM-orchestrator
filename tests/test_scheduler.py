@@ -212,3 +212,21 @@ def test_a_model_that_did_not_unload_is_not_mistaken_for_overhead():
         observe(s, t, a=CTX + 6 * GB)  # the tool ignored the unload
         s.tick(t)
     assert s.services["a"].loaded  # still counted, so its memory is not handed out twice
+
+
+def test_whole_card_request_is_not_stuck_behind_an_idle_cuda_context():
+    """The reported case: PolyStrata asks for more than the card (its expert cache takes whatever is
+    free) while ComfyUI sits at 0.25 GB with no model. Nothing can be unloaded, so the request must
+    be capped to what is actually free and granted, not wait forever."""
+    s = make(total=12 * GB, comfy=(60, True), strata=(300, False))
+    s.safety_margin = 512 * MiB
+    observe(s, 0, comfy=0, strata=0)
+    observe(s, 1, comfy=250 * MiB, strata=0)  # the CUDA context: not a model
+    observe(s, 2, comfy=0, strata=0)  # a stray 0 reading: its floor is 0, as on the machine it happened on
+    observe(s, 3, comfy=250 * MiB, strata=0)
+    assert s.services["comfy"].baseline == 0
+    s.observe_gpu(True, s.total, s.total - 250 * MiB - 1500 * MiB)  # + desktop and driver
+    assert not s.services["comfy"].loaded
+    decision = s.request("strata", "q2_0", 11 * GB, 4)
+    assert decision.status == "granted", decision.message
+    assert s.reservations[0].bytes <= s.free - s.safety_margin  # what was granted is really free
