@@ -12,6 +12,7 @@ from . import compositor
 from .adapters import Adapter, AdapterError, PollResult, RouterAdapter, make_adapter
 from .config import Config, ServiceConfig
 from .cuda_profiler import CudaProfiler
+from .gpu_counters import GpuCounters
 from .gpu import Gpu
 from .perf import PerfMonitor
 from .processes import ManagedProcess, ProcStatus, describe_addresses, listening_sockets, port_open
@@ -72,6 +73,8 @@ class Orchestrator:
         self.timeline = TimelineRecorder(self)
         # CUDA traces of a service run under Nsight Systems (Performance → Timeline).
         self.profiler = CudaProfiler(self)
+        # Whole-GPU hardware counters through the root helper, started by the user.
+        self.gpu_counters = GpuCounters(self)
 
     # ----- configuration ----------------------------------------------------------------
 
@@ -137,6 +140,7 @@ class Orchestrator:
     def shutdown(self) -> None:
         self._stop.set()
         self.timeline.stop()
+        self.gpu_counters.stop_helper()
         self.proxy.shutdown()
         if self.config.general.stop_services_on_quit:
             flagged_up = any(p.cfg.switch_compositor and p.is_up() for p in self.procs.values())

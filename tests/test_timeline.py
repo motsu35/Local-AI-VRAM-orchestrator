@@ -447,10 +447,30 @@ def test_profiler_section_collapses_and_the_graph_makes_room(qtbot_like):
     qtbot_like.processEvents()
     assert view.profiler.expanded and view.profiler.body.isVisible()
     assert not view.legend.isVisible()
-    assert abs(view.graph.height() - usual / 2) < 0.1 * usual  # about half its usual height
+    assert abs(view.graph.height() - usual / 2) < 0.1 * usual  # about half its usual height at first
+
+    # Drag the handle up 100 px: the graph gets smaller, the profiler bigger.
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    handle = view.split.handle(1)
+    half = view.graph.height()
+    mid = QPoint(handle.width() // 2, handle.height() // 2)
+    QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, mid)
+    QTest.mouseMove(handle, mid - QPoint(0, 100))
+    QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, mid - QPoint(0, 100))
+    qtbot_like.processEvents()
+    dragged = view.graph.height()
+    assert abs(dragged - (half - 100)) < 15
+
     view.profiler.header.click()
     qtbot_like.processEvents()
-    assert view.legend.isVisible() and view.graph.height() == usual
+    assert view.legend.isVisible() and abs(view.graph.height() - usual) <= 8
+    assert not view.split.handle(1).isEnabled()  # nothing to drag while it is closed
+    view.profiler.header.click()  # reopened where the handle was left
+    qtbot_like.processEvents()
+    assert abs(view.graph.height() - dragged) <= 2
+    view.profiler.header.click()
     assert "mouse wheel zooms" in view.info.toolTip()
     view.hide()
 
@@ -486,3 +506,33 @@ def test_hold_only_once_the_history_is_full():
     for k in range(3):
         rec.record(float(k))
     assert len(rec.samples) == 3  # paused but not full: recording goes on
+
+
+def test_graph_can_be_dragged_down_to_half_the_old_minimum(qtbot_like):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from vram_orchestrator.timeline_tab import GRAPH_MIN_H, TimelineView
+
+    orch = fake_orch()
+    orch.timeline = TimelineRecorder(orch)
+    orch.procs = {}
+    orch.profiler = SimpleNamespace(available=True, state="idle", recording=None, message="", version=0,
+                                    captures={}, attached=lambda sid: False, wanted=lambda sid: False,
+                                    auto=None, _auto_started=False)
+    view = TimelineView(orch)
+    _APP.append(view)
+    view.resize(1360, 800)
+    view.show()
+    view.profiler.header.click()
+    qtbot_like.processEvents()
+    handle = view.split.handle(1)
+    mid = QPoint(handle.width() // 2, handle.height() // 2)
+    QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, mid)
+    QTest.mouseMove(handle, mid - QPoint(0, 1000))
+    QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, mid - QPoint(0, 1000))
+    qtbot_like.processEvents()
+    assert GRAPH_MIN_H == 110
+    assert view.graph.height() <= GRAPH_MIN_H + 2  # about half the old 220 px limit
+    view.graph.grab()  # still draws at that size
+    view.hide()

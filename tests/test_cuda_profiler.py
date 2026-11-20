@@ -275,3 +275,26 @@ def test_manual_stop_during_auto_recording_waits_for_the_next_request(monkeypatc
     prof.state, prof.recording = "idle", None
     prof.auto_step(3.0)  # the same request is still running: no new recording
     assert started == ["svc"]
+
+
+def test_clear_empties_the_table_and_the_graph(tmp_path, app):
+    from tests.test_timeline import fake_orch
+    from vram_orchestrator.timeline import TimelineRecorder
+    from vram_orchestrator.timeline_tab import ProfilerPanel, TimelineGraph
+
+    cap = cp.analyze(make_capture(tmp_path / "c.sqlite"), "svc")
+    orch = fake_orch()
+    orch.timeline = TimelineRecorder(orch)
+    orch.procs = {"svc": SimpleNamespace(is_up=lambda: True, proc=object(), cfg=SimpleNamespace(name="Service"))}
+    orch.profiler = SimpleNamespace(
+        available=True, state="idle", recording=None, message=cap.summary(), version=1, captures={"svc": cap},
+        attached=lambda sid: True, wanted=lambda sid: True, auto=None, _auto_started=False,
+    )
+    graph = TimelineGraph(orch)
+    panel = ProfilerPanel(orch, graph)
+    app.extend([graph, panel])
+    assert panel.table.topLevelItemCount() > 0 and graph.capture is cap and panel.clear.isEnabled()
+    panel.clear.click()
+    assert panel.table.topLevelItemCount() == 0 and graph.capture is None
+    assert "svc" not in orch.profiler.captures and orch.profiler.message == ""
+    assert not panel.clear.isEnabled()

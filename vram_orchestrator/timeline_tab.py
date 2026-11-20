@@ -16,6 +16,7 @@ from __future__ import annotations
 import subprocess
 import threading
 import time
+from bisect import bisect_left
 from html import escape
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSizePolicy,
+    QSplitter,
     QStyle,
     QToolButton,
     QToolTip,
@@ -42,8 +44,9 @@ from PySide6.QtWidgets import (
 )
 
 from .cuda_profiler import EVENT_KINDS, Capture, ProfEvent, nsys_ui_path
+from .gpu_counters import COUNTERS, MEASURES, PREFIX, counter_of
 from .table_tools import inspectable
-from .timeline import INTERVAL, KEEP, MOD_HELP, SYSTEM_HELP, request_span, METRIC, METRICS, MODS, PHASE, PHASES, Metric, Sample, axis_max, format_value
+from .timeline import INTERVAL, KEEP, nice_ceiling, MOD_HELP, SYSTEM_HELP, request_span, METRIC, METRICS, MODS, PHASE, PHASES, Metric, Sample, axis_max, format_value
 
 WINDOWS = (("1 s", 1.0), ("15 s", 15.0), ("1 min", 60.0), ("5 min", 300.0))
 SETTLE = 0.5  # capture single request: idle this long ends the request, and is shown after it
@@ -61,6 +64,9 @@ HATCH = {"disk": Qt.BDiagPattern, "pcie": Qt.DiagCrossPattern}
 
 LEFT, RIGHT, TOP, BOTTOM = 64, 10, 10, 22  # plot margins (px)
 LANE_H, LANE_GAP = 9, 3
+ALL_MEASURES = {**METRIC, **{m.key: m for m in MEASURES}}
+COUNTER_COLOR = "#5b8bd6"
+GRAPH_MIN_H = 110  # px: how small the handle may make the graph (was 220)
 QWIDGETSIZE_MAX = (1 << 24) - 1  # Qt's "no maximum" for widget sizes
 LANES_TOP = 10  # gap between the plot and the lanes, so the 0 label stays clear
 CUDA_H = 14  # the CUDA profiler lane
@@ -130,7 +136,7 @@ class TimelineGraph(QWidget):
         self.selected: ProfEvent | None = None
         self.marks: list[tuple[float, float]] = []
         self.setMouseTracking(True)
-        self.setMinimumHeight(220)
+        self.setMinimumHeight(GRAPH_MIN_H)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     # ----- geometry ---------------------------------------------------------------------
@@ -174,7 +180,11 @@ class TimelineGraph(QWidget):
         grid.setAlpha(40)
         p.fillRect(plot, pal.color(QPalette.Base))
 
-        top = axis_max(self.measure, samples, self.orch.timeline.limits)
+        counter = counter_of(self.measure.key)
+        if counter is not None:
+            top = 100.0 if counter.unit == "%" else self._counter_top(counter, now - self.seconds, now)
+        else:
+            top = axis_max(self.measure, samples, self.orch.timeline.limits)
         start = now - self.seconds
 
         def x_of(t: float) -> float:
@@ -209,8 +219,15 @@ class TimelineGraph(QWidget):
 
         p.save()
         p.setClipRect(plot.adjusted(0, -1, 0, 1))
-        self._paint_regions(p, samples, sids, x_of, y_of, fm)
-        self._paint_total(p, samples, x_of, y_of, text)
+        if counter is not None:
+            drawn = self._paint_counter(p, counter, plot, x_of, y_of, now - self.seconds, now)
+            if not drawn:
+                p.setPen(text)
+                p.drawText(plot, Qt.AlignCenter, "No GPU counter recording in this time range.\n"
+                           "Start the GPU counter helper in the CUDA profiler section and record a request.")
+        else:
+            self._paint_regions(p, samples, sids, x_of, y_of, fm)
+            self._paint_total(p, samples, x_of, y_of, text)
         p.restore()
 
         p.save()
@@ -231,7 +248,9 @@ class TimelineGraph(QWidget):
             p.drawText(QRectF(0, cuda.top() - 3, LEFT - 6, CUDA_H + 6), Qt.AlignRight | Qt.AlignVCenter, "CUDA")
         self._paint_selection(p, plot, bottom, x_of)
 
-        if not samples:
+        if counter is not None:
+            pass  # the counter view says itself when there is nothing to draw
+        elif not samples:
             p.setPen(text)
             p.drawText(plot, Qt.AlignCenter, "No samples here." if self.paused_at else "No samples yet.")
         elif not sids:
@@ -247,6 +266,56 @@ class TimelineGraph(QWidget):
             label = "paused · recording stopped to keep this history (Continue resumes)" if held else "paused"
             p.drawText(plot.adjusted(0, 4, -6, 0), Qt.AlignRight | Qt.AlignTop, label)
         p.end()
+
+    def _counter_captures(self, start: float, end: float):
+        gc = getattr(self.orch, "gpu_counters", None)
+        return [c for c in (gc.captures if gc else []) if c.end >= start and c.start <= end]
+
+    def _counter_top(self, counter, start: float, end: float) -> float:
+        peak = 0.0
+        for cap in self._counter_captures(start, end):
+            series = cap.series.get(counter.key)
+            if series:
+                peak = max(peak, max(series.values))
+        return nice_ceiling(max(peak, 100.0) * 1.1)
+
+    def _paint_counter(self, p: QPainter, counter, plot: QRectF, x_of, y_of, start: float, end: float) -> bool:
+        """A GPU counter: per pixel column, the average as a line inside a band from the lowest to
+        the highest sample (1000 samples a second, so a column often holds many)."""
+        drawn = False
+        color = QColor(COUNTER_COLOR)
+        band = QColor(color)
+        band.setAlpha(70)
+        for cap in self._counter_captures(start, end):
+            series = cap.series.get(counter.key)
+            if not series:
+                continue
+            i0, i1 = bisect_left(series.times, start), bisect_left(series.times, end)
+            if i1 - i0 <= 4 * plot.width():
+                points = [(series.times[i], series.values[i], series.values[i], series.values[i]) for i in range(i0, i1)]
+            else:
+                b0 = bisect_left(series.buckets, (start,))
+                b1 = bisect_left(series.buckets, (end,))
+                points = [(t, mean, lo, hi) for t, mean, lo, hi in series.buckets[b0:b1]]
+            cols: dict[int, list[float]] = {}  # column -> [sum, n, low, high]
+            for t, mean, lo, hi in points:
+                c = cols.setdefault(int(x_of(t)), [0.0, 0, lo, hi])
+                c[0] += mean
+                c[1] += 1
+                c[2], c[3] = min(c[2], lo), max(c[3], hi)
+            if not cols:
+                continue
+            xs = sorted(cols)
+            upper = [QPointF(x, y_of(cols[x][3])) for x in xs]
+            lower = [QPointF(x, y_of(cols[x][2])) for x in reversed(xs)]
+            p.setPen(Qt.NoPen)
+            p.setBrush(band)
+            p.drawPolygon(QPolygonF(upper + lower))
+            p.setPen(QPen(color, 1.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawPolyline(QPolygonF([QPointF(x, y_of(cols[x][0] / cols[x][1])) for x in xs]))
+            drawn = True
+        return drawn
 
     def _paint_cuda(self, p: QPainter, cuda: QRectF, x_of, text: QColor) -> None:
         cap = self.capture
@@ -501,10 +570,19 @@ class TimelineGraph(QWidget):
         # Within a few samples, or a couple of pixels on the long windows.
         if abs(s.t - t) > max(3 * INTERVAL, 2 * self.seconds / plot.width()):
             return ""
-        return hover_html(s, sids, self._names(), self.measure, time.monotonic() - s.t, self.palette())
+        counters = []
+        gc = getattr(self.orch, "gpu_counters", None)
+        cap = gc.capture_at(t) if gc else None
+        if cap is not None:
+            for c in COUNTERS:
+                value = cap.value(c.key, t)
+                if value is not None:
+                    counters.append((c.key, c.label, f"{value:.0f} MHz" if c.unit == "MHz" else f"{value:.0f}%"))
+        return hover_html(s, sids, self._names(), self.measure, time.monotonic() - s.t, self.palette(), counters)
 
 
-def hover_html(s: Sample, sids: list[str], names: dict[str, str], measure: Metric, ago: float, pal: QPalette) -> str:
+def hover_html(s: Sample, sids: list[str], names: dict[str, str], measure: Metric, ago: float, pal: QPalette,
+               counters: list[tuple[str, str, str]] = ()) -> str:
     """The hover text: one line per reading, extra detail indented and lighter beneath it."""
     fg, bg = pal.color(QPalette.ToolTipText), pal.color(QPalette.ToolTipBase)
     dim = QColor(
@@ -550,6 +628,12 @@ def hover_html(s: Sample, sids: list[str], names: dict[str, str], measure: Metri
             stat(m, ss.values[m.key], "" if m.per_service else "(share of the whole GPU)")
             for line in ss.notes.get(m.key, ()):
                 note(line)
+    if counters:
+        heading("<b>GPU counters</b> <span style='font-size:small'>(whole GPU, 1000 samples/s)</span>")
+        for key, label, text in counters:
+            if PREFIX + key == measure.key:
+                label, text = f"<b>{label}</b>", f"<b>{text}</b>"
+            rows.append(f"<tr><td style='padding-left:8px'>{label}</td><td align='right'>&nbsp;&nbsp;{text}</td></tr>")
     heading("<b>Whole system</b>")
     for m in METRICS:
         if m.key in s.system:
@@ -607,6 +691,9 @@ class ProfilerPanel(QWidget):
             "request is missed."
         )
         self.auto.clicked.connect(self._toggle_auto)
+        self.clear = QPushButton("Clear")
+        self.clear.setToolTip("Empty the table and remove the capture's dots from the graph (the files stay in state/profiles/)")
+        self.clear.clicked.connect(self._clear_capture)
         self.open_ui = QPushButton("Open in Nsight Systems")
         self.open_ui.setToolTip("Open the full capture in nsys-ui")
         self.open_ui.clicked.connect(self._open_ui)
@@ -615,13 +702,14 @@ class ProfilerPanel(QWidget):
         self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
 
         row = QHBoxLayout()
-        row.addWidget(QLabel("Service:"))
+        row.addWidget(QLabel("<b>CUDA trace</b> · Service:"))
         row.addWidget(self.service)
         row.addWidget(self.launch)
         row.addSpacing(12)
         row.addWidget(self.record)
         row.addWidget(self.auto)
         row.addStretch(1)
+        row.addWidget(self.clear)
         row.addWidget(self.open_ui)
 
         legend = QHBoxLayout()
@@ -669,8 +757,35 @@ class ProfilerPanel(QWidget):
 
         self.body = QFrame()
         self.body.setFrameShape(QFrame.StyledPanel)
+        # GPU counters: the root helper, started and stopped by hand (one password prompt).
+        self.gc = getattr(orch, "gpu_counters", None)
+        self.gc_helper = QPushButton("Start helper…")
+        self.gc_helper.setToolTip(
+            "Starts the GPU counter helper as root (pkexec asks for your password once). It only records the "
+            "GPU's hardware counters while told to, and stops when you press Stop helper or close the orchestrator."
+        )
+        self.gc_helper.clicked.connect(self._toggle_helper)
+        self.gc_record = QPushButton("Record")
+        self.gc_record.setCheckable(True)
+        self.gc_record.clicked.connect(self._toggle_gc_record)
+        self.gc_auto = QCheckBox("Auto record")
+        self.gc_auto.setToolTip(
+            "Record the counters from when any service starts working on a request until it has been idle for half "
+            "a second (as Capture single request finds requests). The counters cover the whole GPU."
+        )
+        self.gc_auto.clicked.connect(lambda on: self.gc.set_auto(on))
+        self.gc_status = QLabel()
+        self.gc_status.setWordWrap(True)
+        gc_row = QHBoxLayout()
+        gc_row.addWidget(QLabel("<b>GPU counters</b> (whole GPU):"))
+        gc_row.addWidget(self.gc_helper)
+        gc_row.addWidget(self.gc_record)
+        gc_row.addWidget(self.gc_auto)
+        gc_row.addWidget(self.gc_status, 1)
+
         body = QVBoxLayout(self.body)
         body.addLayout(row)
+        body.addLayout(gc_row)
         body.addWidget(self.status)
         body.addLayout(legend)
         body.addWidget(self.table, 1)
@@ -716,6 +831,7 @@ class ProfilerPanel(QWidget):
 
     def refresh(self) -> None:
         """Called by the view's timer: buttons, status and, after a capture, the table."""
+        self._refresh_counters()
         sid = self._sid()
         prof = self.prof
         if not prof.available:
@@ -744,6 +860,7 @@ class ProfilerPanel(QWidget):
         self.auto.setChecked(auto_this)
         cap = prof.captures.get(sid) if sid else None
         self.open_ui.setEnabled(cap is not None and nsys_ui_path() is not None)
+        self.clear.setEnabled(cap is not None and not (prof.state == "processing" and prof.recording == sid))
 
         if prof.state == "starting" and prof.recording == sid:
             text = "Starting the recording…"
@@ -771,6 +888,61 @@ class ProfilerPanel(QWidget):
         if (sid, prof.version) != self._shown:
             self._shown = (sid, prof.version)
             self._fill_table(cap)
+
+    def _refresh_counters(self) -> None:
+        gc = self.gc
+        if gc is None:
+            for w in (self.gc_helper, self.gc_record, self.gc_auto):
+                w.setEnabled(False)
+            return
+        if not gc.available:
+            for w in (self.gc_helper, self.gc_record, self.gc_auto):
+                w.setEnabled(False)
+            self.gc_status.setText(gc.missing())
+            return
+        on = gc.state != "off"
+        self.gc_helper.setText("Stop helper" if on else "Start helper…")
+        self.gc_helper.setEnabled(gc.state != "starting")
+        recording = gc.state == "recording"
+        self.gc_record.setEnabled(gc.state in ("ready", "recording"))
+        self.gc_record.setChecked(recording)
+        self.gc_record.setText("Stop" if recording else "Record")
+        self.gc_auto.setEnabled(on)
+        self.gc_auto.setChecked(gc.auto)
+        if gc.state == "starting":
+            text = "Waiting for the password…"
+        elif recording:
+            since = f" {time.monotonic() - gc.recording_since:.1f} s" if gc.recording_since else ""
+            text = f"<b>Recording</b>{since}"
+        elif gc.state == "processing":
+            text = "Reading the recording…"
+        elif gc.message:
+            text = gc.message
+        elif gc.state == "ready":
+            text = "Helper running (as root). " + ("Waiting for a request." if gc.auto else "Press Record.")
+        else:
+            text = "Off. The counters need root, so the helper asks for your password."
+        if gc.message and gc.state in ("ready", "off") and text != gc.message:
+            text += f" · {gc.message}"
+        self.gc_status.setText(text)
+        if getattr(self, "_gc_version", None) != gc.version:
+            self._gc_version = gc.version
+            self.graph.update()
+
+    def _toggle_helper(self) -> None:
+        if self.gc.state == "off":
+            self.gc.start_helper()
+        else:
+            self.gc.set_auto(False)
+            self.gc.stop_helper()
+        self._refresh_counters()
+
+    def _toggle_gc_record(self, checked: bool) -> None:
+        if checked:
+            self.gc.start()
+        else:
+            self.gc.stop()
+        self._refresh_counters()
 
     # ----- actions ----------------------------------------------------------------------
 
@@ -802,6 +974,15 @@ class ProfilerPanel(QWidget):
 
     def _toggle_auto(self, checked: bool) -> None:
         self.prof.set_auto(self._sid() if checked else None)
+        self.refresh()
+
+    def _clear_capture(self) -> None:
+        sid = self._sid()
+        cap = self.prof.captures.pop(sid, None) if sid else None
+        if cap is not None:
+            if self.prof.message == cap.summary():
+                self.prof.message = ""
+            self.prof.version += 1  # the table and the graph's CUDA lane empty on the next refresh
         self.refresh()
 
     def _open_ui(self) -> None:
@@ -940,6 +1121,9 @@ class TimelineView(QWidget):
         self.metric_box = QComboBox()
         for m in METRICS:
             self.metric_box.addItem(m.label, m.key)
+        self.metric_box.insertSeparator(self.metric_box.count())
+        for m in MEASURES:  # recorded by the GPU counter helper (CUDA profiler section)
+            self.metric_box.addItem(m.label, m.key)
         self.metric_box.currentIndexChanged.connect(self._metric_changed)
         self.metric_box.setToolTip("What the height of the shaded regions shows")
 
@@ -1029,12 +1213,24 @@ class TimelineView(QWidget):
         self.profiler = ProfilerPanel(orch, self.graph)
         self.profiler.expandedChanged.connect(lambda _on: self._fit_graph())
 
+        top = QWidget()
+        top_layout = QVBoxLayout(top)
+        top_layout.setContentsMargins(0, 0, 0, 0)
+        top_layout.addWidget(self.graph, 1)
+        top_layout.addWidget(self.legend)
+        # Drag the handle between the graph and the profiler to share the space as you like.
+        self.split = QSplitter(Qt.Vertical)
+        self.split.addWidget(top)
+        self.split.addWidget(self.profiler)
+        self.split.setChildrenCollapsible(False)
+        self.split.setHandleWidth(8)
+        self._split_sizes: list[int] | None = None  # where the user left the handle while open
+        self.split.splitterMoved.connect(lambda *_a: self._remember_split())
+
         layout = QVBoxLayout(self)
         layout.addLayout(controls)
-        layout.addWidget(self.graph, 1)
-        layout.addWidget(self.legend)
-        layout.addWidget(self.profiler)
-        self._layout = layout
+        layout.addWidget(self.split, 1)
+        self._fit_graph()
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -1042,37 +1238,48 @@ class TimelineView(QWidget):
         self.slow.timeout.connect(self.profiler.refresh)
 
     def _fit_graph(self) -> None:
-        """Profiler open: hide the key and give the graph half its usual height, the rest to the results."""
-        layout = self._layout
+        """Profiler open: hide the key, and split the page between graph and profiler (half each at
+        first, then wherever the handle was left). Closed: the graph takes everything."""
+        handle = self.split.handle(1)
         if self.profiler.expanded:
             self.legend.setVisible(False)
-            m = layout.contentsMargins()
-            usual = (self.height() - m.top() - m.bottom() - layout.itemAt(0).sizeHint().height()
-                     - self.legend.sizeHint().height() - self.profiler.header.sizeHint().height()
-                     - 3 * layout.spacing())
-            self.graph.setFixedHeight(max(160, usual // 2))
-            layout.setStretchFactor(self.graph, 0)
-            layout.setStretchFactor(self.profiler, 1)
+            self.profiler.setMaximumHeight(QWIDGETSIZE_MAX)
+            handle.setEnabled(True)
+            handle.setCursor(Qt.SplitVCursor)
+            total = sum(self.split.sizes()) or self.split.height()
+            self.split.setSizes(self._split_sizes or [total // 2, total - total // 2])
         else:
             self.legend.setVisible(True)
-            self.graph.setMinimumHeight(220)
-            self.graph.setMaximumHeight(QWIDGETSIZE_MAX)
-            layout.setStretchFactor(self.graph, 1)
-            layout.setStretchFactor(self.profiler, 0)
+            self.profiler.setMaximumHeight(self.profiler.header.sizeHint().height() + 4)
+            handle.setEnabled(False)
+            handle.unsetCursor()
+            total = sum(self.split.sizes()) or self.split.height()
+            self.split.setSizes([total, 0])
 
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
+    def _remember_split(self) -> None:
         if self.profiler.expanded:
-            self._fit_graph()
+            self._split_sizes = self.split.sizes()
 
     def _metric_changed(self) -> None:
-        self.graph.measure = METRIC[self.metric_box.currentData()]
+        self.graph.measure = ALL_MEASURES[self.metric_box.currentData()]
         self._system_help()
         self.graph.update()
 
     def _system_help(self) -> None:
         """The dashed line's legend says how the chosen measure is taken for the whole system."""
         m = self.graph.measure
+        counter = counter_of(m.key)
+        if counter is not None:
+            text = _help(
+                m.label,
+                escape(counter.help) + "<br><br>Recorded by the GPU counter helper (Nsight Systems, as root) for the "
+                "whole GPU, 1000 times a second. The line is the average per pixel column; the band spans the lowest "
+                "to the highest sample in it.",
+                escaped=True,
+            )
+            for w in self._system_legend:
+                w.setToolTip(text)
+            return
         text = _help(
             f"Whole system: {m.label}",
             "The dashed line: the reading for the whole PC or GPU, not one service, so the space between the "

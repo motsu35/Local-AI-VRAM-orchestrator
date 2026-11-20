@@ -269,6 +269,8 @@ def format_value(metric: Metric, value: float | None) -> str:
         return f"{value:.0f}%"
     if metric.unit == "W":
         return f"{value:.0f} W"
+    if metric.unit == "MHz":
+        return f"{value:.0f} MHz"
     suffix = "/s" if metric.unit == "bytes/s" else ""
     for unit, size in (("GB", 1024**3), ("MB", MB), ("KB", 1024)):
         if abs(value) >= size:

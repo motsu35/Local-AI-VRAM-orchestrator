@@ -17,6 +17,7 @@ from .perf import format_live
 from .settings_dialog import SettingsDialog
 
 GB = 1024**3
+SHOW_VRAM_FROM = 50 * 1024**2  # below this a service shows no VRAM figure
 # The speed line under a working service: indented, an arrow instead of the state dot, and
 # disabled (drawn grey, not clickable), so it reads as a detail of the service above it rather
 # than as another service. Fonts do not reach the exported (DBus) tray menu, so text does it.
@@ -34,6 +35,15 @@ STATE_LABELS = {
 
 def _gb(n: int) -> str:
     return f"{n / GB:.1f} GB"
+
+
+def _vram_text(s: dict) -> str:
+    """What a service holds on the GPU: everything its processes use, also with no model loaded
+    (a CUDA context alone is ~0.4 GB, which only stopping the process frees)."""
+    usage = s.get("usage") or 0
+    if usage < SHOW_VRAM_FROM:
+        return ""
+    return _gb(usage) if s.get("loaded") else f"{_gb(usage)}, no model"
 
 
 def _in_background(fn, *args) -> None:
@@ -110,7 +120,7 @@ class Tray:
         signature = json.dumps(
             [
                 [s["id"], s["state"], s.get("address"), s.get("loaded"), s.get("unload"), s.get("busy"), s.get("stuck"),
-                 round(s.get("held", 0) / GB, 1)]
+                 round(s.get("held", 0) / GB, 1), round(s.get("usage", 0) / GB, 1)]
                 for s in status["services"]
             ]
             + [[q["service"], q["forced"]] for q in status["queue"]]
@@ -142,8 +152,8 @@ class Tray:
         else:
             lines.append("GPU monitoring unavailable")
         for s in status["services"]:
-            if s.get("loaded"):
-                line = f"{s['name']}: {_gb(s['held'])} loaded"
+            if vram := _vram_text(s):
+                line = f"{s['name']}: {vram}"
                 if speed := self._speed_text(s):
                     line += f", {speed}"
                 lines.append(line)
@@ -202,8 +212,8 @@ class Tray:
         if s.get("address"):
             state += f" ({s['address']})"
         title = f"{dot} {s['name']} — {state}"
-        if s.get("loaded"):
-            title += f" · {_gb(s['held'])}"
+        if vram := _vram_text(s):
+            title += f" · {vram}"
         if s.get("unload"):
             title += " · unloading"
         sub = QMenu(title, self.menu)

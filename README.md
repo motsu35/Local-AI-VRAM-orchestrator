@@ -126,6 +126,7 @@ The plugins talk to a small local API (`127.0.0.1:9555` by default):
 | `state/` | Orchestrator log, per-service logs (`logs/`), raw console output (`logs/raw/`), measured llama.cpp / PolyStrata model sizes (not in git) |
 | `plugins/` | ComfyUI / InvokeAI / Forge plugins, PolyStrata launcher, Open WebUI filter, `install_plugins.sh` |
 | `vram_orchestrator/` | The tray app: scheduler, GPU monitor, process manager, adapters, API, GUI |
+| `helpers/gpu_counters_helper.py` | The only code that runs as root: records whole-GPU hardware counters for the Timeline (started through `pkexec` when you ask) |
 | `tests/` | pytest suite |
 | `ADDING_A_TOOL.md` | Step-by-step guide for an AI agent adding support for a new tool |
 
@@ -200,6 +201,10 @@ Each service has Start / Stop (SIGTERM; Force stop appears only if it hangs), Un
 (after the current job), Force unload now, and Force load. For llama.cpp and PolyStrata,
 Force load picks a model. For the image tools, the next load jumps the queue. Settings has
 the launch-on-login toggle (off by default).
+
+After a running service's name comes the VRAM its processes use: with a model loaded, all of it
+(`· 6.2 GB`); without one, what the process keeps anyway, mostly its CUDA context, which only
+stopping the process frees (`· 0.4 GB, no model`). Under 50 MB nothing is shown.
 
 While a tool is generating, a grey, indented line under it shows its speed, plus the time left
 when the tool reports it:
@@ -348,12 +353,42 @@ toolkit). It needs no extra permissions.
 
 The events are also dots on a **CUDA** lane under the graph. Clicking an event row pauses the
 graph on it, zoomed in; clicking a kernel row marks each of its launches on the lane; clicking a
-dot selects its row. **Open in Nsight Systems** opens the full capture in `nsys-ui`. Press
+dot selects its row. **Open in Nsight Systems** opens the full capture in `nsys-ui`, and **Clear** empties the table and the
+CUDA lane (the files stay). Press
 **Restart without profiler** when you are done.
 
 Only the latest capture of each service is kept, in `state/profiles/` (an `.nsys-rep` and its
 SQLite export). Profiling covers services the orchestrator starts; one started elsewhere cannot be
 restarted under `nsys`. Only one service records at a time.
+
+### GPU counters (root helper)
+
+The **GPU counters** row in the same section records the GPU's own hardware counters for the whole
+card, 1000 times a second: SMs active, SM instruction issue, tensor cores active, warps in flight
+(occupancy) and unused warp slots, VRAM read and write bandwidth, PCIe traffic both ways, copy
+engines, the graphics/compute engine, and the GPU clock. They show up as extra choices under
+**Vertical axis** (drawn as the average per pixel column, in a band from the lowest to the highest
+sample) and in the hover text, for the time they were recorded.
+
+The NVIDIA driver lets only root read these counters, so they come from a small helper,
+`helpers/gpu_counters_helper.py`, and nothing else in the project runs as root:
+
+- **Start helper…** runs it through `pkexec` (one password prompt). It runs as root until **Stop
+  helper**, or until the orchestrator quits.
+- It records only when told to: **Record** / **Stop**, or **Auto record**, which starts when any
+  service starts working on a request and stops once all have been idle for half a second (the
+  way **Capture single request** finds requests). The counters cover the whole GPU, so other
+  programs' work shows too.
+- What the helper does: it reads `start`, `stop` or `quit` from the pipe the orchestrator started it
+  with (no network port or socket), and runs one Nsight Systems session collecting GPU metrics
+  only, around `sleep infinity` run as you. It finds the user from pkexec (`PKEXEC_UID`), runs
+  only an `nsys` owned and writable only by root, writes recordings into its own private directory
+  and hands each one to you as a file you own, stops a recording on its own after 15 minutes,
+  and deletes everything when it exits. It is standard-library Python started as
+  `/usr/bin/python3 -I`, so no packages from your user account load into it.
+- Which instructions inside a kernel take the time (Nsight Compute) is not available this way:
+  the driver checks the profiled program's own permission, so it needs the system-wide setting
+  `options nvidia NVreg_RestrictProfilingToAdminUsers=0` in `/etc/modprobe.d/` and a reboot.
 
 ## Settings tabs
 
