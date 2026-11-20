@@ -33,6 +33,11 @@ and can run any other command as a generic service.
 - **Performance view.** The model each tool is running, its VRAM and system RAM, the live
   generation speed (tok/s for LLMs, steps/s for diffusion) with an ETA, and the last 50 requests.
   The tray menu shows the speed under a tool while it works.
+- **Performance timeline.** A scrolling graph of what each tool is doing (waiting for VRAM,
+  loading from disk, moving weights into VRAM, reading the prompt, generating), drawn against
+  GPU compute, memory bandwidth, VRAM, PCIe traffic, CPU, RAM, disk reads or GPU power, to find
+  what is slowing generation down. A built-in CUDA profiler (Nsight Systems) adds per-kernel GPU
+  time, memory copies and GPU idle gaps, linked to the timeline.
 - **Short logs.** Each tool's log keeps only start and stop, errors, and whether its model loads
   are gated, not every request it serves.
 - **Compositing GPU switching (KDE).** Moves KWin's compositing to the integrated GPU while chosen
@@ -76,6 +81,12 @@ enable it, and make it Global.
 - When the first request in line does not fit, other services are asked to unload, idle
   ones first. A normal unload waits for the current job (prompt, image, video) to finish.
 - Each service unloads after its own idle timeout.
+- A process keeps some VRAM after unloading everything it can: its CUDA context and library
+  workspaces (ComfyUI about 0.4 GB). That memory is only freed when the process exits, so the
+  orchestrator counts it as the service's overhead, not a model: it learns it from the lowest
+  usage it sees once the process has used the GPU, and from what is left once an unload has
+  settled (usage unchanged for 10 s on an idle service, up to 700 MB). To free that memory too,
+  set the service to start on demand, so it is stopped when idle (see On-demand services).
 - VRAM per service is measured by NVML from the service's process tree, so estimates
   only decide when to grant a request. Accounting always uses the measured numbers.
 - If the orchestrator is not running, the plugins do nothing and the tools load normally.
@@ -244,7 +255,112 @@ of its longest progress bar (the sampler, not the VAE). Only services the orches
 are measured, because it reads their console output. The history lasts until the orchestrator
 quits.
 
+### Timeline
+
+Performance → **Timeline** records the last five minutes, ten samples a second, and draws them
+as a scrolling graph (1 s, 15 s, 1 min or 5 min shown). Each memory-managed service's phase is a
+shaded region whose height is the service's value of the measure chosen as the vertical axis;
+several services stack. A dashed line is the whole-system reading, so the space between the
+regions and the line is what other programs use. A lane under the graph shows each service's
+phase even where its value is zero. **Pause** freezes the graph (recording goes on), and hovering
+shows every reading at that moment.
+
+| Phase | When |
+|---|---|
+| Waiting for VRAM | the service asked for memory and is queued |
+| Unloading | the orchestrator asked it to free its VRAM |
+| Loading from disk | busy or granted a load, and its processes read more than 32 MB/s from disk |
+| Weights → VRAM | its VRAM grows faster than 192 MB/s, or a granted load copies over PCIe |
+| Loading model | granted memory for a load that has not shown up in VRAM yet |
+| Reading prompt / Generating | the tool reports a speed (see the table above) |
+| Working | busy, without a speed reading |
+
+Hatching over Reading prompt, Generating or Working means the service is also reading from disk
+(for example PolyStrata streaming experts from the SSD) or the GPU is receiving more than
+512 MB/s over PCIe (offloaded weights streamed in for each step or prompt batch).
+
+| Measure | Per service from | Whole system from |
+|---|---|---|
+| GPU compute, GPU memory bandwidth | NVML per-process samples | NVML utilization |
+| VRAM (size) | NVML per-process memory | NVML memory in use |
+| PCIe host → GPU, GPU → host | shared among active services | NVML PCIe throughput |
+| CPU compute, System RAM (size), Disk read | psutil, summed over the process tree | psutil (whole disks only, so LUKS and partitions do not count reads twice) |
+| GPU power | shared among active services | NVML power draw |
+
+NVML averages utilization over up to a second, so the 1 s view shows when something happens
+more than how much. Recording takes about 3% of one CPU core and runs in the background, so the
+history is there when you open the tab.
+
+The mouse wheel zooms (changes the time shown); zooming the live graph makes that the time
+scale, while zooming a paused graph keeps the moment under the pointer in place. A horizontal
+wheel, or Ctrl + wheel, moves back and forth through the recorded time (pausing the graph). While
+paused, the grid stays still, the time labels count on, and the Pause button reads **Continue**;
+continuing returns to the time scale you picked. If the five minutes of history fill up while the
+graph is paused, recording stops instead of dropping the oldest samples you may be looking at
+("recording stopped" shows in the corner); **Continue** starts it again and lets the old samples
+go. Closing Settings also lets recording go on.
+
+Hovering shows each reading on its own line, the one on the vertical axis in bold, with details
+indented beneath it: the model and speed, what a waiting service asked for, how fast VRAM grows,
+and while a service reads from disk, which large files it has open and how far it has read them
+(from `/proc/<pid>/fd` and `fdinfo`; memory-mapped model files are listed from `/proc/<pid>/maps`).
+Hovering a colour in the key explains that phase, and the **Whole system** entry says how the
+chosen measure is taken.
+The ⓘ icon left of **Vertical axis** sums up how to read the graph.
+
+**Capture single request** waits for the next request: from when a memory-managed service starts
+loading or working until every one has been idle for 0.5 s (shorter idle moments, such as
+between workflow nodes, count as the same request). While it runs, the time shown widens as
+needed to keep its start in view; when it ends, the graph pauses 0.5 s later with the whole
+request on screen. Continue goes back to your time scale and waits for the next request; click
+the button again to turn it off.
+
+### CUDA profiler
+
+Under the timeline, the **CUDA profiler** section (click the arrow next to its title to open or
+close it; while open, the colour key is hidden and the graph takes half its usual height to make
+room for the results) records what a service runs on the GPU, with
+[Nsight Systems](https://developer.nvidia.com/nsight-systems) (`nsys`, which comes with the CUDA
+toolkit). It needs no extra permissions.
+
+1. Pick the service and press **Restart under profiler**. `nsys` cannot attach to a running
+   process, so the service restarts under `nsys launch`, which loads the CUDA tracing hooks but
+   records nothing yet. It runs a few percent slower while hooked. Child processes are traced
+   too (llama-server's per-model processes, PolyStrata's engine).
+2. Press **Record**, run your request, then press **Stop**. Or tick **Auto record**: it starts
+   recording when the service starts working on a request and stops once it has been idle for
+   half a second (requests are found as **Capture single request** finds them, but only this
+   service's). It stays on for the next request, and each recording replaces the last. `nsys`
+   takes about half a second to start, so the very start of a request is not recorded. Reading
+   the capture takes a few seconds, longer for a long one.
+3. The table lists:
+   - **Kernels**: one row per kernel, with launches, GPU time, its share of all GPU time, the
+     average and longest launch, and how often (and for how long) the GPU went idle right after
+     it. Open a kernel's row to see its events: its first launch in the capture, and each GPU idle
+     gap of 2 ms or more that followed it. Gaps that keep following the same kernel point at
+     CPU-side work at that step (sampling, a CPU layer, waiting for the disk).
+   - **Memory copies**: one row per direction (host → GPU and so on), with bytes, time and
+     bandwidth; beneath it, its copy bursts of 32 MB or more and the idle gaps that followed a
+     copy.
+   - **Allocations** of 64 MB or more, and **Other events** (gaps after a memset), when there are
+     any.
+   - How long the host waited for the GPU in total.
+
+The events are also dots on a **CUDA** lane under the graph. Clicking an event row pauses the
+graph on it, zoomed in; clicking a kernel row marks each of its launches on the lane; clicking a
+dot selects its row. **Open in Nsight Systems** opens the full capture in `nsys-ui`. Press
+**Restart without profiler** when you are done.
+
+Only the latest capture of each service is kept, in `state/profiles/` (an `.nsys-rep` and its
+SQLite export). Profiling covers services the orchestrator starts; one started elsewhere cannot be
+restarted under `nsys`. Only one service records at a time.
+
 ## Settings tabs
+
+In every table, double-click a cell to open its text read-only: move the cursor through text that
+does not fit, select it and copy it (Escape, Enter or clicking elsewhere closes it; a table that
+refreshes on its own waits while a cell is open). Right-click a cell for **Copy value** and **Copy
+row as JSON** (the row as `{column title: text}`).
 
 - **General** and **Services**: global options (launch on login, stopping services on quit,
   compositor switching, speed as seconds per step, full console logs, VRAM safety margin,
@@ -280,12 +396,13 @@ quits.
   start. **Kill (nice)** sends SIGTERM and **Kill (force)** sends SIGKILL, both after a
   confirmation. A process that belongs to a managed service stops that whole service through
   the orchestrator, so the stop is not reported as a crash.
-- **Performance**: under **Now**, each service with a model loaded or a job running: the model,
+- **Performance** has two subtabs. **Requests**: under **Now**, each service with a model loaded or a job running: the model,
   the VRAM its processes hold, the system RAM they use (offloaded weights, caches and
   memory-mapped model files count here), the context in use for LLMs (`12k/131k`), the current
   speed and the ETA. Under it, the last 50 requests: when each finished, the service, the model,
   the speed, the total time, the number of tokens or steps, and the context at the end of
-  the request.
+  the request. **Timeline**: the scrolling graph described under [Timeline](#timeline), and the
+  [CUDA profiler](#cuda-profiler) below it.
 
 ## Development
 

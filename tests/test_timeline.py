@@ -1,0 +1,488 @@
+"""Performance timeline (vram_orchestrator.timeline): phases, shared readings, axis ranges, recording."""
+
+import os
+from collections import deque
+import threading
+from types import SimpleNamespace
+
+import psutil
+import pytest
+
+from vram_orchestrator.gpu import GpuSnapshot
+from vram_orchestrator.timeline import (
+    METRICS,
+    DISK_ACTIVE,
+    METRIC,
+    MB,
+    PCIE_ACTIVE,
+    VRAM_GROWING,
+    Limits,
+    Sample,
+    ServiceSample,
+    TimelineRecorder,
+    axis_max,
+    classify,
+    format_value,
+    nice_ceiling,
+    share_system,
+)
+
+IDLE = dict(queued=False, reserved=False, unloading=False, live=None, busy=False, disk=0.0, vram_growth=0.0, pcie_rx=0.0)
+
+
+def phase(**kw):
+    return classify(**{**IDLE, **kw})
+
+
+def test_classify_phases():
+    assert phase() == (None, ())
+    assert phase(queued=True, busy=True, live="generating") == ("waiting", ())
+    assert phase(unloading=True, busy=True) == ("unloading", ())
+    assert phase(reserved=True) == ("loading", ())
+    assert phase(reserved=True, disk=DISK_ACTIVE * 2) == ("loading_disk", ())
+    assert phase(busy=True, disk=DISK_ACTIVE * 2) == ("loading_disk", ())
+    assert phase(disk=DISK_ACTIVE * 2) == (None, ())  # an idle service reading files is not loading a model
+    assert phase(vram_growth=VRAM_GROWING * 2) == ("loading_vram", ())
+    assert phase(reserved=True, pcie_rx=PCIE_ACTIVE * 2) == ("loading_vram", ())
+    assert phase(busy=True) == ("working", ())
+    assert phase(busy=True, live="prompt") == ("prompt", ())
+
+
+def test_generating_keeps_extra_activity():
+    # PolyStrata reading experts from the SSD while it writes: generating, hatched "disk".
+    assert phase(busy=True, live="generating", disk=DISK_ACTIVE * 4) == ("generating", ("disk",))
+    # llama.cpp copying CPU layers to the GPU for a big prompt batch.
+    assert phase(busy=True, live="prompt", pcie_rx=PCIE_ACTIVE * 4) == ("prompt", ("pcie",))
+    # ComfyUI streaming offloaded weights during a job it reports no speed for.
+    assert phase(busy=True, pcie_rx=PCIE_ACTIVE * 4) == ("working", ("pcie",))
+
+
+def test_share_system_splits_whole_gpu_readings():
+    services = {
+        "a": ServiceSample("generating", (), {"gpu": 60.0}),
+        "b": ServiceSample("loading_vram", (), {"gpu": 10.0}),
+        "c": ServiceSample(None, (), {"gpu": 0.0}),
+    }
+    share_system(services, {"pcie_rx": 900.0, "power": 300.0, "gpu": 80.0})
+    assert services["a"].values["pcie_rx"] == services["b"].values["pcie_rx"] == 450.0
+    assert services["c"].values["pcie_rx"] == 0.0
+    assert services["a"].values["power"] == 150.0
+    assert services["a"].values["gpu"] == 60.0  # per-process readings are left alone
+
+
+def test_axis_ranges():
+    assert [nice_ceiling(x) for x in (0.7, 3, 120, 999, 1001)] == [1, 5, 200, 1000, 2000]
+    limits = Limits(vram=12 * 1024**3, ram=64 * 1024**3, power=385)
+    assert axis_max(METRIC["gpu"], [], limits) == 100
+    assert axis_max(METRIC["vram"], [], limits) == 12 * 1024**3
+    assert axis_max(METRIC["power"], [], limits) == 385
+    busy = Sample(0, {"disk": 300 * MB}, {"a": ServiceSample("loading_disk", (), {"disk": 250 * MB})})
+    assert axis_max(METRIC["disk"], [busy], limits) == 500 * MB  # 330 MB/s rounds up to an even 500
+    assert axis_max(METRIC["disk"], [], limits) == 100 * MB  # the 64 MB/s floor when idle
+    fast = Sample(0, {"pcie_rx": 9 * 1024**3}, {})
+    assert axis_max(METRIC["pcie_rx"], [fast], limits) == 10 * 1024**3
+
+
+def test_format_value():
+    assert format_value(METRIC["gpu"], 80.4) == "80%"
+    assert format_value(METRIC["vram"], 10.5 * 1024**3) == "10.5 GB"
+    assert format_value(METRIC["disk"], 3.2 * 1024**3) == "3.2 GB/s"
+    assert format_value(METRIC["pcie_rx"], 512 * MB) == "512 MB/s"
+    assert format_value(METRIC["power"], 212.6) == "213 W"
+    assert format_value(METRIC["gpu"], None) == "—"
+
+
+class FakeGpu:
+    _handle = None
+
+    def __init__(self):
+        self.vram = 0
+
+    def snapshot(self):
+        return GpuSnapshot(total=0, free=0, per_pid={os.getpid(): self.vram})
+
+
+def fake_orch(**sched):
+    svc = SimpleNamespace(id="svc", name="Service", manages_memory=True)
+    scheduler = SimpleNamespace(
+        queue=sched.get("queue", {}),
+        reservations=sched.get("reservations", []),
+        services={"svc": SimpleNamespace(unload=None, busy=sched.get("busy", False))},
+    )
+    perf = SimpleNamespace(live=lambda now: sched.get("live", {}))
+    return SimpleNamespace(
+        gpu=FakeGpu(),
+        lock=threading.RLock(),
+        scheduler=scheduler,
+        perf=perf,
+        service_configs=lambda: [svc],
+        proc_status={"svc": SimpleNamespace(pids={os.getpid()})},
+    )
+
+
+def test_recorder_samples_this_process():
+    orch = fake_orch(busy=True, live={"svc": {"rate": 12.0, "phase": ""}})
+    rec = TimelineRecorder(orch)
+    rec.record(10.0)
+    start = psutil.Process().cpu_times()
+    while sum(psutil.Process().cpu_times()[:2]) - sum(start[:2]) < 0.05:  # some CPU time to measure
+        sum(i * i for i in range(20_000))
+    orch.gpu.vram = 2 * 1024**3
+    rec.record(10.1)
+    first, second = rec.window(9.0, 11.0)
+    s = second.services["svc"]
+    assert s.phase == "generating"
+    assert s.values["vram"] == 2 * 1024**3
+    assert s.values["ram"] > 0
+    assert s.values["cpu"] > 0
+    assert "cpu" in second.system and "ram" in second.system
+    assert rec.window(10.05, 11.0) == [first, second]  # one sample before the window's start
+    assert rec.window(10.15, 11.0) == [second]
+
+
+def test_recorder_sees_vram_growth_as_loading():
+    orch = fake_orch(reservations=[SimpleNamespace(service="svc")])
+    rec = TimelineRecorder(orch)
+    rec.record(0.0)
+    assert rec.samples[-1].services["svc"].phase == "loading"
+    orch.gpu.vram = 1024**3  # 1 GB in 0.1 s
+    rec.record(0.1)
+    assert rec.samples[-1].services["svc"].phase == "loading_vram"
+
+
+def test_waiting_service_without_process_is_recorded():
+    orch = fake_orch(queue={("svc", "model"): object()})
+    orch.proc_status = {}
+    rec = TimelineRecorder(orch)
+    rec.record(0.0)
+    assert rec.samples[-1].services["svc"].phase == "waiting"
+
+
+@pytest.mark.parametrize("window", [1.0, 15.0, 60.0, 300.0])
+def test_graph_paints_every_window_and_metric(qtbot_like, window):
+    """Draw off screen with recorded samples: no exceptions for any window or measure."""
+    from vram_orchestrator.timeline import METRICS
+    from vram_orchestrator.timeline_tab import RIGHT, TimelineGraph
+
+    orch = fake_orch(busy=True, live={"svc": {"rate": 3.0, "phase": ""}})
+    orch.timeline = TimelineRecorder(orch)
+    import time
+
+    now = time.monotonic()
+    for k in range(40):
+        orch.gpu.vram = k * 100 * MB
+        orch.timeline.record(now - 4 + k * 0.1)
+    graph = TimelineGraph(orch)
+    _APP.append(graph)  # keep it alive with the application
+    graph.resize(700, 300)
+    graph.seconds = window
+    for m in METRICS:
+        graph.measure = m
+        graph.grab()
+    assert graph._tooltip(graph.width() - RIGHT - 1)  # hovering near "now" finds a sample
+
+
+_APP = []  # the QApplication must outlive every widget, or garbage collection crashes Qt
+
+
+@pytest.fixture
+def qtbot_like():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    if not _APP:
+        _APP.append(QApplication.instance() or QApplication([]))
+    return _APP[0]
+
+
+# ----- capture single request ---------------------------------------------------------------
+
+
+def samples_with(active_ranges, start, end, step=0.1):
+    """Samples from start to end; the service is generating inside any (a, b) of active_ranges."""
+    out = []
+    t = start
+    while t <= end + 1e-9:
+        on = any(a <= t <= b for a, b in active_ranges)
+        out.append(Sample(t, {}, {"svc": ServiceSample("generating" if on else None, (), {})}))
+        t = round(t + step, 6)
+    return out
+
+
+def test_request_span():
+    from vram_orchestrator.timeline import request_span
+
+    assert request_span(samples_with([], 0, 5), now=5) is None
+    # Busy 1-3 with a 0.3 s idle dip at 2: one request; idle since 3, so it is over at now = 5.
+    s = samples_with([(1, 2), (2.3, 3)], 0, 5)
+    start, end = request_span(s, now=5)
+    assert start == pytest.approx(0.9) and end == pytest.approx(3)
+    # Only 0.3 s idle so far: still running.
+    assert request_span(samples_with([(1, 3)], 0, 3.3), now=3.3)[1] is None
+    # A pause longer than settle splits requests: the latest one counts.
+    start, _ = request_span(samples_with([(1, 2), (3, 4)], 0, 6), now=6)
+    assert start == pytest.approx(2.9)
+
+
+def test_capture_single_request_widens_pauses_and_returns(qtbot_like):
+    import time as _time
+
+    from vram_orchestrator.timeline_tab import TimelineView
+
+    orch = fake_orch()
+    orch.timeline = TimelineRecorder(orch)
+    orch.profiler = SimpleNamespace(available=False)
+    view = TimelineView(orch)
+    _APP.append(view)
+    now = _time.monotonic()
+    view._window_changed(1.0)  # the user picked 1 s
+    view.single.setChecked(True)
+    view._armed_since = now - 10
+
+    # A 3 s request that is still running: the view widens to fit it and keeps scrolling.
+    orch.timeline.samples.extend(samples_with([(now - 3, now)], now - 6, now))
+    view._watch()
+    assert view.graph.paused_at is None
+    assert view.graph.seconds > 3.0
+    assert not any(b.isChecked() for b in view.windows.buttons())
+
+    # It ended 0.6 s ago: pause 0.5 s after its end, with all of it in view.
+    orch.timeline.samples.clear()
+    orch.timeline.samples.extend(samples_with([(now - 3, now - 0.6)], now - 6, now))
+    view._watch()
+    assert view.graph.paused_at == pytest.approx(now - 0.1, abs=0.15)  # one sample of rounding
+    assert view.graph.seconds >= 3.0
+    assert view.pause.isChecked() and view.pause.text() == "Continue"
+
+    # Continue: back to 1 s, and the request already shown does not pause it again.
+    view.pause.setChecked(False)
+    assert view.graph.paused_at is None and view.graph.seconds == 1.0
+    assert view.pause.text() == "Pause"
+    assert [b.isChecked() for b in view.windows.buttons()] == [True, False, False, False]
+    view._watch()
+    assert view.graph.paused_at is None
+
+
+def test_pause_button_text(qtbot_like):
+    from vram_orchestrator.timeline_tab import TimelineView
+
+    orch = fake_orch()
+    orch.timeline = TimelineRecorder(orch)
+    orch.profiler = SimpleNamespace(available=False)
+    view = TimelineView(orch)
+    _APP.append(view)
+    view.pause.setChecked(True)
+    assert view.pause.text() == "Continue"
+    view.pause.setChecked(False)
+    assert view.pause.text() == "Pause"
+
+
+# ----- wheel, grid labels, hover text, legend -------------------------------------------------
+
+
+def wheel(widget, dy=0, dx=0, ctrl=False):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+
+    pos = QPointF(widget.width() / 2, widget.height() / 3)
+    ev = QWheelEvent(pos, widget.mapToGlobal(pos), QPoint(), QPoint(dx, dy), Qt.NoButton,
+                     Qt.ControlModifier if ctrl else Qt.NoModifier, Qt.NoScrollPhase, False)
+    widget.wheelEvent(ev)
+
+
+def test_wheel_zooms_and_pans(qtbot_like):
+    from vram_orchestrator.timeline_tab import TimelineView
+
+    orch = fake_orch()
+    orch.timeline = TimelineRecorder(orch)
+    orch.profiler = SimpleNamespace(available=False)
+    view = TimelineView(orch)
+    _APP.append(view)
+    view.resize(900, 600)
+    g = view.graph
+    wheel(g, dy=120)  # zoom in, live: the scale the user picked follows
+    assert g.paused_at is None and g.seconds == pytest.approx(15 * 0.85)
+    assert view.chosen == g.seconds
+    wheel(g, dx=120)  # horizontal wheel: earlier in time, paused
+    assert g.paused_at is not None and view.pause.text() == "Continue"
+    at = g.paused_at
+    wheel(g, dy=-120, ctrl=True)  # Ctrl + wheel down: later
+    assert g.paused_at > at
+    before = g.seconds
+    wheel(g, dy=-120)  # zoom out while paused: a temporary zoom
+    assert g.seconds > before and view.chosen == before
+    view.pause.setChecked(False)
+    assert g.seconds == before  # Continue goes back to the picked scale
+    for _ in range(60):
+        g.zoom(5)
+    assert g.seconds == 0.5  # the zoom limits
+    for _ in range(60):
+        g.zoom(-5)
+    assert g.seconds == 300
+
+
+def test_grid_labels():
+    from vram_orchestrator.timeline_tab import _ago_label
+
+    assert _ago_label(0, 5) == "now"
+    assert _ago_label(10, 5) == "-10 s"
+    assert _ago_label(120, 60) == "-2 min"
+    assert _ago_label(12.34, 5) == "-12.3 s"  # paused: the grid stays, the labels count on
+    assert _ago_label(0.25, 0.25) == "-0.25 s"
+
+
+def test_hover_text_puts_each_reading_on_its_own_line(qtbot_like):
+    from PySide6.QtGui import QPalette
+
+    from vram_orchestrator.timeline_tab import hover_html
+
+    s = Sample(0.0, {"gpu": 90.0, "vram": 11 * 1024**3}, {
+        "svc": ServiceSample("loading_disk", (), {"gpu": 5.0, "disk": 400 * MB, "vram": 2 * 1024**3, "pcie_rx": 0.0},
+                             {"phase": ("granted 8.0 GB for SDXL",), "disk": ("reading sdxl.safetensors (2.0 GB of 6.5 GB, 400 MB/s)",)}),
+    })
+    html = hover_html(s, ["svc"], {"svc": "ComfyUI"}, METRIC["disk"], 2.0, QPalette())
+    assert "Loading from disk" in html and "2.0 s ago" in html
+    assert html.count("<tr>") >= 10  # one row per reading, plus headings and notes
+    assert "reading sdxl.safetensors" in html and "padding-left:16px" in html  # indented note
+    assert "<b>Disk read</b>" in html  # the measure on the vertical axis stands out
+    assert "share of the whole GPU" in html  # PCIe is split among services
+
+
+def test_file_watch_names_the_file_being_read(tmp_path):
+    from vram_orchestrator.timeline import FileWatch
+
+    big = tmp_path / "model.gguf"
+    with open(big, "wb") as f:
+        f.truncate(100 * MB)  # sparse: no disk space used
+    watch = FileWatch()
+    with open(big, "rb") as f:
+        f.read(MB)
+        first = watch.reading({os.getpid()}, 0.0)
+        assert any("model.gguf" in line and line.startswith("open:") for line in first)
+        f.seek(50 * MB)
+        lines = watch.reading({os.getpid()}, 1.0)
+    assert any(line.startswith("reading model.gguf") and "50.0 MB of 100 MB" in line for line in lines), lines
+
+
+def test_legend_tooltips(qtbot_like):
+    from PySide6.QtWidgets import QLabel
+
+    from vram_orchestrator.timeline_tab import TimelineView
+
+    orch = fake_orch()
+    orch.timeline = TimelineRecorder(orch)
+    orch.profiler = SimpleNamespace(available=False)
+    view = TimelineView(orch)
+    _APP.append(view)
+    tips = {w.text(): w.toolTip() for w in view.findChildren(QLabel) if w.toolTip()}
+    assert "progress" in tips["Working"] and "speed" in tips["Generating"]
+    assert "NVML utilization" in tips["Whole system"]
+    view.metric_box.setCurrentIndex([m.key for m in METRICS].index("disk"))
+    tips = {w.text(): w.toolTip() for w in view.findChildren(QLabel) if w.toolTip()}
+    assert "diskstats" in tips["Whole system"]
+
+
+def test_unloading_is_not_a_request():
+    from vram_orchestrator.timeline import request_span
+
+    # ComfyUI with an unload pending for minutes (its idle timeout keeps asking): not a request.
+    samples = [Sample(t / 10, {}, {"svc": ServiceSample("unloading", (), {})}) for t in range(100)]
+    assert request_span(samples, now=10.0) is None
+
+
+def test_continue_forgets_the_captured_request(qtbot_like):
+    """The reported bug: ComfyUI's idle-timeout unload stays pending (re-sent every 90 s) right after a
+    request. Re-arming after Continue must not treat that as a request reaching back to the old one."""
+    import time as _time
+
+    from vram_orchestrator.timeline_tab import TimelineView
+
+    orch = fake_orch()
+    orch.timeline = TimelineRecorder(orch)
+    orch.profiler = SimpleNamespace(available=False)
+    view = TimelineView(orch)
+    _APP.append(view)
+    now = _time.monotonic()
+    view.single.setChecked(True)
+    view._armed_since = now - 100
+
+    def sample(t, phase):
+        return Sample(round(t, 3), {}, {"svc": ServiceSample(phase, (), {})})
+
+    # Generating 40-20 s ago, then "Unloading" without a break until now.
+    timeline = [sample(now - 60 + k * 0.1, "generating" if now - 40 <= now - 60 + k * 0.1 <= now - 20 else None)
+                for k in range(401)]
+    orch.timeline.samples.extend(timeline)
+    view._watch()
+    assert view.graph.paused_at == pytest.approx(now - 19.5, abs=0.15)
+    assert view._forget_before == view.graph.paused_at
+
+    orch.timeline.samples.extend(sample(now - 19.9 + k * 0.1, "unloading") for k in range(200))
+    view.pause.setChecked(False)  # Continue
+    view.single.setChecked(False)
+    view.single.setChecked(True)  # and arm again
+    view._watch()
+    assert view.graph.paused_at is None
+    assert view.graph.seconds == view.chosen  # nothing widens: no request is running
+
+
+def test_profiler_section_collapses_and_the_graph_makes_room(qtbot_like):
+    from vram_orchestrator.timeline_tab import TimelineView
+
+    orch = fake_orch()
+    orch.timeline = TimelineRecorder(orch)
+    orch.procs = {}
+    orch.profiler = SimpleNamespace(available=True, state="idle", recording=None, message="", version=0,
+                                    captures={}, attached=lambda sid: False, wanted=lambda sid: False,
+                                    auto=None, _auto_started=False)
+    view = TimelineView(orch)
+    _APP.append(view)
+    view.resize(1360, 800)
+    view.show()
+    qtbot_like.processEvents()
+    assert not view.profiler.expanded and not view.profiler.body.isVisible()
+    assert view.legend.isVisible()
+    usual = view.graph.height()
+    view.profiler.header.click()
+    qtbot_like.processEvents()
+    assert view.profiler.expanded and view.profiler.body.isVisible()
+    assert not view.legend.isVisible()
+    assert abs(view.graph.height() - usual / 2) < 0.1 * usual  # about half its usual height
+    view.profiler.header.click()
+    qtbot_like.processEvents()
+    assert view.legend.isVisible() and view.graph.height() == usual
+    assert "mouse wheel zooms" in view.info.toolTip()
+    view.hide()
+
+
+def test_paused_full_history_stops_recording_until_continue(qtbot_like):
+    from vram_orchestrator.timeline_tab import TimelineView
+
+    orch = fake_orch()
+    orch.timeline = TimelineRecorder(orch)
+    orch.profiler = SimpleNamespace(available=False)
+    rec = orch.timeline
+    rec.samples = deque(maxlen=5)
+    view = TimelineView(orch)
+    _APP.append(view)
+    for k in range(5):
+        rec.record(float(k))
+    view.pause.setChecked(True)
+    assert rec.hold
+    rec.record(5.0)  # full and paused: nothing is pushed out
+    assert [s.t for s in rec.samples] == [0, 1, 2, 3, 4] and rec.held
+    view.pause.setChecked(False)  # Continue: recording again, the oldest falls off
+    assert not rec.hold
+    rec.record(6.0)
+    assert [s.t for s in rec.samples] == [1, 2, 3, 4, 6]  # 5.0 was never recorded
+    assert not rec.held
+
+
+def test_hold_only_once_the_history_is_full():
+    orch = fake_orch()
+    rec = TimelineRecorder(orch)
+    rec.samples = deque(maxlen=5)
+    rec.hold = True
+    for k in range(3):
+        rec.record(float(k))
+    assert len(rec.samples) == 3  # paused but not full: recording goes on

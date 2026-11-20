@@ -136,3 +136,79 @@ def test_no_gpu_info_fails_open():
     s = make(a=(0, False))
     s.observe_gpu(False, 0, 0)
     assert s.request("a", "m", 99 * GB, 0).status == "granted"
+
+
+def test_cuda_context_of_a_late_starting_process_is_not_a_model():
+    """ComfyUI: 0 bytes before CUDA is set up, then a 400 MB context that never goes away. The idle
+    timeout must not unload that context over and over (it used to, every UNLOAD_TIMEOUT)."""
+    s = make(a=(60, True))
+    observe(s, 0, a=0)
+    observe(s, 1, a=CTX)
+    assert not s.services["a"].loaded
+    observe(s, 2, a=CTX + 6 * GB)
+    assert s.services["a"].loaded
+    observe(s, 3, a=CTX)  # unloaded again
+    assert not s.services["a"].loaded
+    assert s.tick(200) == []  # idle long past the timeout, but nothing to unload
+
+
+def test_process_that_drops_to_zero_after_using_the_gpu_counts_zero():
+    """llama.cpp router: model processes come and go, so 0 after a load is the real floor."""
+    s = make(a=(0, False))
+    observe(s, 0, a=0)
+    observe(s, 1, a=3 * GB)
+    observe(s, 2, a=0)
+    observe(s, 3, a=500 * MiB)  # a small model: loaded, now that the floor is known to be 0
+    assert s.services["a"].baseline == 0 and s.services["a"].loaded
+
+
+def test_request_cancels_own_idle_unload():
+    """A new job on a service whose idle unload is pending is granted at once, instead of waiting
+    for that unload to finish (up to UNLOAD_TIMEOUT)."""
+    s = make(a=(60, True))
+    observe(s, 0, a=CTX)
+    observe(s, 1, a=CTX + 6 * GB)
+    actions = s.tick(100)
+    assert [type(x) for x in actions] == [Unload] and s.services["a"].unload == "graceful"
+    observe(s, 101, a=CTX + 6 * GB)  # the unload has not shown up yet
+    assert s.request("a", "sdxl", 1 * GB, 101).status == "granted"
+    assert s.services["a"].unload is None
+
+
+def test_request_still_waits_for_an_unload_making_room():
+    s = make(a=(0, False), b=(0, False))
+    observe(s, 0, a=CTX + 6 * GB)
+    s.request_unload("a", force=False, reason="making room for b")
+    assert s.request("a", "m", 1 * GB, 1).status == "wait"
+
+
+def test_what_an_unload_leaves_behind_is_learned_as_overhead():
+    """The floor was learned as 0 anyway (a helper process that used CUDA and exited, or a missed
+    NVML reading): after an unload settles, the ~0.4 GB left is overhead, not a model."""
+    s = make(a=(60, True))
+    observe(s, 0, a=0)
+    observe(s, 1, a=CTX)
+    observe(s, 2, a=0)  # the bad reading
+    observe(s, 3, a=CTX)
+    assert s.services["a"].loaded  # the context looks like a model
+    actions = s.tick(100)
+    assert [type(x) for x in actions] == [Unload]
+    observe(s, 105, a=CTX)
+    s.tick(105)
+    assert s.services["a"].unload == "graceful"  # not settled yet
+    observe(s, 111, a=CTX)
+    s.tick(111)
+    assert not s.services["a"].loaded and s.services["a"].unload is None
+    observe(s, 300, a=CTX)
+    assert s.tick(300) == []  # no more idle unloads
+
+
+def test_a_model_that_did_not_unload_is_not_mistaken_for_overhead():
+    s = make(a=(60, True))
+    observe(s, 0, a=CTX)
+    observe(s, 1, a=CTX + 6 * GB)
+    s.tick(100)
+    for t in (110, 120, 130):
+        observe(s, t, a=CTX + 6 * GB)  # the tool ignored the unload
+        s.tick(t)
+    assert s.services["a"].loaded  # still counted, so its memory is not handed out twice

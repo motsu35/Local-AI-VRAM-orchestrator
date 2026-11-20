@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .table_tools import inspectable, inspecting
+
 MiB = 1024**2
 GB = 1024**3
 REFRESH_MS = 2000
@@ -76,6 +78,7 @@ class GpuProcessesTab(QWidget):
             header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
         self.table.headerItem().setTextAlignment(VRAM, Qt.AlignRight | Qt.AlignVCenter)
         self.table.itemSelectionChanged.connect(self._selection_changed)
+        inspectable(self.table)
 
         self.kill_nice = QPushButton("Kill (nice)")
         self.kill_nice.setToolTip("Ask the process to exit (SIGTERM). Services started by the orchestrator are stopped normally.")
@@ -130,6 +133,8 @@ class GpuProcessesTab(QWidget):
         self.usage.setValue(snap.used // MiB)
         self.usage.setFormat(f"{self.orch.gpu.name}: {snap.used / GB:.1f} / {snap.total / GB:.1f} GB used")
 
+        if inspecting(self.table):
+            return  # a cell is open for reading: rows would change and re-sort under it
         owners = self._service_of()
         pids = set(snap.kinds) | set(snap.per_pid)
         self.table.setSortingEnabled(False)

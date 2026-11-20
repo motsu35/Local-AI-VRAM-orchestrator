@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import re
 
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -45,7 +46,10 @@ class SettingsDialog(QDialog):
     def __init__(self, config: Config, orch=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("VRAM Orchestrator settings")
-        self.resize(940, 640)
+        # Large enough for the Performance timeline to be readable; never larger than the screen.
+        screen = QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry() if screen else None
+        self.resize(min(1400, avail.width()) if avail else 1400, min(900, avail.height()) if avail else 900)
         self.config = copy.deepcopy(config)
         self._current: int | None = None
 

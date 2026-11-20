@@ -11,11 +11,13 @@ from dataclasses import dataclass
 from . import compositor
 from .adapters import Adapter, AdapterError, PollResult, RouterAdapter, make_adapter
 from .config import Config, ServiceConfig
+from .cuda_profiler import CudaProfiler
 from .gpu import Gpu
 from .perf import PerfMonitor
 from .processes import ManagedProcess, ProcStatus, describe_addresses, listening_sockets, port_open
 from .proxy import ProxyManager, parse_listen
 from .scheduler import RESERVATION_TTL, MiB, Decision, Load, Scheduler, Unload
+from .timeline import TimelineRecorder
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +68,10 @@ class Orchestrator:
         self._granted_at: dict[str, float] = {}
         self._was_loaded: dict[str, bool] = {}
         self.apply_config(config)
+        # What each service is doing, ten times a second (Performance → Timeline).
+        self.timeline = TimelineRecorder(self)
+        # CUDA traces of a service run under Nsight Systems (Performance → Timeline).
+        self.profiler = CudaProfiler(self)
 
     # ----- configuration ----------------------------------------------------------------
 
@@ -126,9 +132,11 @@ class Orchestrator:
                     self.notify("error", f"Could not start {svc.name}: {e}")
         self._thread = threading.Thread(target=self._loop, name="orchestrator", daemon=True)
         self._thread.start()
+        self.timeline.start()
 
     def shutdown(self) -> None:
         self._stop.set()
+        self.timeline.stop()
         self.proxy.shutdown()
         if self.config.general.stop_services_on_quit:
             flagged_up = any(p.cfg.switch_compositor and p.is_up() for p in self.procs.values())

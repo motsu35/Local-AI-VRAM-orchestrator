@@ -1,4 +1,8 @@
-"""Settings tab: what each service is running now (model, memory, speed) and its recent requests."""
+"""Settings → Performance: two subtabs.
+
+Requests: what each service is running now (model, memory, speed) and its recent requests.
+Timeline: a scrolling graph of what each service is doing (timeline_tab.py).
+"""
 
 from __future__ import annotations
 
@@ -12,6 +16,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHeaderView,
     QLabel,
+    QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -19,6 +24,8 @@ from PySide6.QtWidgets import (
 )
 
 from .perf import HISTORY, STEP, format_context, format_duration, format_speed
+from .table_tools import inspectable, inspecting
+from .timeline_tab import TimelineView
 
 GB = 1024**3
 REFRESH_MS = 1000
@@ -56,10 +63,20 @@ def _table(columns: tuple[str, ...], right: tuple[int, ...]) -> QTreeWidget:
     header.setSectionResizeMode(columns.index("Model"), QHeaderView.Stretch)
     for col in right:
         t.headerItem().setTextAlignment(col, RIGHT)
-    return t
+    return inspectable(t)
 
 
-class PerformanceTab(QWidget):
+class PerformanceTab(QTabWidget):
+    def __init__(self, orch, per_unit: Callable[[], bool], parent=None):
+        """per_unit: whether to show seconds per step / token (the General tab's checkbox)."""
+        super().__init__(parent)
+        self.requests = RequestsView(orch, per_unit)
+        self.timeline = TimelineView(orch)
+        self.addTab(self.requests, "Requests")
+        self.addTab(self.timeline, "Timeline")
+
+
+class RequestsView(QWidget):
     def __init__(self, orch, per_unit: Callable[[], bool], parent=None):
         """per_unit: whether to show seconds per step / token (the General tab's checkbox)."""
         super().__init__(parent)
@@ -138,18 +155,22 @@ class PerformanceTab(QWidget):
                 ctx = format_context(*self.orch.perf.context(s["id"])).removeprefix("ctx: ")
             rows.append((s["name"], model, _gb(s.get("usage", 0)), _gb(_rss(pids)), ctx, speed, eta))
 
-        self.now.clear()
-        for row in rows:
+        if inspecting(self.now):
+            rows = None  # a cell is open for reading: leave the table as it is until it closes
+        else:
+            self.now.clear()
+        for row in rows or ():
             item = QTreeWidgetItem(self.now, list(row))
             for col in (2, 3, 4, 5, 6):
                 item.setTextAlignment(col, RIGHT)
             item.setToolTip(1, row[1])
-        self.now.setVisible(bool(rows))
-        self.idle.setVisible(not rows)
+        if rows is not None:
+            self.now.setVisible(bool(rows))
+            self.idle.setVisible(not rows)
 
         calls = self.orch.perf.calls()
         key = (per_unit, tuple(c["finished"] for c in calls))
-        if key == self._history_key:
+        if key == self._history_key or inspecting(self.history):
             return
         self._history_key = key
         self.history.clear()

@@ -27,6 +27,10 @@ REQUEST_EXPIRY = 20.0  # seconds without a poll before a plugin request is dropp
 GRANT_EXPIRY = 60.0  # seconds a grant waits to be collected by a poll
 RESERVATION_TTL = 120.0  # seconds a grant is reserved before the load shows up in usage
 UNLOAD_TIMEOUT = 90.0  # seconds to wait for an unload to show up in usage
+# An unload sent to an idle service whose usage has not moved for this long is finished: what is
+# left (at most DEFAULT_BASELINE) is the process's own overhead, not a model.
+UNLOAD_SETTLE = 10.0
+USAGE_STEADY = 32 * MiB  # usage changes smaller than this do not count as moving
 RETRY_AFTER = 1.0
 
 
@@ -40,7 +44,12 @@ class ServiceState:
     running: bool = False
     busy: bool = False
     usage: int = 0
-    floor: int | None = None  # lowest usage seen since the process started
+    # Lowest usage seen since the process first used the GPU. Readings of 0 before that do not
+    # count: a process that has not set up CUDA yet (ComfyUI starting) would otherwise make its
+    # CUDA context look like a loaded model forever. Once it has used the GPU, 0 is real (a
+    # llama.cpp model process that exited) and counts.
+    floor: int | None = None
+    usage_changed_at: float = 0.0  # when usage last moved by USAGE_STEADY or more
     last_active: float = 0.0
     unload: str | None = None  # None, "graceful" or "force"
     unload_reason: str = ""
@@ -149,9 +158,15 @@ class Scheduler:
             return
         if not s.running:
             s.last_active = now
+            s.usage_changed_at = now
+        if abs(usage - s.usage) >= USAGE_STEADY:
+            s.usage_changed_at = now
         s.running = True
         s.usage = usage
-        s.floor = usage if s.floor is None else min(s.floor, usage)
+        if s.floor is None:
+            s.floor = usage or None  # still 0: has not used the GPU yet
+        else:
+            s.floor = min(s.floor, usage)
         if busy:
             s.last_active = now
         s.busy = busy
@@ -163,6 +178,10 @@ class Scheduler:
         if s is None:
             return Decision("unmanaged", message=f"unknown service {sid!r}")
         s.last_active = now
+        if s.unload == "graceful" and s.unload_reason == "idle":
+            # Asking for memory means it is no longer idle: do not make it wait for its own idle unload.
+            s.unload = None
+            s.unload_sent_at = None
         key = (sid, model)
         if self.grants.pop(key, None) is not None:
             return Decision("granted")
@@ -342,6 +361,16 @@ class Scheduler:
             if s.unload is None:
                 continue
             if s.unload_sent_at is not None:
+                if (
+                    s.loaded
+                    and not s.busy
+                    and s.usage <= DEFAULT_BASELINE
+                    and now - s.unload_sent_at >= UNLOAD_SETTLE
+                    and now - s.usage_changed_at >= UNLOAD_SETTLE
+                ):
+                    # The unload is done and this much stayed: the CUDA context and the like
+                    # (ComfyUI keeps ~0.4 GB). Learn it, or the idle timeout would unload again forever.
+                    s.floor = s.usage
                 if not s.loaded or now - s.unload_sent_at > UNLOAD_TIMEOUT:
                     s.unload = None
                     s.unload_sent_at = None

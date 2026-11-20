@@ -99,6 +99,10 @@ class ManagedProcess:
         self.log = ServiceLog(self.log_path, LOG_DIR / "raw" / f"{cfg.id}.out")
         self._log_file = None
         self._was_up = False
+        # CUDA profiling (cuda_profiler): when set, the next start runs the command under nsys.
+        self.profile_session: str | None = None
+        self.profile_argv = None  # Callable[[list[str]], list[str]] | None
+        self.running_session: str | None = None  # the nsys session the running process is under
         # status() and start() are called from the tick thread, the proxy and the tray.
         self._lock = threading.RLock()
 
@@ -157,6 +161,7 @@ class ManagedProcess:
         self.log.detach()
         self._was_up = False
         self.proc = None
+        self.running_session = None
         self.stop_requested_at = None
         if self._log_file:
             self._log_file.close()
@@ -184,6 +189,10 @@ class ManagedProcess:
         env = self.cfg.resolved_env()
         env["VRAM_ORCH_SERVICE"] = self.cfg.id
         cwd = os.path.expanduser(self.cfg.cwd) if self.cfg.cwd else None
+        if self.profile_argv is not None:
+            argv = self.profile_argv(argv)
+            self.log.note(f"started under the CUDA profiler (nsys session {self.profile_session})")
+        self.running_session = self.profile_session if self.profile_argv is not None else None
         log.info("Starting %s: %s", self.cfg.name, argv)
         self.proc = subprocess.Popen(
             argv,
