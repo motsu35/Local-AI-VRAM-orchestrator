@@ -1,4 +1,4 @@
-"""Settings dialog: general options, services, llama.cpp / Strata presets and GPU processes."""
+"""Settings dialog: general options, services, llama.cpp / Strata presets, GPU processes and performance."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from . import compositor, desktop
 from .config import KINDS, Config, ServiceConfig
 from .gpu_tab import GpuProcessesTab
+from .perf_tab import PerformanceTab
 from .presets_tab import LlamaPresetsTab
 from .strata_tab import StrataPresetsTab
 
@@ -59,6 +60,7 @@ class SettingsDialog(QDialog):
             tabs.addTab(self.strata_tab, "Strata presets")
         if orch is not None:
             tabs.addTab(GpuProcessesTab(orch), "GPU processes")
+            tabs.addTab(PerformanceTab(orch, self.speed_seconds.isChecked), "Performance")
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._accept)
@@ -108,6 +110,23 @@ class SettingsDialog(QDialog):
             for box in (self.auto_compositor, self.compositor_exit):
                 box.setEnabled(False)
                 box.setToolTip("kwin-gpu (kwin-gpuswitch) is not installed.")
+
+        self.speed_seconds = QCheckBox("Show generation speed as seconds per step / token (3 sec/step)")
+        self.speed_seconds.setChecked(g.speed_as_seconds)
+        self.speed_seconds.setToolTip(
+            "Unchecked: steps (or tokens) per second, e.g. \"0.15 steps/s\".\n"
+            "Checked: seconds per step (or token), e.g. \"6.67 sec/step\"; easier to read for slow generation.\n"
+            "Used in the tray menu and the Performance tab."
+        )
+        form.addRow(self.speed_seconds)
+
+        self.full_logs = QCheckBox("Write the full console output of services to their logs")
+        self.full_logs.setChecked(g.full_tool_logs)
+        self.full_logs.setToolTip(
+            "Unchecked: state/logs/<service>.log keeps only start / stop, errors and whether model loads\n"
+            "are gated. Checked: every line the service prints (for debugging; the logs grow quickly)."
+        )
+        form.addRow(self.full_logs)
 
         self.margin = _spin(0, 8192, g.safety_margin_mb, " MB")
         form.addRow("VRAM safety margin:", self.margin)
@@ -338,6 +357,8 @@ class SettingsDialog(QDialog):
         g.stop_services_on_quit = self.stop_on_quit.isChecked()
         g.auto_switch_compositor = self.auto_compositor.isChecked()
         g.compositor_discrete_on_exit = self.compositor_exit.isChecked()
+        g.speed_as_seconds = self.speed_seconds.isChecked()
+        g.full_tool_logs = self.full_logs.isChecked()
         if self.presets_tab.has_changes() and not self.presets_tab.save():
             return
         if self.strata_tab is not None and self.strata_tab.has_changes() and not self.strata_tab.save():

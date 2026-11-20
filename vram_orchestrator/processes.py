@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import psutil
 
 from .config import LOG_DIR, ServiceConfig
+from .toollog import ServiceLog
 
 log = logging.getLogger(__name__)
 
@@ -94,7 +95,10 @@ class ManagedProcess:
         self.stop_requested_at: float | None = None
         self.crashed: int | None = None  # exit code of an unexpected exit, until reported
         self.log_path = LOG_DIR / f"{cfg.id}.log"
+        # Short log for people; the console output itself goes to LOG_DIR/raw (see toollog).
+        self.log = ServiceLog(self.log_path, LOG_DIR / "raw" / f"{cfg.id}.out")
         self._log_file = None
+        self._was_up = False
         # status() and start() are called from the tick thread, the proxy and the tray.
         self._lock = threading.RLock()
 
@@ -105,7 +109,20 @@ class ManagedProcess:
 
     def status(self) -> ProcStatus:
         with self._lock:
-            return self._status()
+            st = self._status()
+            self._track(st)
+            return st
+
+    def _track(self, st: ProcStatus) -> None:
+        """Start / stop markers and the console tail for services started elsewhere."""
+        up = st.state != "stopped"
+        if up and not self.log.attached:
+            # Started before this orchestrator (by an earlier run): follow its console file from here.
+            self.log.attach(from_start=False)
+        if self._was_up and not up:
+            self.log.marker("stopped")
+            self.log.detach()
+        self._was_up = up
 
     def _status(self) -> ProcStatus:
         port = self.cfg.port()
@@ -134,6 +151,11 @@ class ManagedProcess:
         code = self.proc.poll()
         if code not in (None, 0) and self.stop_requested_at is None:
             self.crashed = code
+            self.log.marker(f"exited unexpectedly (code {code})")
+        else:
+            self.log.marker(f"stopped (exit code {code})")
+        self.log.detach()
+        self._was_up = False
         self.proc = None
         self.stop_requested_at = None
         if self._log_file:
@@ -156,8 +178,9 @@ class ManagedProcess:
         if not argv:
             raise RuntimeError(f"{self.cfg.name}: no command configured")
         LOG_DIR.mkdir(parents=True, exist_ok=True)
-        self._log_file = open(self.log_path, "ab", buffering=0)
-        self._log_file.write(f"\n===== {time.strftime('%F %T')} starting: {self.cfg.command}\n".encode())
+        self.log.detach(wait=True)  # a tail of an earlier run, if any, finishes first
+        self.log.marker(f"starting: {self.cfg.command}")
+        self._log_file = self.log.open_raw()
         env = self.cfg.resolved_env()
         env["VRAM_ORCH_SERVICE"] = self.cfg.id
         cwd = os.path.expanduser(self.cfg.cwd) if self.cfg.cwd else None
@@ -172,6 +195,8 @@ class ManagedProcess:
             start_new_session=True,  # own process group: survives us, and stops as a unit
         )
         self.stop_requested_at = None
+        self._was_up = True
+        self.log.attach(from_start=True)
 
     def stop(self) -> None:
         """Normal shutdown: SIGTERM to the service's process group (or the adopted process)."""

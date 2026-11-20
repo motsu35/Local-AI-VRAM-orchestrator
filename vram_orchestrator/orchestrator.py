@@ -12,9 +12,10 @@ from . import compositor
 from .adapters import Adapter, AdapterError, PollResult, RouterAdapter, make_adapter
 from .config import Config, ServiceConfig
 from .gpu import Gpu
+from .perf import PerfMonitor
 from .processes import ManagedProcess, ProcStatus, describe_addresses, listening_sockets, port_open
 from .proxy import ProxyManager, parse_listen
-from .scheduler import MiB, Decision, Load, Scheduler, Unload
+from .scheduler import RESERVATION_TTL, MiB, Decision, Load, Scheduler, Unload
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +59,12 @@ class Orchestrator:
         self._compositor_lock = threading.Lock()
         self._compositor_read_at = 0.0
         self._auto_switch = compositor.AutoSwitch()
+        # Generation speed and recent requests, read from the services' console output.
+        self.perf = PerfMonitor()
+        # Gating state per service, written to its log only when it changes.
+        self._gate: dict[str, str] = {}
+        self._granted_at: dict[str, float] = {}
+        self._was_loaded: dict[str, bool] = {}
         self.apply_config(config)
 
     # ----- configuration ----------------------------------------------------------------
@@ -75,11 +82,15 @@ class Orchestrator:
                 if not config.service(sid) or not config.service(sid).enabled:
                     self.procs.pop(sid)
                     self.adapters.pop(sid, None)
+            self.perf.configure({s.id: (s.kind, s.name) for s in services})
             for svc in services:
                 if sid_proc := self.procs.get(svc.id):
                     sid_proc.cfg = svc
                 else:
                     self.procs[svc.id] = ManagedProcess(svc)
+                proc = self.procs[svc.id]
+                proc.log.full = g.full_tool_logs
+                proc.log.on_line = lambda line, sid=svc.id: self.perf.feed(sid, line)
                 adapter = self.adapters.get(svc.id)
                 if adapter is None or adapter.cfg.kind != svc.kind or adapter.cfg.url != svc.url:
                     self.adapters[svc.id] = make_adapter(svc)
@@ -170,12 +181,26 @@ class Orchestrator:
                     log.debug("poll %s: %s", sid, e)
             self.poll_results[sid] = result
             observed.append((sid, st.state != "stopped", usage, result.busy))
+            try:
+                model = self.adapters[sid].model_name(self.perf.requested_model(sid), result)
+            except AdapterError:
+                model = ""
+            ctx, n_ctx = result.detail.get("ctx"), result.detail.get("n_ctx")
+            self.perf.observe(
+                sid,
+                result.busy,
+                model,
+                now,
+                ctx=ctx if isinstance(ctx, int) else None,
+                n_ctx=n_ctx if isinstance(n_ctx, int) else None,
+            )
 
         with self.lock:
             self.scheduler.observe_gpu(snap.available, snap.total, snap.free)
             for sid, running, usage, busy in observed:
                 self.scheduler.observe_service(sid, running, usage, busy, now)
                 if sid in self.scheduler.services:
+                    self._check_ungated_load(sid, now)
                     adapter = self.adapters[sid]
                     adapter.observe_usage(self.scheduler.services[sid].held, busy)
                     # A model swap may not grow usage, so confirm router loads by status instead.
@@ -187,6 +212,26 @@ class Orchestrator:
         for action in actions:
             threading.Thread(target=self._execute, args=(action,), daemon=True).start()
         self._compositor_tick(flagged_running, now)
+
+    # ----- gating state in the service logs ---------------------------------------------
+
+    def _gate_note(self, sid: str, state: str, text: str) -> None:
+        if self._gate.get(sid) == state:
+            return
+        self._gate[sid] = state
+        if proc := self.procs.get(sid):
+            proc.log.note(text)
+
+    def _check_ungated_load(self, sid: str, now: float) -> None:
+        """A model that shows up in VRAM without a recent grant did not ask the orchestrator
+        (a client talking to the tool directly, or a tool without its plugin)."""
+        loaded = self.scheduler.services[sid].loaded
+        was = self._was_loaded.get(sid)
+        self._was_loaded[sid] = loaded
+        if was is None or was or not loaded:
+            return  # first look, or no new load
+        if now - self._granted_at.get(sid, float("-inf")) > RESERVATION_TTL:
+            self._gate_note(sid, "ungated", "a model loaded without asking the orchestrator; that load was NOT gated")
 
     # ----- compositing GPU --------------------------------------------------------------
 
@@ -329,10 +374,20 @@ class Orchestrator:
                 state = self.scheduler.services.get(sid)
                 if adapter.is_loaded(model) and state is not None and state.unload is None:
                     self.scheduler.activity(sid, time.monotonic())
+                    self._granted_at[sid] = time.monotonic()
+                    self._gate_note(sid, "gated", "model loads are gated")
                     return Decision("granted")
             nbytes = adapter.estimate(model)
+        nbytes = nbytes or FALLBACK_REQUEST
+        self.perf.note_request(sid, model or "", nbytes)
         with self.lock:
-            return self.scheduler.request(sid, model or "", nbytes or FALLBACK_REQUEST, time.monotonic())
+            now = time.monotonic()
+            decision = self.scheduler.request(sid, model or "", nbytes, now)
+            if decision.status == "granted":
+                self._granted_at[sid] = now
+            if decision.status in ("granted", "wait"):
+                self._gate_note(sid, "gated", "model loads are gated")
+            return decision
 
     def loaded(self, sid: str) -> None:
         with self.lock:
@@ -420,6 +475,7 @@ class Orchestrator:
     def status(self) -> dict:
         with self.lock:
             sched = self.scheduler.status(time.monotonic())
+        live = self.perf.live()
         services = []
         for svc in self.service_configs():
             st = self.proc_status.get(svc.id)
@@ -437,6 +493,8 @@ class Orchestrator:
             }
             if svc.on_demand and (stats := self.proxy.stats(svc.id)):
                 entry["connections"] = stats[0]
+            if svc.id in live:
+                entry["live"] = live[svc.id]
             entry.update(sched["services"].get(svc.id, {}))
             services.append(entry)
         return {

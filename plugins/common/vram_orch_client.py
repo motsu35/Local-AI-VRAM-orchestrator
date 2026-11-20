@@ -38,31 +38,46 @@ def _post(path: str, payload: dict, timeout: float = 5.0) -> dict | None:
         return None
 
 
+# Whether the last request went through the orchestrator. Logged only when it changes, so the
+# tool's log says once that loads are gated (or not) instead of once per request.
+_state: str | None = None
+
+
+def _set_state(state: str, message: str) -> None:
+    global _state
+    if state != _state:
+        _state = state
+        (log.info if state == "gated" else log.warning)("[vram-orchestrator] %s", message)
+
+
 def acquire(service: str, model: str, nbytes: int, check_abort=None) -> None:
     """Block until the orchestrator allows loading `nbytes` of VRAM.
 
     check_abort: optional callable, invoked while waiting; raise from it to cancel.
     """
     started = time.monotonic()
-    announced = False
     while True:
         resp = _post("/v1/request", {"service": service, "model": model, "bytes": int(nbytes)})
         if resp is None:
-            if announced:
-                log.warning("[vram-orchestrator] orchestrator unreachable; loading anyway")
+            _set_state("unreachable", f"orchestrator unreachable at {URL}; model loads are NOT gated")
             return
         status = resp.get("status")
-        if status != "wait":
-            if announced:
-                log.info("[vram-orchestrator] GPU memory granted after %.0fs", time.monotonic() - started)
-            return
-        if not announced:
-            log.info(
-                "[vram-orchestrator] waiting for GPU memory (queue position %s): %s",
-                resp.get("position"),
-                resp.get("message", ""),
+        if status == "unmanaged":
+            _set_state(
+                "unmanaged",
+                f"the orchestrator does not manage {service!r} ({resp.get('message', '')}); model loads are NOT gated",
             )
-            announced = True
+            return
+        _set_state("gated", f"model loads are gated by the orchestrator at {URL}")
+        if status != "wait":
+            log.debug("[vram-orchestrator] %s: granted after %.0fs", model, time.monotonic() - started)
+            return
+        log.debug(
+            "[vram-orchestrator] %s waiting for GPU memory (queue position %s): %s",
+            model,
+            resp.get("position"),
+            resp.get("message", ""),
+        )
         if check_abort is not None:
             check_abort()
         time.sleep(float(resp.get("retry_after", 1.0)))

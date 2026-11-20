@@ -90,6 +90,22 @@ Give it its own `MEASURED_PATH = STATE_DIR / "<kind>_measured.json"`. Override `
 requests can name a model by alias. Use `gguf.estimate()` for GGUF files. Follow `LlamaAdapter`
 closely.
 
+Optionally override `model_name(requested, result)` so the Performance tab shows a readable
+model name. `requested` is the plugin's label for the largest load of the current job (see
+`InvokeAdapter`, which turns a model key into its name, and `ForgeAdapter`, which reads it from
+the plugin's status route).
+
+## 3b. Speed parsing (optional)
+
+`vram_orchestrator/perf.py` reads generation speed from the tool's console output. If the tool
+prints tqdm bars (`9/20 [00:03<00:04, 2.61it/s]`), add the kind to `DIFFUSION_KINDS` and it works
+as is. Add a pattern to `TqdmParser._DONE` if the tool prints a line when a request ends. For an
+LLM server, write a parser like `StrataParser` that returns `Progress` while generating and
+`Done` at the end, register it in `make_parser`, and add the kind to `LLM_KINDS`. Test it with
+real lines from the tool's output in `tests/test_perf.py`. If the tool prints a line on startup
+or for errors that `toollog.LogFilter` does not keep, extend its patterns (and
+`tests/test_toollog.py`).
+
 ## 4. Write the plugin (the gate)
 
 The plugin runs **inside the tool's own Python environment** and asks before every load.
@@ -135,7 +151,9 @@ Requirements:
 - Call `activity()` after jobs if the tool's busy state cannot be polled, and `release()` if
   the tool unloads on its own.
 - Log through the `"vram_orchestrator"` logger with the `[vram-orchestrator]` prefix, and log
-  once at install time ("gating model loads as service …").
+  once at install time ("gating model loads as service …"). Never log per request: the service
+  logs keep only start / stop, errors and gating-state changes. `vram_orch_client.acquire()`
+  already logs the gating state when it changes.
 
 If the plugin is symlinked into the tool, add a `link` line to `plugins/install_plugins.sh`. If
 it is a launcher, as with PolyStrata, document the command to use instead.

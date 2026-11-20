@@ -88,6 +88,11 @@ class GlobalConfig:
     # On quit, after stopping flagged services, move compositing back to the discrete GPU.
     # Off: the compositing GPU is left as it is, so the next launch needs no switch.
     compositor_discrete_on_exit: bool = False
+    # Write every line of the services' console output to state/logs/<id>.log, not only
+    # start / stop, errors and gating changes.
+    full_tool_logs: bool = False
+    # Show generation speed as seconds per step / token ("3 sec/step") instead of per second.
+    speed_as_seconds: bool = False
 
 
 @dataclass

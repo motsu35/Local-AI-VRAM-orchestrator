@@ -80,6 +80,11 @@ class Adapter:
     def observe_usage(self, held: int, busy: bool) -> None:
         pass
 
+    def model_name(self, requested: str, result: PollResult) -> str:
+        """The name of the model the service works with, for the performance view.
+        `requested` is the largest load a plugin asked for during the current job."""
+        return requested
+
 
 class GenericAdapter(Adapter):
     pass
@@ -101,6 +106,23 @@ class ComfyAdapter(Adapter):
 
 
 class InvokeAdapter(Adapter):
+    def __init__(self, cfg: ServiceConfig):
+        super().__init__(cfg)
+        self._names: dict[str, str] = {}
+
+    def model_name(self, requested: str, result: PollResult) -> str:
+        # The plugin names a load by the model cache key: "<model key>[:<submodel>]".
+        key = requested.split(":", 1)[0]
+        if not key:
+            return requested
+        if key not in self._names:
+            try:
+                info = http_json("GET", self.url(f"/api/v2/models/i/{urllib.parse.quote(key)}"))
+                self._names[key] = str(info.get("name") or requested) if isinstance(info, dict) else requested
+            except AdapterError:
+                return requested
+        return self._names[key]
+
     def poll(self) -> PollResult:
         st = http_json("GET", self.url("/api/v1/queue/default/status"))
         q = st.get("queue", {})
@@ -138,6 +160,18 @@ class ForgeAdapter(Adapter):
     def unload(self, force: bool) -> None:
         http_json("POST", self.url("/vram-orchestrator/unload"), {"force": force})
 
+    def model_name(self, requested: str, result: PollResult) -> str:
+        return str(result.detail.get("model") or "") or requested
+
+
+def _slot_context(slot: dict) -> int:
+    """Tokens in a llama.cpp slot's context: the prompt plus what it generated so far."""
+    nxt = slot.get("next_token")
+    if isinstance(nxt, list):
+        nxt = nxt[0] if nxt else {}
+    decoded = (nxt or {}).get("n_decoded", 0) if isinstance(nxt, dict) else 0
+    return int(slot.get("n_prompt_tokens") or 0) + int(decoded or 0)
+
 
 def _arg(args: list[str], *names: str) -> str | None:
     for i, a in enumerate(args[:-1]):
@@ -161,6 +195,17 @@ class RouterAdapter(Adapter):
         self._models: dict[str, dict] = {}
         self._measured: dict[str, int] = self._load_measured()
         self._settle: tuple[str, int] | None = None
+        self._estimates_logged: dict[str, int] = {}
+
+    def _log_estimate(self, model: str, total: int, text: str, level: int = logging.INFO) -> None:
+        """Log an estimate once, not on every retry of a waiting request."""
+        if self._estimates_logged.get(model) != total:
+            self._estimates_logged[model] = total
+            log.log(level, "%s", text)
+
+    def model_name(self, requested: str, result: PollResult) -> str:
+        loaded = [m for m in self._models if self._status(m) in ("loaded", "loading")]
+        return loaded[0] if loaded else requested
 
     def _load_measured(self) -> dict[str, int]:
         try:
@@ -244,6 +289,7 @@ class LlamaAdapter(RouterAdapter):
     def poll(self) -> PollResult:
         self._refresh()
         busy = False
+        detail: dict = {"loaded": self.loaded_models()}
         for model in self.loaded_models():
             if self._status(model) == "loading":
                 busy = True
@@ -252,9 +298,17 @@ class LlamaAdapter(RouterAdapter):
                 slots = http_json("GET", self.url(f"/slots?model={urllib.parse.quote(model)}&autoload=false"))
             except AdapterError:
                 continue
-            if isinstance(slots, list) and any(s.get("is_processing") for s in slots):
+            if not isinstance(slots, list):
+                continue
+            working = [s for s in slots if isinstance(s, dict) and s.get("is_processing")]
+            if working:
                 busy = True
-        return PollResult(True, busy=busy, detail={"loaded": self.loaded_models()})
+                used = max(_slot_context(s) for s in working)
+                detail["ctx"] = used
+                detail["n_ctx"] = working[0].get("n_ctx")
+            elif slots and isinstance(slots[0], dict) and slots[0].get("n_ctx"):
+                detail["n_ctx"] = slots[0]["n_ctx"]
+        return PollResult(True, busy=busy, detail=detail)
 
     def unload(self, force: bool) -> None:
         # Graceful vs. forced is decided by the scheduler (it waits for idle slots first).
@@ -291,11 +345,13 @@ class LlamaAdapter(RouterAdapter):
                 _arg(args, "--mmproj", "-mm"),
             )
         except (OSError, gguf.GGUFError, ValueError) as e:
-            log.warning("Could not estimate %s: %s", model, e)
+            self._log_estimate(model, -1, f"Could not estimate {model}: {e}", logging.WARNING)
             return None
-        log.info(
-            "Estimated %s: weights %.2f GB + KV %.2f GB + overhead %.2f GB",
-            model, est.weights / 2**30, est.kv_cache / 2**30, est.overhead / 2**30,
+        self._log_estimate(
+            model,
+            est.total,
+            f"Estimated {model}: weights {est.weights / 2**30:.2f} GB + KV {est.kv_cache / 2**30:.2f} GB"
+            f" + overhead {est.overhead / 2**30:.2f} GB",
         )
         return est.total
 
@@ -377,11 +433,13 @@ class PolyStrataAdapter(RouterAdapter):
         activity = st.get("activity", {}) if isinstance(st, dict) else {}
         in_flight = int(activity.get("in_flight") or 0)
         loading = any(self._status(m) == "loading" for m in self._models)
-        return PollResult(
-            True,
-            busy=in_flight > 0 or loading,
-            detail={"loaded": self.loaded_models(), "in_flight": in_flight},
-        )
+        detail = {"loaded": self.loaded_models(), "in_flight": in_flight}
+        # The profile's --max-context, until PolyStrata's output names the window size.
+        for model in detail["loaded"]:
+            ctx = _arg([str(a) for a in self._config(model).get("args", [])], "--max-context", "--ctx")
+            if ctx and ctx.isdigit():
+                detail["n_ctx"] = int(ctx)
+        return PollResult(True, busy=in_flight > 0 or loading, detail=detail)
 
     def unload(self, force: bool) -> None:
         if force:
@@ -470,11 +528,13 @@ class PolyStrataAdapter(RouterAdapter):
                 mmproj=vision.get("mmproj") if vision.get("gpu") else None,
             )
         except (OSError, gguf.GGUFError, ValueError) as e:
-            log.warning("Could not estimate %s (asking for the whole card): %s", model, e)
+            self._log_estimate(model, -1, f"Could not estimate {model} (asking for the whole card): {e}", logging.WARNING)
             return self.WHOLE_CARD
-        log.info(
-            "Estimated %s: weights %.2f GB + KV %.2f GB + overhead %.2f GB (expert cache takes free VRAM)",
-            model, est.weights / 2**30, est.kv_cache / 2**30, est.overhead / 2**30,
+        self._log_estimate(
+            model,
+            est.total,
+            f"Estimated {model}: weights {est.weights / 2**30:.2f} GB + KV {est.kv_cache / 2**30:.2f} GB"
+            f" + overhead {est.overhead / 2**30:.2f} GB (expert cache takes free VRAM)",
         )
         return est.total
 

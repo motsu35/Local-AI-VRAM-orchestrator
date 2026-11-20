@@ -1,7 +1,7 @@
 """Forge Neo extension: asks the VRAM Orchestrator before loading models onto the GPU, and
 adds two routes the orchestrator uses:
 
-  GET  /vram-orchestrator/status   -> {"busy": bool}
+  GET  /vram-orchestrator/status   -> {"busy": bool, "model": checkpoint name}
   POST /vram-orchestrator/unload   {"force": bool}
 
 Install by symlinking plugins/forge/vram-orchestrator into Forge's extensions/ directory.
@@ -58,7 +58,7 @@ def _unload(force: bool) -> None:
 def _register_routes(_demo, app):
     @app.get("/vram-orchestrator/status")
     def status():
-        return {"busy": _busy()}
+        return {"busy": _busy(), "model": str(getattr(shared.opts, "sd_model_checkpoint", "") or "")}
 
     @app.post("/vram-orchestrator/unload")
     def unload(body: dict | None = None):

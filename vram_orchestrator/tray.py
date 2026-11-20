@@ -13,9 +13,14 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from .config import ROUTER_KINDS, Config
 from .orchestrator import Orchestrator
+from .perf import format_live
 from .settings_dialog import SettingsDialog
 
 GB = 1024**3
+# The speed line under a working service: indented, an arrow instead of the state dot, and
+# disabled (drawn grey, not clickable), so it reads as a detail of the service above it rather
+# than as another service. Fonts do not reach the exported (DBus) tray menu, so text does it.
+SPEED_PREFIX = "\u2003\u2003↳ "
 
 STATE_LABELS = {
     "running": "Running",
@@ -72,6 +77,8 @@ class Tray:
         # Submenus of the current menu. clear() removes only their actions, so each rebuild
         # deletes the previous ones; otherwise they pile up as children of self.menu.
         self._submenus: list[QMenu] = []
+        # Service id -> its speed line, updated in place (a rebuild would close open submenus).
+        self._speed_actions: dict[str, QAction] = {}
         self.icon = QSystemTrayIcon()
         self.icon.setContextMenu(self.menu)
         self.icon.activated.connect(self._activated)
@@ -109,10 +116,23 @@ class Tray:
             + [[q["service"], q["forced"]] for q in status["queue"]]
             + [round(used / GB, 1)]
             + [status.get("compositor")]
+            + [[s["id"] for s in status["services"] if self._speed_text(s)]]
         )
         if signature != self._signature:
             self._signature = signature
             self.rebuild_menu(status)
+        else:
+            for s in status["services"]:
+                act = self._speed_actions.get(s["id"])
+                text = self._speed_text(s)
+                if act is not None and text and shiboken6.isValid(act) and act.text() != SPEED_PREFIX + text:
+                    act.setText(SPEED_PREFIX + text)
+
+    def _speed_text(self, s: dict) -> str:
+        live = s.get("live")
+        if not live or not s.get("busy", True):
+            return ""
+        return format_live(live, self.config.general.speed_as_seconds)
 
     def _tooltip(self, status: dict) -> str:
         gpu = status["gpu"]
@@ -123,7 +143,10 @@ class Tray:
             lines.append("GPU monitoring unavailable")
         for s in status["services"]:
             if s.get("loaded"):
-                lines.append(f"{s['name']}: {_gb(s['held'])} loaded")
+                line = f"{s['name']}: {_gb(s['held'])} loaded"
+                if speed := self._speed_text(s):
+                    line += f", {speed}"
+                lines.append(line)
         for q in status["queue"]:
             lines.append(f"waiting: {q['service']} ({_gb(q['bytes'])}, {q['waiting']:.0f}s)")
         return "\n".join(lines)
@@ -152,9 +175,14 @@ class Tray:
             m.addAction(label + (" — forced" if q["forced"] else "")).setEnabled(False)
         m.addSeparator()
 
+        self._speed_actions = {}
         for s in status["services"]:
             self._submenus.append(self._service_menu(s))
             m.addMenu(self._submenus[-1])
+            if speed := self._speed_text(s):
+                act = m.addAction(SPEED_PREFIX + speed)
+                act.setEnabled(False)
+                self._speed_actions[s["id"]] = act
 
         if status.get("compositor") is not None:
             m.addSeparator()

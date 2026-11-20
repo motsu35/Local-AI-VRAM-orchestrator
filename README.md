@@ -30,6 +30,11 @@ and can run any other command as a generic service.
   from each program's own `--help`.
 - **GPU process viewer.** A task-manager-style list of every process holding VRAM, including ones
   the orchestrator did not start, with options to stop them gently or kill them.
+- **Performance view.** The model each tool is running, its VRAM and system RAM, the live
+  generation speed (tok/s for LLMs, steps/s for diffusion) with an ETA, and the last 50 requests.
+  The tray menu shows the speed under a tool while it works.
+- **Short logs.** Each tool's log keeps only start and stop, errors, and whether its model loads
+  are gated, not every request it serves.
 - **Compositing GPU switching (KDE).** Moves KWin's compositing to the integrated GPU while chosen
   services run, freeing the VRAM it holds on the discrete card, and moves it back afterwards.
 - **Fails open.** If the orchestrator is not running, the plugins do nothing and every tool loads
@@ -107,7 +112,7 @@ The plugins talk to a small local API (`127.0.0.1:9555` by default):
 | `llama-presets.ini` | llama-server model presets (context size, KV cache type, sampling); edit in Settings → llama.cpp presets |
 | `llama-presets.example.ini` | A commented starting point for `llama-presets.ini` |
 | `strata-presets.ini` | Defaults for PolyStrata's `strata-*.json` profiles; edit in Settings → Strata presets |
-| `state/` | Orchestrator log, per-service logs, measured llama.cpp / PolyStrata model sizes (not in git) |
+| `state/` | Orchestrator log, per-service logs (`logs/`), raw console output (`logs/raw/`), measured llama.cpp / PolyStrata model sizes (not in git) |
 | `plugins/` | ComfyUI / InvokeAI / Forge plugins, PolyStrata launcher, Open WebUI filter, `install_plugins.sh` |
 | `vram_orchestrator/` | The tray app: scheduler, GPU monitor, process manager, adapters, API, GUI |
 | `tests/` | pytest suite |
@@ -185,11 +190,65 @@ Each service has Start / Stop (SIGTERM; Force stop appears only if it hangs), Un
 Force load picks a model. For the image tools, the next load jumps the queue. Settings has
 the launch-on-login toggle (off by default).
 
+While a tool is generating, a grey, indented line under it shows its speed, plus the time left
+when the tool reports it:
+
+```
+● ComfyUI — Running (ALL:8188) · 6.2 GB
+    ↳ 3 steps/s - eta: 0:13
+● llama.cpp — Running (ALL:8081) · 9.8 GB
+    ↳ 45.2 tok/s - ctx: 12k/131k
+```
+
+For LLMs the line also shows the context in use: the prompt plus the tokens generated so far,
+out of the model's context window. It appears as soon as a request starts, before the first
+speed reading.
+
+PolyStrata also shows the prompt-reading speed and its ETA (`reading prompt: 410 tok/s - eta: 0:12`).
+For slow generation, turn on **Show generation speed as seconds per step / token** (General tab)
+to read `3 sec/step` instead of `0.333 steps/s`.
+
+## Logs
+
+`state/logs/<service>.log` (tray → **Show log**) keeps only:
+
+- when the service started and stopped (and its exit code), and its "listening on …" lines
+- errors, with the whole traceback
+- whether its model loads are gated. That is logged once, and again only when it changes: for
+  example when the orchestrator was unreachable, or a model loaded without asking (a client
+  talking to llama.cpp directly instead of through Open WebUI).
+
+The full console output goes to `state/logs/raw/<service>.out`. That file is emptied each time
+the service starts, and once it passes 16 MB. To write every line to the log again, for
+debugging, turn on **Write the full console output of services to their logs** (General tab).
+
+## Performance
+
+The tools' own console output gives the speed, so this works without changes to the tools:
+
+| Tool | Live speed | One request |
+|---|---|---|
+| llama.cpp | `print_timing` lines (`tg_3s`), if the build prints them | `eval time` / `total time` summary |
+| PolyStrata | `[strata] thinking / answering: … tok/s` | `[strata] done: N tokens in S s` |
+| ComfyUI | tqdm bar: steps/s and ETA | until `Prompt executed in …` |
+| InvokeAI | tqdm bar: steps/s and ETA | until `TOTAL GRAPH EXECUTION TIME` |
+| Forge Neo | tqdm bar: steps/s and ETA | until the job ends |
+
+Context use comes from llama.cpp's `/slots` (so it also works for a llama-server the
+orchestrator did not start) and from PolyStrata's output: the prompt size, the tokens generated,
+and `the model is now … (context N tokens)`, or the profile's `--max-context` until that line
+appears.
+
+A request's speed is the generation speed (not prompt reading), or for image tools the speed
+of its longest progress bar (the sampler, not the VAE). Only services the orchestrator started
+are measured, because it reads their console output. The history lasts until the orchestrator
+quits.
+
 ## Settings tabs
 
 - **General** and **Services**: global options (launch on login, stopping services on quit,
-  compositor switching, VRAM safety margin, line-skipping limit, stop warning, API port, GPU
-  index) and each service's command, working directory,
+  compositor switching, speed as seconds per step, full console logs, VRAM safety margin,
+  line-skipping limit, stop warning, API port, GPU index) and each service's command, working directory,
   URL, environment, idle timeout, autostart and on-demand address.
 - **llama.cpp presets**: the `[*]` defaults, plus every model found in `--models-dir` (by file
   name only; the files are not opened). Select a model to write its overrides; a bold name
@@ -221,6 +280,12 @@ the launch-on-login toggle (off by default).
   start. **Kill (nice)** sends SIGTERM and **Kill (force)** sends SIGKILL, both after a
   confirmation. A process that belongs to a managed service stops that whole service through
   the orchestrator, so the stop is not reported as a crash.
+- **Performance**: under **Now**, each service with a model loaded or a job running: the model,
+  the VRAM its processes hold, the system RAM they use (offloaded weights, caches and
+  memory-mapped model files count here), the context in use for LLMs (`12k/131k`), the current
+  speed and the ETA. Under it, the last 50 requests: when each finished, the service, the model,
+  the speed, the total time, the number of tokens or steps, and the context at the end of
+  the request.
 
 ## Development
 

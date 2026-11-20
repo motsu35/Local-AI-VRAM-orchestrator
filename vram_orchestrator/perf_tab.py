@@ -1,0 +1,180 @@
+"""Settings tab: what each service is running now (model, memory, speed) and its recent requests."""
+
+from __future__ import annotations
+
+import time
+from typing import Callable
+
+import psutil
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QGroupBox,
+    QHeaderView,
+    QLabel,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .perf import HISTORY, STEP, format_context, format_duration, format_speed
+
+GB = 1024**3
+REFRESH_MS = 1000
+
+NOW_COLUMNS = ("Service", "Model", "VRAM", "System RAM", "Context", "Speed", "ETA")
+HISTORY_COLUMNS = ("Finished", "Service", "Model", "Speed", "Total time", "Tokens / steps", "Context")
+RIGHT = Qt.AlignRight | Qt.AlignVCenter
+
+
+def _gb(n: int) -> str:
+    return f"{n / GB:.2f} GB"
+
+
+def _rss(pids: set[int]) -> int:
+    total = 0
+    for pid in pids:
+        try:
+            total += psutil.Process(pid).memory_info().rss
+        except psutil.Error:
+            pass
+    return total
+
+
+def _table(columns: tuple[str, ...], right: tuple[int, ...]) -> QTreeWidget:
+    t = QTreeWidget()
+    t.setHeaderLabels(columns)
+    t.setRootIsDecorated(False)
+    t.setAlternatingRowColors(True)
+    t.setUniformRowHeights(True)
+    t.setSelectionMode(QAbstractItemView.NoSelection)
+    header = t.header()
+    header.setStretchLastSection(False)
+    for col in range(len(columns)):
+        header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+    header.setSectionResizeMode(columns.index("Model"), QHeaderView.Stretch)
+    for col in right:
+        t.headerItem().setTextAlignment(col, RIGHT)
+    return t
+
+
+class PerformanceTab(QWidget):
+    def __init__(self, orch, per_unit: Callable[[], bool], parent=None):
+        """per_unit: whether to show seconds per step / token (the General tab's checkbox)."""
+        super().__init__(parent)
+        self.orch = orch
+        self.per_unit = per_unit
+
+        self.now = _table(NOW_COLUMNS, (2, 3, 4, 5, 6))
+        self.now.setToolTip(
+            "Services with a model loaded or a job running.\n"
+            "VRAM: GPU memory held by the service's processes (NVML).\n"
+            "Context: tokens in the LLM's context window (prompt + generated) / the window size.\n"
+            "System RAM: resident memory of the service's processes: offloaded weights, caches,\n"
+            "memory-mapped model files and the program itself."
+        )
+        self.idle = QLabel("No model loaded.")
+        self.idle.setAlignment(Qt.AlignCenter)
+        now_box = QGroupBox("Now")
+        now_layout = QVBoxLayout(now_box)
+        now_layout.addWidget(self.now)
+        now_layout.addWidget(self.idle)
+
+        self.history = _table(HISTORY_COLUMNS, (3, 4, 5, 6))
+        hist_box = QGroupBox(f"Last {HISTORY} requests")
+        hist_layout = QVBoxLayout(hist_box)
+        hist_layout.addWidget(self.history)
+        self.note = QLabel(
+            "Read from each tool's console output, so only services started by the orchestrator are measured."
+        )
+        self.note.setWordWrap(True)
+        self.note.setEnabled(False)
+        hist_layout.addWidget(self.note)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(now_box, 1)
+        layout.addWidget(hist_box, 3)
+
+        self._history_key = None
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+
+    # Only poll while the tab is on screen.
+    def showEvent(self, event) -> None:
+        self._history_key = None
+        self.refresh()
+        self.timer.start(REFRESH_MS)
+        super().showEvent(event)
+
+    def hideEvent(self, event) -> None:
+        self.timer.stop()
+        super().hideEvent(event)
+
+    # ----- data -------------------------------------------------------------------------
+
+    def refresh(self) -> None:
+        per_unit = self.per_unit()
+        status = self.orch.status()
+        rows = []
+        for s in status["services"]:
+            if "loaded" not in s or not s.get("running"):
+                continue  # not memory-managed, or not running
+            live = s.get("live")
+            if not s.get("loaded") and not s.get("busy") and not live:
+                continue
+            pids = self.orch.proc_status.get(s["id"]).pids if s["id"] in self.orch.proc_status else set()
+            model = (live or {}).get("model") or self._model(s)
+            speed = eta = ""
+            if live:
+                speed = format_speed(live.get("rate"), live.get("unit", STEP), per_unit)
+                if speed and live.get("phase") == "prompt":
+                    speed = f"prompt {speed}"
+                eta = format_duration(live.get("eta"))
+            elif s.get("busy"):
+                speed = "working…"
+            ctx = ""
+            if s.get("kind") in ("llamacpp", "polystrata"):
+                ctx = format_context(*self.orch.perf.context(s["id"])).removeprefix("ctx: ")
+            rows.append((s["name"], model, _gb(s.get("usage", 0)), _gb(_rss(pids)), ctx, speed, eta))
+
+        self.now.clear()
+        for row in rows:
+            item = QTreeWidgetItem(self.now, list(row))
+            for col in (2, 3, 4, 5, 6):
+                item.setTextAlignment(col, RIGHT)
+            item.setToolTip(1, row[1])
+        self.now.setVisible(bool(rows))
+        self.idle.setVisible(not rows)
+
+        calls = self.orch.perf.calls()
+        key = (per_unit, tuple(c["finished"] for c in calls))
+        if key == self._history_key:
+            return
+        self._history_key = key
+        self.history.clear()
+        for c in calls:
+            count = ""
+            if c["count"]:
+                count = f"{c['count']:,} {'steps' if c['unit'] == STEP else 'tok'}"
+            item = QTreeWidgetItem(
+                self.history,
+                [
+                    time.strftime("%H:%M:%S", time.localtime(c["finished"])),
+                    c["name"],
+                    c["model"] or "—",
+                    format_speed(c["rate"], c["unit"], per_unit) or "—",
+                    format_duration(c["seconds"]) or "—",
+                    count,
+                    format_context(c.get("ctx"), c.get("n_ctx")).removeprefix("ctx: "),
+                ],
+            )
+            for col in (3, 4, 5, 6):
+                item.setTextAlignment(col, RIGHT)
+            item.setToolTip(2, c["model"])
+
+    def _model(self, s: dict) -> str:
+        loaded = s.get("detail", {}).get("loaded")
+        if isinstance(loaded, list) and loaded:
+            return ", ".join(loaded)
+        return self.orch.perf.current_model(s["id"]) or "—"
