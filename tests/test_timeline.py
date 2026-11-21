@@ -536,3 +536,28 @@ def test_graph_can_be_dragged_down_to_half_the_old_minimum(qtbot_like):
     assert view.graph.height() <= GRAPH_MIN_H + 2  # about half the old 220 px limit
     view.graph.grab()  # still draws at that size
     view.hide()
+
+
+def test_hover_shows_idle_services_as_one_line(qtbot_like):
+    from PySide6.QtGui import QPalette
+
+    from vram_orchestrator.timeline_tab import hover_html
+
+    def busy(phase):
+        return ServiceSample(phase, (), {"gpu": 80.0, "vram": 6 * 1024**3, "cpu": 5.0, "disk": 0.0},
+                             {"phase": ("model: SDXL",)})
+
+    def idle(gb):
+        return ServiceSample(None, (), {"gpu": 0.0, "vram": gb * 1024**3, "cpu": 0.0, "disk": 0.0})
+
+    s = Sample(0.0, {"gpu": 90.0}, {"a": busy("generating"), "b": idle(0.4), "c": idle(2.0), "d": busy("prompt")})
+    names = {"a": "A", "b": "B", "c": "C", "d": "D"}
+    html = hover_html(s, ["a", "b", "c", "d"], names, METRIC["gpu"], 0.0, QPalette())
+    # A in full, B and C one line each with their VRAM, D in full, in that order.
+    pos = [html.index(f"<b>{n}</b>") for n in "ABCD"]
+    assert pos == sorted(pos)
+    assert "<b>B</b> — idle" in html and "VRAM 410 MB" in html
+    assert "<b>C</b> — idle" in html and "VRAM 2.0 GB" in html
+    assert html.count("model: SDXL") == 2  # details only for the active ones
+    b_part = html[pos[1]:pos[2]]
+    assert "CPU compute" not in b_part and "GPU compute" not in b_part  # nothing else for idle B

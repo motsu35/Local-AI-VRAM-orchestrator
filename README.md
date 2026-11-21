@@ -309,8 +309,9 @@ graph is paused, recording stops instead of dropping the oldest samples you may 
 ("recording stopped" shows in the corner); **Continue** starts it again and lets the old samples
 go. Closing Settings also lets recording go on.
 
-Hovering shows each reading on its own line, the one on the vertical axis in bold, with details
-indented beneath it: the model and speed, what a waiting service asked for, how fast VRAM grows,
+Hovering lists the services in their usual order. An idle one is a single line with the VRAM it
+holds; one that is doing anything shows each reading on its own line, the one on the vertical
+axis in bold, with details indented beneath it: the model and speed, what a waiting service asked for, how fast VRAM grows,
 and while a service reads from disk, which large files it has open and how far it has read them
 (from `/proc/<pid>/fd` and `fdinfo`; memory-mapped model files are listed from `/proc/<pid>/maps`).
 Hovering a colour in the key explains that phase, and the **Whole system** entry says how the
@@ -355,7 +356,8 @@ toolkit). It needs no extra permissions.
      any.
    - How long the host waited for the GPU in total.
 
-The events are also dots on a **CUDA** lane under the graph. Clicking an event row pauses the
+Red `[ ]` marks on the bar under the graph show where the CUDA trace starts and ends (blue ones
+do the same for GPU counter recordings). The events are also dots on a **CUDA** lane under the graph. Clicking an event row pauses the
 graph on it, zoomed in; clicking a kernel row marks each of its launches on the lane; clicking a
 dot selects its row. **Open in Nsight Systems** opens the full capture in `nsys-ui`, and **Clear** empties the table and the
 CUDA lane (the files stay). Press
@@ -370,7 +372,7 @@ restarted under `nsys`. Only one service records at a time.
 The **GPU counters** row in the same section records the GPU's own hardware counters for the whole
 card, 1000 times a second: SMs active, SM instruction issue, tensor cores active, warps in flight
 (occupancy) and unused warp slots, VRAM read and write bandwidth, PCIe traffic both ways, copy
-engines, the graphics/compute engine, and the GPU clock. They show up as extra choices under
+engines, the graphics/compute engine, and the GPU clock. Once a recording holds them, they show up as extra choices under
 **Vertical axis** (drawn as the average per pixel column, in a band from the lowest to the highest
 sample) and in the hover text, for the time they were recorded.
 

@@ -66,6 +66,8 @@ LEFT, RIGHT, TOP, BOTTOM = 64, 10, 10, 22  # plot margins (px)
 LANE_H, LANE_GAP = 9, 3
 ALL_MEASURES = {**METRIC, **{m.key: m for m in MEASURES}}
 COUNTER_COLOR = "#5b8bd6"
+CUDA_COLOR = "#d64545"  # brackets around a CUDA trace
+BRACKET_W = 5  # px: the arms of the [ ] marks
 GRAPH_MIN_H = 110  # px: how small the handle may make the graph (was 220)
 QWIDGETSIZE_MAX = (1 << 24) - 1  # Qt's "no maximum" for widget sizes
 LANES_TOP = 10  # gap between the plot and the lanes, so the 0 label stays clear
@@ -103,11 +105,17 @@ def _ago_label(ago: float, step: float) -> str:
     return f"-{text} s"
 
 
-def _swatch(color: str, pattern=None, dashed=False) -> QPixmap:
+def _swatch(color: str, pattern=None, dashed=False, bracket=False) -> QPixmap:
     pm = QPixmap(14, 14)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
-    if dashed:
+    if bracket:  # a small "[ ]"
+        p.setPen(QPen(QColor(color), 2))
+        for x, sign in ((2, 1), (12, -1)):
+            p.drawLine(x, 2, x, 12)
+            p.drawLine(x, 2, x + 3 * sign, 2)
+            p.drawLine(x, 12, x + 3 * sign, 12)
+    elif dashed:
         p.setPen(QPen(QColor(color), 2, Qt.DashLine))
         p.drawLine(1, 7, 13, 7)
     else:
@@ -247,6 +255,7 @@ class TimelineGraph(QWidget):
             p.setPen(text)
             p.drawText(QRectF(0, cuda.top() - 3, LEFT - 6, CUDA_H + 6), Qt.AlignRight | Qt.AlignVCenter, "CUDA")
         self._paint_selection(p, plot, bottom, x_of)
+        self._paint_brackets(p, plot, bottom, x_of, now - self.seconds, now)
 
         if counter is not None:
             pass  # the counter view says itself when there is nothing to draw
@@ -353,6 +362,37 @@ class TimelineGraph(QWidget):
             p.setPen(QPen(self.palette().color(QPalette.Highlight), 2))
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(QPointF(x_of(self.selected.t), y), DOT_R + 2.5, DOT_R + 2.5)
+        p.restore()
+
+    def recorded_spans(self) -> list[tuple[float, float, str]]:
+        """(start, end, colour) of what was profiled: the CUDA trace shown, and GPU counter recordings."""
+        spans = []
+        if self.capture is not None:
+            spans.append((self.capture.start, self.capture.end, CUDA_COLOR))
+        gc = getattr(self.orch, "gpu_counters", None)
+        for cap in (gc.captures if gc else []):
+            spans.append((cap.start, cap.end, COUNTER_COLOR))
+        return spans
+
+    def _paint_brackets(self, p: QPainter, plot: QRectF, bottom: float, x_of, start: float, end: float) -> None:
+        """[ ] on the bar under the graph around each stretch with profiled data. A side that is out
+        of view is not drawn, so a bracket open to one side means the recording goes on there."""
+        top = plot.bottom() + 2
+        foot = max(bottom, top + 10) + 2
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, False)
+        for i, (t0, t1, color) in enumerate(self.recorded_spans()):
+            if t1 < start or t0 > end:
+                continue
+            p.setPen(QPen(QColor(color), 2))
+            inset = 2 * (i % 2)  # two recordings at the same moment stay apart
+            for t, sign in ((t0, 1), (t1, -1)):
+                if not start <= t <= end:
+                    continue
+                x = x_of(t)
+                p.drawLine(QPointF(x, top + inset), QPointF(x, foot - inset))
+                p.drawLine(QPointF(x, top + inset), QPointF(x + sign * BRACKET_W, top + inset))
+                p.drawLine(QPointF(x, foot - inset), QPointF(x + sign * BRACKET_W, foot - inset))
         p.restore()
 
     def _paint_selection(self, p: QPainter, plot: QRectF, bottom: float, x_of) -> None:
@@ -613,11 +653,14 @@ def hover_html(s: Sample, sids: list[str], names: dict[str, str], measure: Metri
         if ss is None:
             continue
         name = escape(names.get(sid, sid))
-        if ss.phase:
-            ph = PHASE[ss.phase]
-            heading(f"<b>{name}</b> — <span style='color:{ph.color}'>■</span> {ph.label}")
-        else:
-            heading(f"<b>{name}</b> — idle")
+        if not ss.phase:
+            # Idle: one line, just what it holds on the GPU (services stay in their usual order).
+            vram = format_value(METRIC["vram"], ss.values.get("vram"))
+            rows.append(f"<tr><td style='padding-top:6px'><b>{name}</b> — idle</td>"
+                        f"<td align='right' style='padding-top:6px'>&nbsp;&nbsp;VRAM {vram}</td></tr>")
+            continue
+        ph = PHASE[ss.phase]
+        heading(f"<b>{name}</b> — <span style='color:{ph.color}'>■</span> {ph.label}")
         for line in ss.notes.get("phase", ()):
             note(line)
         for m in ss.mods:
@@ -1121,9 +1164,8 @@ class TimelineView(QWidget):
         self.metric_box = QComboBox()
         for m in METRICS:
             self.metric_box.addItem(m.label, m.key)
-        self.metric_box.insertSeparator(self.metric_box.count())
-        for m in MEASURES:  # recorded by the GPU counter helper (CUDA profiler section)
-            self.metric_box.addItem(m.label, m.key)
+        self._measure_keys: tuple[str, ...] = ()
+        self._refresh_measures()
         self.metric_box.currentIndexChanged.connect(self._metric_changed)
         self.metric_box.setToolTip("What the height of the shaded regions shows")
 
@@ -1192,6 +1234,11 @@ class TimelineView(QWidget):
         items += [(_swatch("#888888", HATCH[k]), f"Hatched: {text}", _help(f"Hatched: {text}", MOD_HELP[k]))
                   for k, text in MODS.items()]
         items.append((_swatch(self.palette().color(QPalette.Text).name(), dashed=True), "Whole system", ""))
+        items.append((_swatch(CUDA_COLOR, bracket=True), "CUDA trace recorded",
+                      _help("CUDA trace recorded", "Where the CUDA trace shown in the profiler table starts and ends.")))
+        items.append((_swatch(COUNTER_COLOR, bracket=True), "GPU counters recorded",
+                      _help("GPU counters recorded", "Where a GPU counter recording starts and ends: the GPU counter "
+                            "choices under Vertical axis show data inside these.")))
         self._system_legend: list[QLabel] = []
         for n, (pm, text, help_) in enumerate(items):
             icon = QLabel()
@@ -1236,6 +1283,7 @@ class TimelineView(QWidget):
         self.timer.timeout.connect(self._tick)
         self.slow = QTimer(self)
         self.slow.timeout.connect(self.profiler.refresh)
+        self.slow.timeout.connect(self._refresh_measures)
 
     def _fit_graph(self) -> None:
         """Profiler open: hide the key, and split the page between graph and profiler (half each at
@@ -1259,6 +1307,31 @@ class TimelineView(QWidget):
     def _remember_split(self) -> None:
         if self.profiler.expanded:
             self._split_sizes = self.split.sizes()
+
+    def _refresh_measures(self) -> None:
+        """The vertical axis lists GPU counters only when a recording holds them."""
+        gc = getattr(self.graph.orch, "gpu_counters", None)
+        present = {key for cap in (gc.captures if gc else []) for key in cap.series}
+        keys = tuple(m.key for m in METRICS) + tuple(m.key for m in MEASURES if counter_of(m.key).key in present)
+        if keys == self._measure_keys:
+            return
+        self._measure_keys = keys
+        current = self.metric_box.currentData() or self.graph.measure.key
+        box = self.metric_box
+        box.blockSignals(True)
+        box.clear()
+        for m in METRICS:
+            box.addItem(m.label, m.key)
+        counters = [m for m in MEASURES if m.key in keys]
+        if counters:
+            box.insertSeparator(box.count())
+            for m in counters:  # recorded by the GPU counter helper (CUDA profiler section)
+                box.addItem(m.label, m.key)
+        index = box.findData(current)
+        box.setCurrentIndex(max(0, index))
+        box.blockSignals(False)
+        if index < 0:  # the counter shown is no longer recorded anywhere
+            self._metric_changed()
 
     def _metric_changed(self) -> None:
         self.graph.measure = ALL_MEASURES[self.metric_box.currentData()]

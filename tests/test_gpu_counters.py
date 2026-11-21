@@ -244,3 +244,62 @@ def test_timeline_draws_a_counter(tmp_path):
     x = plot.left() + (13.0 / 15.0) * plot.width()  # two seconds ago: inside the recording
     tip = graph._tooltip(x)
     assert "GPU counters" in tip and "<b>SMs active</b>" in tip
+
+
+def test_counter_measures_listed_only_when_recorded(tmp_path):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from tests.test_timeline import _APP, fake_orch
+    from vram_orchestrator.timeline import TimelineRecorder
+    from vram_orchestrator.timeline_tab import TimelineView
+
+    if not _APP:
+        _APP.append(QApplication.instance() or QApplication([]))
+    orch = fake_orch()
+    orch.timeline = TimelineRecorder(orch)
+    orch.profiler = SimpleNamespace(available=False)
+    orch.gpu_counters = SimpleNamespace(captures=[], capture_at=lambda t: None, available=False,
+                                        missing=lambda: "not installed")
+    view = TimelineView(orch)
+    _APP.append(view)
+
+    def keys():
+        return [view.metric_box.itemData(i) for i in range(view.metric_box.count()) if view.metric_box.itemData(i)]
+
+    assert not any(k.startswith("gc:") for k in keys())  # nothing recorded: no counter choices
+    orch.gpu_counters.captures.append(gc.read_capture(make_capture(tmp_path / "c.sqlite")))
+    view._refresh_measures()
+    assert [k for k in keys() if k.startswith("gc:")] == ["gc:sm_active", "gc:clock"]  # what the recording holds
+    view.metric_box.setCurrentIndex(view.metric_box.findData("gc:clock"))
+    assert view.graph.measure.key == "gc:clock"
+    orch.gpu_counters.captures.clear()
+    view._refresh_measures()
+    assert view.graph.measure.key == "gpu"  # back to GPU compute when the counter is gone
+
+
+def test_brackets_mark_recorded_stretches(tmp_path):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from tests.test_timeline import _APP, fake_orch
+    from vram_orchestrator.timeline import TimelineRecorder
+    from vram_orchestrator.timeline_tab import COUNTER_COLOR, CUDA_COLOR, TimelineGraph
+
+    cap = gc.read_capture(make_capture(tmp_path / "c.sqlite"))
+    shift = time.monotonic() - 5 - cap.start
+    cap.start += shift
+    cap.end += shift
+    orch = fake_orch()
+    orch.timeline = TimelineRecorder(orch)
+    orch.gpu_counters = SimpleNamespace(captures=[cap], capture_at=lambda t: None)
+    graph = TimelineGraph(orch)
+    _APP.append(graph)
+    graph.capture = SimpleNamespace(start=cap.start + 0.5, end=cap.end + 1, events=[])
+    assert [c for _, _, c in graph.recorded_spans()] == [CUDA_COLOR, COUNTER_COLOR]
+    graph.resize(800, 300)
+    image = graph.grab().toImage()
+    _, _, sids = graph._data()
+    plot, _, _ = graph._layout(sids)
+    x = int(plot.left() + (cap.start - (time.monotonic() - graph.seconds)) / graph.seconds * plot.width())
+    y = int(plot.bottom() + 6)
+    found = {image.pixelColor(xx, y).name() for xx in range(x - 2, x + 3)}
+    assert COUNTER_COLOR in found  # the [ of the counter recording, under the graph
