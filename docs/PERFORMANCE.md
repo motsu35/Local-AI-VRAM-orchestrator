@@ -1,0 +1,74 @@
+# Performance
+
+## Where the speeds come from
+
+The tools' own console output, so this needs no changes to the tools. Only services the
+orchestrator started are measured, and the history lasts until the orchestrator quits.
+
+| Tool | Live speed | One request |
+|---|---|---|
+| llama.cpp | `print_timing` lines (`tg_3s`), if the build prints them | `eval time` / `total time` summary |
+| PolyStrata | `[strata] thinking / answering: … tok/s` | `[strata] done: N tokens in S s` |
+| ComfyUI | tqdm bar: steps/s and ETA | until `Prompt executed in …` |
+| InvokeAI | tqdm bar: steps/s and ETA | until `TOTAL GRAPH EXECUTION TIME` |
+| Forge Neo | tqdm bar: steps/s and ETA | until the job ends |
+
+- A request's speed is its generation speed (not prompt reading), or for image tools the speed of
+  its longest progress bar (the sampler, not the VAE).
+- Context use comes from llama.cpp's `/slots` (also for a llama-server the orchestrator did not
+  start) and from PolyStrata's output, or its profile's `--max-context` until the output says.
+- The tray shows the speed under a generating tool: `↳ 3 steps/s - eta: 0:13`, or for LLMs
+  `↳ 45.2 tok/s - ctx: 12k/131k` (prompt plus tokens so far, out of the context window).
+  PolyStrata also shows prompt reading (`reading prompt: 410 tok/s - eta: 0:12`). **Show generation
+  speed as seconds per step / token** (General tab) reads `3 sec/step` instead of `0.333 steps/s`.
+
+## Timeline
+
+![Timeline with VRAM as the vertical axis](images/timeline_vram.png)
+
+Ten samples a second for the last five minutes, recorded in the background (about 3% of one CPU
+core). Each memory-managed service's phase is a shaded region whose height is its value of the
+measure under **Vertical axis**; services stack. The dashed line is the whole-system reading, so
+the space above the regions is other programs. A lane per service under the graph shows its phase
+even where its value is zero.
+
+| Phase | When |
+|---|---|
+| Waiting for VRAM | the service asked for memory and is queued |
+| Unloading | the orchestrator asked it to free its VRAM |
+| Loading from disk | busy or granted a load, and its processes read more than 32 MB/s from disk |
+| Weights → VRAM | its VRAM grows faster than 192 MB/s, or a granted load copies over PCIe |
+| Loading model | granted memory for a load that has not shown up in VRAM yet |
+| Reading prompt / Generating | the tool reports a speed |
+| Working | busy, without a speed reading |
+
+Hatching over Reading prompt, Generating or Working: the service also reads from disk (PolyStrata
+streaming experts from the SSD), or the GPU receives more than 512 MB/s over PCIe (offloaded
+weights streamed in).
+
+| Measure | Per service | Whole system |
+|---|---|---|
+| GPU compute, GPU memory bandwidth | NVML per-process samples | NVML utilization |
+| VRAM | NVML per-process memory | NVML memory in use |
+| PCIe host → GPU, GPU → host | shared among active services | NVML PCIe throughput |
+| CPU, System RAM, Disk read | psutil, summed over the process tree | psutil (whole disks only) |
+| GPU power | shared among active services | NVML power draw |
+
+NVML averages utilization over up to a second, so the 1 s view shows when something happens more
+than how much.
+
+### Controls
+
+- **Time shown**: 1 s, 15 s, 1 min or 5 min. The wheel zooms; zooming the live graph sets the time
+  scale, zooming a paused one keeps the moment under the pointer in place.
+- **Ctrl + wheel**, or a horizontal wheel, moves through time (pausing).
+- **Pause** / **Continue**: while paused the grid stays still and the labels count on. If the five
+  minutes fill up while paused, recording stops rather than drop what you are looking at;
+  Continue (or closing Settings) resumes it.
+- **Capture single request** waits for the next request (from when a service starts loading or
+  working until all have been idle for 0.5 s), widens the view to keep its start on screen, and
+  pauses 0.5 s after it ends. Continue returns to your time scale and waits for the next one.
+- **Hover**: idle services take one line with their VRAM; active ones show every reading, the one
+  on the vertical axis in bold, with details beneath: the model and speed, what a waiting service
+  asked for, and the large files a service is reading (`/proc/<pid>/fd`, `fdinfo` and `maps`).
+  Hover a colour in the key for what it means; the ⓘ sums up how to read the graph.

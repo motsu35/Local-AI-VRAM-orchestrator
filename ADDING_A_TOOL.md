@@ -5,7 +5,7 @@ video generator, an LLM server or a TTS server. Read this whole file before chan
 
 ## 0. Before you start
 
-1. Read `README.md` (the "How it works" section) and these files:
+1. Read `docs/HOW_IT_WORKS.md` and these files:
    - `vram_orchestrator/config.py`: `KINDS`, `ROUTER_KINDS`, `ServiceConfig`
    - `vram_orchestrator/adapters.py`: `Adapter`, `RouterAdapter`, `ADAPTERS`
    - `vram_orchestrator/orchestrator.py`: `Orchestrator.request()`
@@ -171,13 +171,13 @@ Add `tests/test_<kind>.py`. Tests must run without a GPU and without the real to
 
 ## 6. Documentation
 
-Update `README.md`:
-
-- Mention the tool in the opening paragraph's list of supported tools.
-- Add a row to the **Plugins** table.
-- Add any install step to **Quick start**.
+- `README.md`: mention the tool in the opening paragraph's list of supported tools, and add any
+  install step to **Installation**.
+- `docs/HOW_IT_WORKS.md`: add a row to the **Plugins** table.
+- `docs/PERFORMANCE.md`: add a row to the speeds table if you wrote a speed parser.
 - If the tool has quirks (special launch flags, settings to leave unset, what Force unload
-  does), add a short section like the PolyStrata one.
+  does), add a short `docs/<TOOL>.md` like `docs/POLYSTRATA.md` and link it from the README's
+  **More documentation** list.
 
 ## 7. Checklist before you finish
 
@@ -187,7 +187,7 @@ Update `README.md`:
 - [ ] `loaded()` is called after every granted load
 - [ ] `install_plugins.sh` updated if the plugin is symlinked
 - [ ] Tests added; `uv run pytest` passes
-- [ ] README updated
+- [ ] README and docs updated
 - [ ] No changes to `config.toml`, `state/` or other machine-specific files unless the user asked
 - [ ] Tell the user how to add the service in Settings → Services (kind, command, URL, idle
       timeout) and how to check it works: the tool's log should show "gating model loads", and
