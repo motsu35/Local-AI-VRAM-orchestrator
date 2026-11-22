@@ -7,6 +7,10 @@ the separate run scripts.
 It supports llama.cpp, PolyStrata, ComfyUI, InvokeAI, Forge Neo and Open WebUI out of the box,
 and can run any other command as a generic service.
 
+![Performance timeline](docs/images/timeline.png)
+
+*The Performance timeline: llama.cpp reads a prompt and answers; then ComfyUI waits for VRAM, loads its model from disk, moves it to the GPU and generates (the hatched stretch is offloaded weights streaming over PCIe).*
+
 ## Features
 
 - **Gated model loads.** Each tool's plugin asks the orchestrator before moving a model into VRAM
@@ -132,6 +136,7 @@ The plugins talk to a small local API (`127.0.0.1:9555` by default):
 | `vram_orchestrator/` | The tray app: scheduler, GPU monitor, process manager, adapters, API, GUI |
 | `helpers/gpu_counters_helper.py` | The only code that runs as root: records whole-GPU hardware counters for the Timeline (started through `pkexec` when you ask) |
 | `tests/` | pytest suite |
+| `docs/images/`, `docs/make_screenshots.py` | The README's screenshots, and the script that renders them from made-up demo data |
 | `ADDING_A_TOOL.md` | Step-by-step guide for an AI agent adding support for a new tool |
 
 ## llama.cpp
@@ -206,6 +211,10 @@ Each service has Start / Stop (SIGTERM; Force stop appears only if it hangs), Un
 Force load picks a model. For the image tools, the next load jumps the queue. Settings has
 the launch-on-login toggle (off by default).
 
+![Tray menu](docs/images/tray_menu.png)
+
+*The tray menu: VRAM in use, a request waiting in the queue, each service with its state and VRAM, and ComfyUI's speed while it generates.*
+
 After a running service's name comes the VRAM its processes use: with a model loaded, all of it
 (`· 6.2 GB`); without one, what the process keeps anyway, mostly its CUDA context, which only
 stopping the process frees (`· 0.4 GB, no model`). Under 50 MB nothing is shown.
@@ -244,6 +253,10 @@ debugging, turn on **Write the full console output of services to their logs** (
 
 ## Performance
 
+![Performance → Requests](docs/images/performance_requests.png)
+
+*Performance → Requests: what each service runs now, and the last 50 requests with their speed, time and context.*
+
 The tools' own console output gives the speed, so this works without changes to the tools:
 
 | Tool | Live speed | One request |
@@ -265,6 +278,11 @@ are measured, because it reads their console output. The history lasts until the
 quits.
 
 ### Timeline
+
+![Timeline hover text](docs/images/timeline_hover.png)
+
+*Hovering: every reading of the active service, its model and the file it is reading; idle services take one line.*
+
 
 Performance → **Timeline** records the last five minutes, ten samples a second, and draws them
 as a scrolling graph (1 s, 15 s, 1 min or 5 min shown). Each memory-managed service's phase is a
@@ -296,6 +314,10 @@ Hatching over Reading prompt, Generating or Working means the service is also re
 | CPU compute, System RAM (size), Disk read | psutil, summed over the process tree | psutil (whole disks only, so LUKS and partitions do not count reads twice) |
 | GPU power | shared among active services | NVML power draw |
 
+![Timeline with VRAM as the vertical axis](docs/images/timeline_vram.png)
+
+*VRAM as the vertical axis: llama.cpp's model, then ComfyUI's growing while its weights move onto the GPU. The dashed line is all VRAM in use.*
+
 NVML averages utilization over up to a second, so the 1 s view shows when something happens
 more than how much. Recording takes about 3% of one CPU core and runs in the background, so the
 history is there when you open the tab.
@@ -326,6 +348,11 @@ request on screen. Continue goes back to your time scale and waits for the next 
 the button again to turn it off.
 
 ### CUDA profiler
+
+![CUDA profiler](docs/images/timeline_profiler.png)
+
+*The CUDA profiler open on a llama.cpp request: kernels by GPU time, and under argmax_f32 the idle gaps that follow it every token (the CPU picking the next token). Red [ ] marks the recorded stretch; the dots on the CUDA lane are its events.*
+
 
 Under the timeline, the **CUDA profiler** section (click the arrow next to its title to open or
 close it; while open, the colour key is hidden and the graph takes half its usual height to make
@@ -369,6 +396,11 @@ restarted under `nsys`. Only one service records at a time.
 
 ### GPU counters (root helper)
 
+![GPU counters on the timeline](docs/images/timeline_counters.png)
+
+*Tensor cores active, from a GPU counter recording (blue [ ]): the line is the average per pixel, the band the lowest to highest of the 1000 samples a second.*
+
+
 The **GPU counters** row in the same section records the GPU's own hardware counters for the whole
 card, 1000 times a second: SMs active, SM instruction issue, tensor cores active, warps in flight
 (occupancy) and unused warp slots, VRAM read and write bandwidth, PCIe traffic both ways, copy
@@ -397,6 +429,15 @@ The NVIDIA driver lets only root read these counters, so they come from a small 
   `options nvidia NVreg_RestrictProfilingToAdminUsers=0` in `/etc/modprobe.d/` and a reboot.
 
 ## Settings tabs
+
+| | |
+|---|---|
+| ![General](docs/images/settings_general.png) | ![Services](docs/images/settings_services.png) |
+| *General* | *Services* |
+| ![llama.cpp presets](docs/images/presets_llama.png) | ![Strata presets](docs/images/presets_strata.png) |
+| *llama.cpp presets* | *Strata presets* |
+| ![GPU processes](docs/images/gpu_processes.png) | ![Performance → Requests](docs/images/performance_requests.png) |
+| *GPU processes* | *Performance → Requests* |
 
 In every table, double-click a cell to open its text read-only: move the cursor through text that
 does not fit, select it and copy it (Escape, Enter or clicking elsewhere closes it; a table that
@@ -454,6 +495,13 @@ uv run pytest
 
 The scheduler (`vram_orchestrator/scheduler.py`) is pure logic with no I/O, so most of the
 queueing rules are covered by unit tests without a GPU.
+
+After changing the UI, render the screenshots again (no GPU or running services needed; the
+data is made up, so nothing from your machine ends up in them):
+
+```bash
+QT_QPA_PLATFORM=offscreen uv run python docs/make_screenshots.py
+```
 
 ## Adding a new tool
 
