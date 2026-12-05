@@ -54,7 +54,8 @@ class Store:
         """The .gguf files behind `name` (its section `own` as edited), model first."""
         return []
 
-    def write(self, header: str, sections: dict[str, str]) -> None:
+    def write(self, header: str, sections: dict[str, str]) -> str | None:
+        """Save. Returns a note for the user about what else happens (or None)."""
         raise NotImplementedError
 
     def remove(self, name: str) -> str | None:
@@ -161,7 +162,7 @@ class LlamaStore(Store):
         files += named("mmproj", "mm", "model-draft", "md")
         return [str(p) for i, p in enumerate(files) if p.is_file() and p not in files[:i]]
 
-    def write(self, header: str, sections: dict[str, str]) -> None:
+    def write(self, header: str, sections: dict[str, str]) -> str | None:
         try:
             with B.PRESETS_LOCK:
                 P.Presets(header, dict(sections)).save(self.path)
@@ -274,7 +275,7 @@ class StrataStore(Store):
             files += [p for p in S.gguf_files(path) if p not in files]
         return [str(p) for p in files]
 
-    def write(self, header: str, sections: dict[str, str]) -> None:
+    def write(self, header: str, sections: dict[str, str]) -> str | None:
         defaults = sections.get(P.DEFAULTS, "")
         try:
             S.save_defaults(defaults, self.path)
@@ -284,6 +285,32 @@ class StrataStore(Store):
             raise StoreError(f"Could not write the profiles:\n{e}") from None
         if changed:
             log.info("Strata settings: updated %s", ", ".join(changed))
+        return self._apply_to_running(changed)
+
+    def _apply_to_running(self, changed: list[str]) -> str | None:
+        """PolyStrata reads a profile when it starts and when it switches to a model; the model it
+        has now (loaded or, with --lazy, not yet) keeps what it read, even through an unload and
+        reload (the engine restarts with the same command). So when that model's profile changed,
+        PolyStrata is restarted, once it is idle, and the next request starts the model with the new
+        settings. Other profiles are read afresh when PolyStrata switches to them."""
+        if not changed or self.orch is None or self.svc is None:
+            return None
+        from .adapters import AdapterError
+        from .processes import port_open
+
+        adapter = getattr(self.orch, "adapters", {}).get(self.svc.id)
+        if adapter is None or not port_open(self.svc.port()):
+            return None  # not running: its next start reads the profiles as they are now
+        try:
+            adapter._refresh()
+        except AdapterError as e:
+            log.warning("Could not ask PolyStrata which model it has: %s", e)
+            return None
+        current = next((e for e in adapter._models.values() if e.get("current")), None)
+        if current is None or Path(str(current.get("config") or "")).name not in changed:
+            return None
+        self.orch.restart_when_idle(self.svc.id, f"the settings of {current['id']} changed")
+        return f"PolyStrata restarts (once idle) to use the new settings of {current['id']}."
 
     def remove(self, name: str) -> str | None:
         paths = self._profiles.get(name, [])

@@ -96,8 +96,8 @@ class StrataPresetsTab(PresetsTab):
     HINT = (
         "A model's own settings win over the defaults; delete a line to use the default (or drop the setting). "
         "--flag = value is an engine flag, key = value a profile key (dotted for nested), !key removes it. "
-        "Saving writes every strata-*.json; PolyStrata uses a change the next time it switches to that model "
-        "or restarts."
+        "Saving writes every strata-*.json; PolyStrata uses a change the next time it switches to that model, "
+        "and is restarted (once idle) when the model it has now changed."
     )
 
     KIND = "strata"

@@ -90,6 +90,7 @@ class Orchestrator:
         self.config_path = None  # set by the entry point: the config.toml to follow
         self.watcher = Watcher(self._files_changed)
         self._watching = False
+        self._restarts_pending: set[str] = set()
 
     # ----- configuration ----------------------------------------------------------------
 
@@ -563,6 +564,34 @@ class Orchestrator:
         except Exception as e:  # noqa: BLE001 - report any launch failure
             self.notify("error", f"{proc.cfg.name} failed to start: {e}")
         self.tick_soon()
+
+    def restart_when_idle(self, sid: str, reason: str, timeout: float = 1800.0) -> None:
+        """Restart a service once it has no job running (so none is cut off), on a thread of its own.
+        One pending restart per service."""
+        with self.lock:
+            if sid in self._restarts_pending:
+                return
+            self._restarts_pending.add(sid)
+        name = self.procs[sid].cfg.name if sid in self.procs else sid
+
+        def run() -> None:
+            try:
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    with self.lock:
+                        state = self.scheduler.services.get(sid)
+                        busy = bool(state and state.busy)
+                    if not busy:
+                        break
+                    time.sleep(1.0)
+                log.info("Restarting %s: %s", name, reason)
+                self.notify("info", f"Restarting {name}: {reason}")
+                self.restart_service(sid)
+            finally:
+                with self.lock:
+                    self._restarts_pending.discard(sid)
+
+        threading.Thread(target=run, name=f"restart-{sid}", daemon=True).start()
 
     def unload(self, sid: str, force: bool) -> None:
         with self.lock:

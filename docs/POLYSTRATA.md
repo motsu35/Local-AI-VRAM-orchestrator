@@ -43,8 +43,12 @@ info work is in [Model settings](PRESETS.md); for PolyStrata:
   Deleting a line removes that setting.
 - The **Defaults** (stored in `strata-presets.ini`) go into every profile that does not set that key
   itself. The orchestrator writes them again whenever it starts PolyStrata.
-- Saving writes every profile (the previous one is kept as `.json.bak`). PolyStrata uses a change
-  the next time it switches to that model, or after it restarts.
+- Saving writes every profile (the previous one is kept as `.json.bak`). PolyStrata reads a profile
+  when it starts and when it switches to that model; unloading and reloading the model it has keeps
+  what it read (the engine restarts with the same command). So when a save changes the profile of
+  the model PolyStrata has now, loaded or not, the orchestrator restarts PolyStrata once it is idle
+  (a running request finishes first), and the next request starts the model with the new settings.
+  Other profiles need nothing: they are read when PolyStrata switches to them.
 - Tab completes engine flags from each profile's engine (`--help`) and profile keys from
   PolyStrata's documented settings plus the keys in your profiles; the ⓘ lists keys PolyStrata
   reads that will not complete (a best guess from its source).

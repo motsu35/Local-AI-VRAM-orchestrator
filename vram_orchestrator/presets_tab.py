@@ -120,9 +120,9 @@ class PresetsTab(QWidget):
     def _after_save(self) -> None:
         """A save went through."""
 
-    def _write(self) -> None:
-        """Store self.presets (StoreError on failure)."""
-        self.store.write(self.presets.header, self.presets.sections)
+    def _write(self) -> str | None:
+        """Store self.presets (StoreError on failure). Returns a note about what else happens."""
+        return self.store.write(self.presets.header, self.presets.sections)
 
     def __init__(self, config: Config, orch=None, parent=None):
         super().__init__(parent)
@@ -733,7 +733,7 @@ class PresetsTab(QWidget):
             QMessageBox.warning(self, "Save presets", "Not saved:\n\n" + "\n".join(problems))
             return False
         try:
-            self._write()
+            note = self._write()
         except (StoreError, OSError) as e:
             self.presets.sections = shown
             QMessageBox.warning(self, "Save presets", str(e))
@@ -741,13 +741,14 @@ class PresetsTab(QWidget):
         self._saved = self.presets.dumps()
         self.presets.sections = {**self.presets.sections, **{m: shown[m] for m in self._ranges if m in shown}}
         self._after_save()
-        self._show_saved()
+        self._show_saved(note)
         return True
 
-    def _show_saved(self) -> None:
-        """The hint under the editors says the save worked, for a few seconds."""
-        self.hint.setText(f'<span style="color:{SAVED_COLOR}"><b>{html.escape(self.SAVED_TEXT)}</b></span>')
-        self._hint_timer.start(SAVED_MS)
+    def _show_saved(self, note: str | None = None) -> None:
+        """The hint under the editors says the save worked (and what else happens), for a few seconds."""
+        text = self.SAVED_TEXT + (f" {note}" if note else "")
+        self.hint.setText(f'<span style="color:{SAVED_COLOR}"><b>{html.escape(text)}</b></span>')
+        self._hint_timer.start(BENCH_DONE_MS if note else SAVED_MS)
 
     def _restore_hint(self) -> None:
         self.hint.setText(html.escape(self.HINT))
