@@ -53,7 +53,7 @@ def socket_path() -> Path:
 # The same rules as a shell snippet, run over SSH to find a remote daemon's socket.
 FIND_SOCKET = (
     'for p in "${VRAM_ORCH_SOCKET:-}" "${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/' + SOCKET_NAME + '}" '
-    '"/tmp/vram-orchestrator-$(id -u)/control.sock"; do '
+    '"/run/user/$(id -u)/' + SOCKET_NAME + '" "/tmp/vram-orchestrator-$(id -u)/control.sock"; do '
     '[ -n "$p" ] && [ -S "$p" ] && { printf "%s" "$p"; exit 0; }; done; exit 3'
 )
 
@@ -330,6 +330,7 @@ class ControlService:
             "limits": orch.timeline.limits,
             "held": orch.timeline.held,
             "proc_status": dict(orch.proc_status),
+            "rss": {sid: orch.rss(set(st.pids)) for sid, st in list(orch.proc_status.items())},
             "procs": {sid: {"up": p.is_up(), "external": p.is_up() and p.proc is None} for sid, p in orch.procs.items()},
             "gpu": orch.gpu.snapshot(),
             "gpu_name": orch.gpu.name,

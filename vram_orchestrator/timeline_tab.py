@@ -964,7 +964,12 @@ class ProfilerPanel(QWidget):
         self.auto.setEnabled(attached or auto_this)
         self.auto.setChecked(auto_this)
         cap = prof.captures.get(sid) if sid else None
-        self.open_ui.setEnabled(cap is not None and nsys_ui_path() is not None)
+        if getattr(self.orch, "remote", False):  # the capture and nsys-ui are on the other machine
+            self.open_ui.setEnabled(False)
+            self.open_ui.setToolTip("This feature is intended for desktop use only: the capture is on "
+                                    f"{self.orch.host}. Open it there with nsys-ui.")
+        else:
+            self.open_ui.setEnabled(cap is not None and nsys_ui_path() is not None)
         self.clear.setEnabled(cap is not None and not (prof.state == "processing" and prof.recording == sid))
 
         if prof.state == "starting" and prof.recording == sid:

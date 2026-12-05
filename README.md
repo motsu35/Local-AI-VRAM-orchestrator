@@ -24,6 +24,8 @@ Forge Neo and Open WebUI, and runs any other command as a generic service.
 - **CUDA profiler and GPU counters**: kernels, copies and idle gaps from Nsight Systems, and the GPU's hardware counters.
 - **Short logs**: start and stop, errors and gating changes only.
 - **Compositing GPU switching (KDE)**: frees the VRAM KWin holds while chosen services run.
+- **Headless mode**: run it on a VM or server without a desktop, and show and control it from your
+  desktop's tray over SSH (key login only). See [Headless](docs/HEADLESS.md).
 - **Fails open**: with the orchestrator off, every tool loads as usual.
 
 ## Installation
@@ -50,6 +52,10 @@ plugins/install_plugins.sh     # link the ComfyUI / InvokeAI / Forge plugins int
 
 Every service listens on 127.0.0.1 unless you change it. `plugins/install_plugins.sh --uninstall`
 removes the plugin links again.
+
+On a machine without a desktop (a VM with its own GPU), `helpers/install_headless_service.sh`
+runs the orchestrator headless as a systemd user service; on your desktop,
+`./run_orchestrator.sh --remote you@vm` adds a tray icon for it. See [Headless](docs/HEADLESS.md).
 
 ### Default folder layout
 
@@ -186,6 +192,7 @@ value** or **Copy row as JSON**.
 ## More documentation
 
 - [How it works](docs/HOW_IT_WORKS.md): the queue, VRAM accounting, plugins, HTTP API, logs, files
+- [Headless](docs/HEADLESS.md): the orchestrator on a VM or server, controlled from your desktop over SSH
 - [llama.cpp](docs/LLAMA_CPP.md) and [PolyStrata](docs/POLYSTRATA.md): setup notes for the LLM servers
 - [Service options](docs/SERVICES.md): start on demand, compositing GPU switching
 - [Performance](docs/PERFORMANCE.md): where speeds come from, the timeline in detail
