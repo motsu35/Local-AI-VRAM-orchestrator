@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import signal
-
-import psutil
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -42,15 +38,6 @@ class _Row(QTreeWidgetItem):
         if a is not None and b is not None:
             return a < b
         return self.text(col).lower() < other.text(col).lower()
-
-
-def _process_info(pid: int) -> tuple[str, str, str]:
-    try:
-        p = psutil.Process(pid)
-        with p.oneshot():
-            return p.name(), p.username(), " ".join(p.cmdline()) or p.name()
-    except psutil.Error:
-        return "(unavailable)", "", ""
 
 
 class GpuProcessesTab(QWidget):
@@ -145,7 +132,7 @@ class GpuProcessesTab(QWidget):
             item = self._items.get(pid)
             if item is None:
                 item = self._items[pid] = _Row(self.table)
-                name, user, cmd = _process_info(pid)
+                name, user, cmd = self.orch.process_info(pid)
                 item.setText(NAME, name)
                 item.setText(PID, str(pid))
                 item.setData(PID, Qt.UserRole, pid)
@@ -205,7 +192,7 @@ class GpuProcessesTab(QWidget):
                 # Through the orchestrator, so a normal stop is not reported as a crash.
                 (self.orch.kill_service if force else self.orch.stop_service)(owner[0])
             else:
-                os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
+                self.orch.kill_pid(pid, force)
         except ProcessLookupError:
             pass
         except PermissionError:

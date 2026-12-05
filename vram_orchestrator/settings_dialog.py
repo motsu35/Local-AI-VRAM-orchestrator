@@ -82,7 +82,7 @@ class SettingsDialog(QDialog):
         if running := self._benchmarking():
             answer = QMessageBox.question(
                 self, "Benchmark running",
-                f"A benchmark of {running[0]._runner.model} is running. Stop it and close Settings?",
+                f"A benchmark of {running[0].benchmark_model()} is running. Stop it and close Settings?",
             )
             if answer != QMessageBox.Yes:
                 return

@@ -1,0 +1,416 @@
+"""What the presets tabs read and write, apart from the widgets: the files, the tools' --help,
+the running services, benchmarks. A store runs where the files are: in the GUI's process on a
+desktop, in the headless orchestrator otherwise (the GUI then calls it over the control API, so
+every call takes and returns plain data).
+
+- LlamaStore: llama-server's --models-preset file and --models-dir.
+- StrataStore: strata-presets.ini (the defaults) and PolyStrata's strata-*.json profiles.
+"""
+
+from __future__ import annotations
+
+import html
+import logging
+import os
+import threading
+from pathlib import Path
+
+from . import benchmark as B
+from . import completion
+from . import presets as P
+from . import strata_presets as S
+from .control import RpcError
+
+log = logging.getLogger(__name__)
+
+
+class StoreError(RpcError):
+    """A refusal to show the user (over the control API it arrives as its message)."""
+
+
+class Store:
+    kind = ""
+    # The calls a remote GUI may make (control.ControlService checks them).
+    REMOTE = frozenset({
+        "load", "installed", "model_files", "write", "remove", "remove_question", "completions",
+        "key_data", "preview_extra", "undocumented", "bench_start", "bench_state", "bench_stop", "bench_forget",
+    })
+
+    def __init__(self, config, orch=None):
+        self.orch = orch
+        self.svc = next((s for s in config.services if s.kind == self.SERVICE_KIND), None)
+        self._job: B.Job | None = None
+
+    # --- what every store answers (each returns plain data)
+
+    def load(self) -> dict:
+        """{"path", "header", "sections"}: the file as the editors show it."""
+        raise NotImplementedError
+
+    def installed(self) -> list[str]:
+        return []
+
+    def model_files(self, name: str, own: str) -> list[str]:
+        """The .gguf files behind `name` (its section `own` as edited), model first."""
+        return []
+
+    def write(self, header: str, sections: dict[str, str]) -> None:
+        raise NotImplementedError
+
+    def remove(self, name: str) -> str | None:
+        """Delete a model's config from disk. Returns what is saved now (or None: the tab knows)."""
+        raise NotImplementedError
+
+    def remove_question(self, name: str) -> str:
+        return ""
+
+    def completions(self, name: str | None) -> list[completion.Entry]:
+        return []
+
+    def key_data(self, name: str | None) -> dict:
+        """What judging a key in `name`'s editor needs (see judge_llama / judge_strata)."""
+        return {}
+
+    def preview_extra(self, name: str, shown: list[str]) -> list[str]:
+        return []
+
+    def undocumented(self) -> list[str]:
+        return []
+
+    # --- benchmarks (one at a time per store)
+
+    def backend(self, model: str, defaults: str, own: str) -> B.Backend:
+        raise StoreError("this tool cannot be benchmarked")
+
+    def bench_start(self, model: str, defaults: str, own: str, combos: list[dict[str, str]]) -> None:
+        if self._job is not None and not self._job.finished:
+            raise StoreError(f"a benchmark of {self._job.model} is running")
+        if self.orch is None:
+            raise StoreError("benchmarks run through the orchestrator; it is not running")
+        try:
+            backend = self.backend(model, defaults, own)
+        except B.BenchError as e:
+            raise StoreError(f"cannot benchmark {model}: {e}") from None
+        self._job = B.Job(model, backend, combos)
+        self._job.start()
+
+    def bench_state(self) -> dict | None:
+        return self._job.state() if self._job is not None else None
+
+    def bench_stop(self) -> None:
+        if self._job is not None:
+            self._job.request_stop()
+
+    def bench_forget(self) -> None:
+        """The tab has shown the outcome of a finished benchmark."""
+        if self._job is not None and self._job.finished:
+            self._job = None
+
+
+# ----- llama.cpp ----------------------------------------------------------------------------
+
+
+class LlamaStore(Store):
+    kind = "llama"
+    SERVICE_KIND = "llamacpp"
+
+    def __init__(self, config, orch=None):
+        super().__init__(config, orch)
+        self.path = P.preset_path(self.svc)
+        self._keys: dict[str, completion.Entry] | None = None
+        self._entries: list[completion.Entry] | None = None
+
+    def load(self) -> dict:
+        presets = P.Presets.load(self.path)
+        for name in [n for n in presets.sections if n.endswith(B.BENCH_TAG)]:
+            del presets.sections[name]  # left by a benchmark that never finished; saving drops it
+        return {"path": str(self.path), "header": presets.header, "sections": presets.sections}
+
+    def _adapter(self):
+        if self.orch is None or self.svc is None:
+            return None
+        return getattr(self.orch, "adapters", {}).get(self.svc.id)
+
+    def installed(self) -> list[str]:
+        """Models in --models-dir, plus what the running router can load from disk (models a
+        preset section points at with model = ..., and cached downloads). Not every name the
+        router lists: it lists each preset section, even one whose model file was deleted."""
+        installed = set(P.model_names(P.models_dir(self.svc)))
+        adapter = self._adapter()
+        try:
+            if adapter is not None and hasattr(adapter, "models_on_disk"):
+                installed |= set(adapter.models_on_disk())
+        except Exception:  # noqa: BLE001 - the list from disk is enough
+            log.debug("llama.cpp model list unavailable", exc_info=True)
+        return sorted(n for n in installed if not n.endswith(B.BENCH_TAG))
+
+    def model_files(self, name: str, own: str) -> list[str]:
+        """The model as its preset names it (model / m), else as --models-dir holds it, else as the
+        router reports it; then the projector and draft the preset names."""
+        if self.svc is None:
+            return []
+        opts = P.options(own)
+
+        def named(*keys: str) -> list[Path]:
+            return [P._resolve(self.svc, opts[k]) for k in keys if opts.get(k)]
+
+        files = named("model", "m") or P.model_files(P.models_dir(self.svc), name)
+        adapter = self._adapter()
+        if not files and adapter is not None and hasattr(adapter, "model_file") and (path := adapter.model_file(name)):
+            files = [Path(path)]
+        files += named("mmproj", "mm", "model-draft", "md")
+        return [str(p) for i, p in enumerate(files) if p.is_file() and p not in files[:i]]
+
+    def write(self, header: str, sections: dict[str, str]) -> None:
+        try:
+            with B.PRESETS_LOCK:
+                P.Presets(header, dict(sections)).save(self.path)
+        except OSError as e:
+            raise StoreError(f"Could not write {self.path}:\n{e}") from None
+        self._reload()
+
+    def remove(self, name: str) -> str | None:
+        with B.PRESETS_LOCK:
+            on_disk = P.Presets.load(self.path)
+            if on_disk.sections.pop(name, None) is not None:
+                try:
+                    on_disk.save(self.path)
+                except OSError as e:
+                    raise StoreError(f"Could not write {self.path}:\n{e}") from None
+                self._reload()
+        on_disk.sections.setdefault(P.DEFAULTS, "")
+        return on_disk.dumps()
+
+    def remove_question(self, name: str) -> str:
+        return f"Remove the settings for <b>{html.escape(name)}</b> from<br>{html.escape(str(self.path))}?"
+
+    def _binary(self) -> str | None:
+        argv = self.svc.argv() if self.svc else []
+        return argv[0] if argv else None
+
+    def completions(self, name: str | None) -> list[completion.Entry]:
+        if self._entries is None:
+            binary = self._binary()
+            self._entries = completion.llama_entries(binary) if binary else []
+            if self._entries:  # keys only presets take
+                self._entries += [e for e in completion.LLAMA_PRESET_ONLY if e.name != "version"]
+        return self._entries
+
+    def key_data(self, name: str | None) -> dict:
+        if self._keys is None:
+            binary = self._binary()
+            self._keys = completion.llama_keys(binary) if binary else {}
+        return {"keys": self._keys, "names": [e.name for e in self.completions(None)]}
+
+    def _reload(self) -> None:
+        """Have a running router re-read the preset file (GET /models?reload=1)."""
+        if self.svc is None or not self.svc.url:
+            return
+        from .adapters import AdapterError, http_json
+        from .processes import port_open
+
+        url = self.svc.url.rstrip("/") + "/models?reload=1"
+        port = self.svc.port()
+
+        def run() -> None:
+            if not port_open(port):
+                return
+            try:
+                http_json("GET", url, timeout=30)
+            except AdapterError as e:
+                log.warning("llama.cpp did not reload presets: %s", e)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def backend(self, model: str, defaults: str, own: str) -> B.Backend:
+        if self.svc is None:
+            raise B.BenchError("there is no llama.cpp service")
+        return B.LlamaBackend(self.orch, self.svc, self.path, model, defaults, own)
+
+
+def judge_llama(data: dict, key: str) -> tuple[completion.Entry | None, str | None]:
+    """(what `key` is, what is wrong with it) for a llama.cpp preset line."""
+    keys = data.get("keys") or {}
+    if not keys:  # no --help to go by: say nothing
+        return None, None
+    if (entry := keys.get(key)) is not None:
+        return entry, None
+    hint = completion.suggest(key, data.get("names") or [])
+    problem = f"llama-server has no setting called {key}." + (f" Did you mean {hint}?" if hint else "")
+    return (keys.get(hint) if hint else None), problem
+
+
+# ----- PolyStrata ---------------------------------------------------------------------------
+
+
+class StrataStore(Store):
+    kind = "strata"
+    SERVICE_KIND = "polystrata"
+
+    def __init__(self, config, orch=None):
+        super().__init__(config, orch)
+        self.path = S.STRATA_PRESETS_PATH
+        self.directory = S.profiles_dir(self.svc)
+        if not B.Job.active:
+            B.remove_stale(self.directory)  # test profiles a benchmark that never finished left
+        self._profiles = S.profiles(self.directory)
+        self._key_cache: tuple | None = None
+
+    def load(self) -> dict:
+        self._profiles = S.profiles(self.directory)  # profiles come and go (setup, removal)
+        presets = S.load(self.path)
+        for name, paths in self._profiles.items():
+            own = S.own_settings(paths[0])
+            presets.sections[name] = "\n".join(S.render(k, v) for k, v in own.items())
+        return {"path": str(self.path), "header": presets.header, "sections": presets.sections}
+
+    def installed(self) -> list[str]:
+        """Profiles whose model files are all on disk; the rest show as not installed."""
+        return sorted(name for name, paths in self._profiles.items() if all(S.installed(p) for p in paths))
+
+    def model_files(self, name: str, own: str) -> list[str]:
+        files: list[Path] = []
+        for path in self._profiles.get(name, []):
+            files += [p for p in S.gguf_files(path) if p not in files]
+        return [str(p) for p in files]
+
+    def write(self, header: str, sections: dict[str, str]) -> None:
+        defaults = sections.get(P.DEFAULTS, "")
+        try:
+            S.save_defaults(defaults, self.path)
+            models = {n: b for n, b in sections.items() if n != P.DEFAULTS}
+            changed = S.apply(defaults, self.directory, models)
+        except OSError as e:
+            raise StoreError(f"Could not write the profiles:\n{e}") from None
+        if changed:
+            log.info("Strata settings: updated %s", ", ".join(changed))
+
+    def remove(self, name: str) -> str | None:
+        paths = self._profiles.get(name, [])
+        start = S.config_profile(self.svc)
+        if start is not None and any(p.resolve() == start.resolve() for p in paths):
+            raise StoreError(
+                f"{start.name} is the profile PolyStrata starts with (--config in the PolyStrata service).\n"
+                "Point the service at another profile first."
+            )
+        try:
+            for path in paths:
+                S.remove_profile(path)
+        except OSError as e:
+            raise StoreError(f"Could not delete the profile:\n{e}") from None
+        self._profiles.pop(name, None)
+        return None
+
+    def remove_question(self, name: str) -> str:
+        files = [p for path in self._profiles.get(name, []) for p in S.profile_files(path)]
+        listed = "<br>".join(html.escape(str(p)) for p in files)
+        return (
+            f"The model files of <b>{html.escape(name)}</b> are not on disk.<br>"
+            f"Delete its PolyStrata profile?<br><br>{listed}"
+        )
+
+    # --- keys
+
+    def _engine(self, path: Path) -> str | None:
+        cfg = S.read(path) or {}
+        exe = cfg.get("exe")
+        if not exe:
+            return None
+        return exe if os.path.isabs(exe) else os.path.join(cfg.get("cwd") or str(path.parent), exe)
+
+    def _engines(self, name: str | None) -> list[str]:
+        paths = self._profiles.get(name, []) if name else [p for ps in self._profiles.values() for p in ps]
+        return list(dict.fromkeys(e for e in map(self._engine, paths) if e))  # each engine once, in order
+
+    def _profile_keys(self) -> tuple:
+        """(completable keys, undocumented guesses, documented keys, tops PolyStrata reads or None)."""
+        if self._key_cache is None:
+            root = completion.polystrata_root(self.directory)
+            documented = completion.documented_keys(root)
+            in_use = completion.keys_in_use([S.own_settings(p) for ps in self._profiles.values() for p in ps])
+            keys = documented + [e for e in in_use if e.name not in {d.name for d in documented}]
+            undocumented = completion.undocumented_keys(root, {e.name for e in keys}, S.HIDDEN_TOP)
+            # What tells a known key from a mistyped one: documented keys, keys setup writes, and
+            # (best effort) every key PolyStrata's code reads. Without a checkout, nothing is judged.
+            read_tops = (
+                sorted(set(completion.undocumented_keys(root, set())) | completion.setup_keys(root)
+                       | S.HIDDEN_TOP | S.PROTECTED)
+                if root is not None else None
+            )
+            self._key_cache = (keys, undocumented, {e.name: e for e in documented}, read_tops)
+        return self._key_cache
+
+    def completions(self, name: str | None) -> list[completion.Entry]:
+        flags = [entry for exe in self._engines(name) for entry in completion.engine_entries(exe)]
+        return flags + self._profile_keys()[0]
+
+    def key_data(self, name: str | None) -> dict:
+        flags: dict[str, completion.Entry] = {}
+        for exe in self._engines(name):
+            for k, v in completion.engine_flags(exe).items():
+                flags.setdefault(k, v)
+        _keys, _und, documented, read_tops = self._profile_keys()
+        return {"flags": flags, "documented": documented, "read_tops": read_tops}
+
+    def undocumented(self) -> list[str]:
+        return self._profile_keys()[1]
+
+    def preview_extra(self, name: str, shown: list[str]) -> list[str]:
+        lines = []
+        for path in self._profiles.get(name, []):
+            setup = {k: v for k, v in S.hidden_settings(path).items() if k not in set(shown)}
+            if setup:
+                lines.append(f"; paths and setup's keys ({path.name}), not changed here:")
+                lines += [S.render(k, v) for k, v in setup.items()]
+        return lines
+
+    def backend(self, model: str, defaults: str, own: str) -> B.Backend:
+        paths = self._profiles.get(model)
+        if self.svc is None or not paths:
+            raise B.BenchError("it has no PolyStrata profile")
+        return B.StrataBackend(self.orch, self.svc, paths[0], model, defaults, own)
+
+
+def judge_strata(data: dict, key: str) -> tuple[completion.Entry | None, str | None]:
+    """(what `key` is, what is wrong with it) for a PolyStrata profile line."""
+    if key.startswith("-"):
+        flags = data.get("flags") or {}
+        if not flags:  # no engine --help to go by
+            return None, None
+        if key in flags:
+            return flags[key], None
+        hint = completion.suggest(key, [k for k in flags if k.startswith("--")])
+        return (flags.get(hint) if hint else None), f"The engine has no flag {key}." + (
+            f" Did you mean {hint}?" if hint else "")
+    documented = data.get("documented") or {}
+    if key in documented:
+        return documented[key], None
+    read_tops = data.get("read_tops")
+    if read_tops is None:
+        return None, None
+    top = key.split(".", 1)[0]
+    # A block PolyStrata documents (sampling.*) only takes the keys it documents; other blocks
+    # (vision.*, env.*) are read as a whole.
+    documented_block = any(d.startswith(top + ".") for d in documented)
+    if top in read_tops and not (documented_block and "." in key):
+        return None, None
+    hint = completion.suggest(key, [*documented, *read_tops])
+    problem = (
+        f"PolyStrata does not document a key {key}, and its code does not seem to read one."
+        + (f" Did you mean {hint}?" if hint else "")
+    )
+    return (documented.get(hint) if hint else None), problem
+
+
+STORES = {"llama": LlamaStore, "strata": StrataStore}
+
+
+def make_stores(config, orch) -> dict[str, Store]:
+    return {kind: cls(config, orch) for kind, cls in STORES.items()}
+
+
+def store_for(kind: str, config, orch):
+    """The store a tab uses: the remote orchestrator's (over the control API) or a local one."""
+    if orch is not None and getattr(orch, "remote", False):
+        return orch.store(kind)
+    return STORES[kind](config, orch)

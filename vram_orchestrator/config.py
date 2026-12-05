@@ -11,8 +11,10 @@ from pathlib import Path
 import tomli_w
 
 APP_DIR = Path(__file__).resolve().parent.parent
-CONFIG_PATH = APP_DIR / "config.toml"
-STATE_DIR = APP_DIR / "state"
+# Environment overrides, read once at import: a second instance (tests, or a headless daemon kept
+# apart from a desktop install) can use its own config and state.
+CONFIG_PATH = Path(os.environ.get("VRAM_ORCH_CONFIG") or APP_DIR / "config.toml")
+STATE_DIR = Path(os.environ.get("VRAM_ORCH_STATE") or APP_DIR / "state")
 LOG_DIR = STATE_DIR / "logs"
 LLAMA_PRESETS_PATH = APP_DIR / "llama-presets.ini"
 

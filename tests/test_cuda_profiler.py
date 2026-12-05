@@ -290,6 +290,8 @@ def test_clear_empties_the_table_and_the_graph(tmp_path, app):
         available=True, state="idle", recording=None, message=cap.summary(), version=1, captures={"svc": cap},
         attached=lambda sid: True, wanted=lambda sid: True, auto=None, _auto_started=False,
     )
+    orch.profiler.clear = lambda sid: cp.CudaProfiler.clear(orch.profiler, sid)
+    orch.profiler._lock = __import__("threading").Lock()
     graph = TimelineGraph(orch)
     panel = ProfilerPanel(orch, graph)
     app.extend([graph, panel])

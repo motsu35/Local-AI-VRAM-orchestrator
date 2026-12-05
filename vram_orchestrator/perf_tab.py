@@ -9,7 +9,6 @@ from __future__ import annotations
 import time
 from typing import Callable
 
-import psutil
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -39,14 +38,6 @@ def _gb(n: int) -> str:
     return f"{n / GB:.2f} GB"
 
 
-def _rss(pids: set[int]) -> int:
-    total = 0
-    for pid in pids:
-        try:
-            total += psutil.Process(pid).memory_info().rss
-        except psutil.Error:
-            pass
-    return total
 
 
 def _table(columns: tuple[str, ...], right: tuple[int, ...]) -> QTreeWidget:
@@ -153,7 +144,7 @@ class RequestsView(QWidget):
             ctx = ""
             if s.get("kind") in ("llamacpp", "polystrata"):
                 ctx = format_context(*self.orch.perf.context(s["id"])).removeprefix("ctx: ")
-            rows.append((s["name"], model, _gb(s.get("usage", 0)), _gb(_rss(pids)), ctx, speed, eta))
+            rows.append((s["name"], model, _gb(s.get("usage", 0)), _gb(self.orch.rss(pids)), ctx, speed, eta))
 
         if inspecting(self.now):
             rows = None  # a cell is open for reading: leave the table as it is until it closes

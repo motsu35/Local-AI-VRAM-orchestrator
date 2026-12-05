@@ -242,3 +242,24 @@ class ManagedProcess:
                 os.kill(pid, sig)  # a normal shutdown lets the service stop its own children
         except ProcessLookupError:
             pass
+
+
+def process_info(pid: int) -> tuple[str, str, str]:
+    """(name, user, command line) of a process, for the GPU processes tab."""
+    try:
+        p = psutil.Process(pid)
+        with p.oneshot():
+            return p.name(), p.username(), " ".join(p.cmdline()) or p.name()
+    except psutil.Error:
+        return "(unavailable)", "", ""
+
+
+def rss(pids: set[int]) -> int:
+    """Resident memory of these processes together."""
+    total = 0
+    for pid in pids:
+        try:
+            total += psutil.Process(pid).memory_info().rss
+        except psutil.Error:
+            pass
+    return total

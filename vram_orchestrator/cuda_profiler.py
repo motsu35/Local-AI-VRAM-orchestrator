@@ -367,6 +367,15 @@ class CudaProfiler:
             self._auto_started = False
         threading.Thread(target=self._stop, args=(sid,), daemon=True).start()
 
+    def clear(self, sid: str) -> None:
+        """Forget the capture of `sid` (the table and the graph's CUDA lane empty)."""
+        with self._lock:
+            cap = self.captures.pop(sid, None)
+            if cap is not None:
+                if self.message == cap.summary():
+                    self.message = ""
+                self.version += 1
+
     # ----- auto record --------------------------------------------------------------------
 
     def set_auto(self, sid: str | None) -> None:

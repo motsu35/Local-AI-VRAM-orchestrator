@@ -207,7 +207,7 @@ class TimelineGraph(QWidget):
         return cuda.bottom() if cuda is not None else lanes.bottom()
 
     def _now(self) -> float:
-        return self.paused_at if self.paused_at is not None else time.monotonic()
+        return self.paused_at if self.paused_at is not None else self.orch.monotonic()
 
     def _data(self) -> tuple[float, list[Sample], list[str]]:
         now = self._now()
@@ -254,7 +254,7 @@ class TimelineGraph(QWidget):
             p.setPen(QPen(grid, 1))
         step = _tick_step(self.seconds)
         # Paused: how far the right edge is from the present (live, the edge is "now").
-        behind = time.monotonic() - now if self.paused_at is not None else 0.0
+        behind = self.orch.monotonic() - now if self.paused_at is not None else 0.0
         # The grid stays put relative to the graph (also while paused); only the labels count on.
         k = 0
         while k * step <= self.seconds + 1e-9:
@@ -456,7 +456,7 @@ class TimelineGraph(QWidget):
     def focus(self, t: float, dur: float = 0.0) -> None:
         """Pause with [t, t + dur] in the middle, zoomed to the shortest time shown that fits it."""
         self.seconds = next((s for _, s in WINDOWS if s >= dur * 1.25), WINDOWS[-1][1])
-        self.paused_at = min(time.monotonic(), t + dur / 2 + self.seconds / 2)
+        self.paused_at = min(self.orch.monotonic(), t + dur / 2 + self.seconds / 2)
         self.viewMoved.emit()
         self.update()
 
@@ -474,7 +474,7 @@ class TimelineGraph(QWidget):
         event.accept()
 
     def pan(self, steps: float) -> None:
-        now = time.monotonic()
+        now = self.orch.monotonic()
         at = self.paused_at if self.paused_at is not None else now
         self.paused_at = min(now, at - steps * self.seconds * 0.1)
         self.viewMoved.emit()
@@ -492,7 +492,7 @@ class TimelineGraph(QWidget):
             plot, _, _ = self._layout(sids)
             frac = min(1.0, max(0.0, (x - plot.left()) / plot.width()))
             anchor = self.paused_at - old + frac * old
-            self.paused_at = min(time.monotonic(), anchor + (1 - frac) * new)
+            self.paused_at = min(self.orch.monotonic(), anchor + (1 - frac) * new)
         self.seconds = new
         self.viewMoved.emit()
         self.update()
@@ -660,7 +660,7 @@ class TimelineGraph(QWidget):
                 if value is not None:
                     counters.append((c.key, c.label, f"{value:.0f} MHz" if c.unit == "MHz" else f"{value:.0f}%"))
         _busy, limiting = sample_bottlenecks(s, self.orch.timeline.limits, self.counters_at(s.t))
-        return hover_html(s, sids, self._names(), self.measure, time.monotonic() - s.t, self.palette(), counters,
+        return hover_html(s, sids, self._names(), self.measure, self.orch.monotonic() - s.t, self.palette(), counters,
                           limiting)
 
     def counters_at(self, t: float) -> dict[str, float] | None:
@@ -971,7 +971,7 @@ class ProfilerPanel(QWidget):
             text = "Starting the recording…"
         elif prof.state == "recording" and prof.recording == sid:
             how = "it stops when the request is done" if prof._auto_started else "run your request, then press Stop"
-            text = f"<b>Recording</b> {time.monotonic() - prof.recording_since:.1f} s — {how}."
+            text = f"<b>Recording</b> {self.orch.monotonic() - prof.recording_since:.1f} s — {how}."
         elif prof.state == "processing" and prof.recording == sid:
             text = "Reading the capture (nsys writes and exports it; a long one takes a while)…"
         elif busy:
@@ -1017,7 +1017,7 @@ class ProfilerPanel(QWidget):
         if gc.state == "starting":
             text = "Waiting for the password…"
         elif recording:
-            since = f" {time.monotonic() - gc.recording_since:.1f} s" if gc.recording_since else ""
+            since = f" {self.orch.monotonic() - gc.recording_since:.1f} s" if gc.recording_since else ""
             text = f"<b>Recording</b>{since}"
         elif gc.state == "processing":
             text = "Reading the recording…"
@@ -1083,11 +1083,8 @@ class ProfilerPanel(QWidget):
 
     def _clear_capture(self) -> None:
         sid = self._sid()
-        cap = self.prof.captures.pop(sid, None) if sid else None
-        if cap is not None:
-            if self.prof.message == cap.summary():
-                self.prof.message = ""
-            self.prof.version += 1  # the table and the graph's CUDA lane empty on the next refresh
+        if sid:
+            self.prof.clear(sid)  # the table and the graph's CUDA lane empty on the next refresh
         self.refresh()
 
     def _open_ui(self) -> None:
@@ -1259,7 +1256,7 @@ class TimelineView(QWidget):
             f"{SETTLE:g} s.\nContinue waits for the next request."
         )
         self.single.toggled.connect(self._single_toggled)
-        self._armed_since = time.monotonic()
+        self._armed_since = self.graph.orch.monotonic()
         # The end (plus the half second shown after it) of the last captured request: nothing before
         # it counts towards the next request, so a captured request is never picked up again.
         self._forget_before = float("-inf")
@@ -1522,16 +1519,16 @@ class TimelineView(QWidget):
 
     def _paused(self, on: bool) -> None:
         if on:
-            self.graph.paused_at = time.monotonic()
+            self.graph.paused_at = self.graph.orch.monotonic()
         else:
             self.graph.paused_at = None
             self.graph.seconds = self.chosen  # back to the time scale the user picked
-            self._armed_since = time.monotonic()  # capture single request: wait for the next one
+            self._armed_since = self.graph.orch.monotonic()  # capture single request: wait for the next one
         self._sync()
         self.graph.update()
 
     def _single_toggled(self, on: bool) -> None:
-        self._armed_since = time.monotonic()
+        self._armed_since = self.graph.orch.monotonic()
         if not on and self.graph.paused_at is None:
             self.graph.seconds = self.chosen
             self._sync()
@@ -1568,7 +1565,7 @@ class TimelineView(QWidget):
         """Capture single request: widen the view to the running request, pause once it is over."""
         if not self.single.isChecked() or self.graph.paused_at is not None:
             return
-        now = time.monotonic()
+        now = self.graph.orch.monotonic()
         since = max(now - KEEP, self._forget_before)
         samples = [smp for smp in self.graph.orch.timeline.window(since, now) if smp.t > self._forget_before]
         span = request_span(samples, now, SETTLE)

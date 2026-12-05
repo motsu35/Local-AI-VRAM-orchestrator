@@ -28,6 +28,7 @@ FALLBACK_REQUEST = 4 * 1024 * MiB
 ON_DEMAND_START_TIMEOUT = 120.0
 # How often the compositing GPU is read again (it can change outside the orchestrator).
 COMPOSITOR_REFRESH = 10.0
+MAX_EVENTS = 100
 
 
 @dataclass
@@ -37,9 +38,16 @@ class Event:
 
 
 class Orchestrator:
-    def __init__(self, config: Config):
+    # The GUI talks to this object; remote.RemoteOrchestrator stands in for it when the
+    # orchestrator runs on another machine.
+    remote = False
+    host = ""
+
+    def __init__(self, config: Config, headless: bool = False):
         self.lock = threading.RLock()
         self.config = config
+        # Headless (a daemon, no desktop): no compositor switching, and its services stop with it.
+        self.headless = headless
         self.gpu = Gpu(config.general.gpu_index)
         self.scheduler = Scheduler()
         self.procs: dict[str, ManagedProcess] = {}
@@ -55,7 +63,7 @@ class Orchestrator:
         self.addresses: dict[str, str] = {}  # sid -> where it listens, e.g. "lo:8188"
         self.proxy = ProxyManager(self.ensure_running, lambda msg: self.notify("error", msg))
         # KWin compositing GPU (kwin-gpuswitch); None when kwin-gpu is not installed.
-        self.compositor_available = compositor.available()
+        self.compositor_available = not headless and compositor.available()
         self.compositor: compositor.CompositorStatus | None = None
         self.compositor_error = ""
         self.compositor_switching: str | None = None
@@ -142,13 +150,25 @@ class Orchestrator:
         self.timeline.stop()
         self.gpu_counters.stop_helper()
         self.proxy.shutdown()
-        if self.config.general.stop_services_on_quit:
+        if self.config.general.stop_services_on_quit or self.headless:
             flagged_up = any(p.cfg.switch_compositor and p.is_up() for p in self.procs.values())
             for sid in list(self.procs):
                 self.stop_service(sid)
             g = self.config.general
             if flagged_up and g.auto_switch_compositor and g.compositor_discrete_on_exit and self.compositor_available:
                 self.switch_compositor(compositor.DISCRETE, "services stopped on quit")
+
+    def wait_stopped(self, timeout: float) -> None:
+        """After shutdown(): wait for the services to exit; kill what is still up after `timeout`."""
+        deadline = time.monotonic() + timeout
+        while any(p.is_up() and p.proc is not None for p in self.procs.values()):
+            if time.monotonic() > deadline:
+                for sid, p in self.procs.items():
+                    if p.is_up() and p.proc is not None:
+                        log.warning("%s did not stop in %.0f s; killing it", p.cfg.name, timeout)
+                        self.kill_service(sid)
+                return
+            time.sleep(0.25)
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -364,6 +384,7 @@ class Orchestrator:
         log.log(logging.getLevelName(level.upper()), message)
         with self.lock:
             self.events.append(Event(level, message))
+            del self.events[:-MAX_EVENTS]  # nobody may be draining them (headless, no client)
 
     def drain_events(self) -> list[Event]:
         with self.lock:
@@ -477,6 +498,38 @@ class Orchestrator:
 
     def tick_soon(self) -> None:
         threading.Thread(target=self.tick, daemon=True).start()
+
+    # ----- for the GUI (remote.RemoteOrchestrator answers the same over the control API) ------
+
+    @staticmethod
+    def monotonic() -> float:
+        """The clock the timeline and profiler stamp their data with."""
+        return time.monotonic()
+
+    def process_info(self, pid: int) -> tuple[str, str, str]:
+        from .processes import process_info
+
+        return process_info(pid)
+
+    def rss(self, pids: set[int]) -> int:
+        from .processes import rss
+
+        return rss(pids)
+
+    def kill_pid(self, pid: int, force: bool) -> None:
+        import os
+        import signal
+
+        os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
+
+    def log_file(self, sid: str):
+        """A local file with the service's log (Show log opens it)."""
+        return self.procs[sid].log_path
+
+    def gguf_header(self, path):
+        from . import gguf
+
+        return gguf.header(str(path))
 
     def models(self, sid: str) -> list[str]:
         adapter = self.adapters.get(sid)

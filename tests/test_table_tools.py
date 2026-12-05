@@ -90,7 +90,7 @@ def test_refresh_waits_while_a_cell_is_open(app):
         return {"services": [{"id": "svc", "name": "ComfyUI", "kind": "comfyui", "running": True, "loaded": True,
                               "busy": False, "usage": 2 * 1024**3, "detail": {}}]}
 
-    orch = SimpleNamespace(status=status, proc_status={},
+    orch = SimpleNamespace(status=status, proc_status={}, rss=lambda pids: 0,
                            perf=SimpleNamespace(calls=lambda: [], current_model=lambda sid: "SDXL", context=lambda s: (None, None)))
     view = RequestsView(orch, lambda: False)
     app.append(view)

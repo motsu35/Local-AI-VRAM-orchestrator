@@ -1,0 +1,20 @@
+# systemd user unit for a headless VRAM Orchestrator (written by install_headless_service.sh).
+[Unit]
+Description=VRAM Orchestrator (headless)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=@APP_DIR@/run_orchestrator.sh --headless
+# The services the orchestrator starts need the same PATH as your shell (uvx, npx, nsys ...).
+Environment=PATH=@PATH@
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+# SIGTERM to the orchestrator only: it stops its services itself, then exits. Whatever is left
+# after TimeoutStopSec is killed.
+KillMode=mixed
+TimeoutStopSec=120
+
+[Install]
+WantedBy=default.target
