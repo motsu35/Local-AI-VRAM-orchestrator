@@ -17,9 +17,11 @@ htmlcov/
 # --- Runtime state (logs, locks, measurements) ---
 state/
 
-# --- This machine's setup (see config.example.toml, llama-presets.example.ini) ---
+# --- This machine's setup: copied from the *.example files on first start ---
 config.toml
 llama-presets.ini
+strata-presets.ini
+*.tmp
 
 # --- Local backups ---
 *.bak
@@ -35,3 +37,6 @@ llama-presets.ini
 
 # --- Claude Code local settings ---
 .claude/settings.local.json
+
+# --- The plugin installer's answers (this machine's tool folders) ---
+plugins/.install.conf

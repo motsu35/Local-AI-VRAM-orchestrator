@@ -24,6 +24,8 @@ Forge Neo and Open WebUI, and runs any other command as a generic service.
 - **CUDA profiler and GPU counters**: kernels, copies and idle gaps from Nsight Systems, and the GPU's hardware counters.
 - **Short logs**: start and stop, errors and gating changes only.
 - **Compositing GPU switching (KDE)**: frees the VRAM KWin holds while chosen services run.
+- **Headless mode**: run it on a VM or server without a desktop, and show and control it from your
+  desktop's tray over SSH (key login only). See [Headless](docs/HEADLESS.md).
 - **Fails open**: with the orchestrator off, every tool loads as usual.
 
 ## Installation
@@ -35,14 +37,17 @@ Requirements: Linux with an NVIDIA GPU and driver, Python 3.12 or 3.13,
 
 ```bash
 uv sync --python 3.13          # install dependencies
-plugins/install_plugins.sh     # link the ComfyUI / InvokeAI / Forge plugins into their tools
+plugins/install_plugins.sh     # install the plugins into your tools (asks which and where)
 ./run_orchestrator.sh          # start the tray app
 ```
 
-1. Open **Settings…** from the tray menu and set up your services (command, folder, URL). The
-   first start writes a `config.toml` with defaults; `config.example.toml` shows a full setup.
-2. Open WebUI: Admin Panel → Functions → import `plugins/openwebui/vram_orchestrator_filter.py`,
-   enable it and make it Global.
+1. `install_plugins.sh` asks which tools you have (↑/↓ to move, Space to tick, Enter to go on),
+   then each one's folder (Tab completes). It links the ComfyUI, InvokeAI and Forge plugins into
+   them, and at the end prints the Open WebUI filter: paste it into Admin Panel → Functions →
+   Create, save, turn it on and set it to Global. It remembers your answers for the next run.
+2. Open **Settings…** from the tray menu and set up your services (command, folder, URL). The
+   first start copies `config.example.toml` to `config.toml` (and the presets examples to
+   `llama-presets.ini` and `strata-presets.ini`); your own copies stay out of git.
 3. PolyStrata: start it through `plugins/polystrata/launch.py` (see [PolyStrata](docs/POLYSTRATA.md)).
 
 4. Optional, for the GPU counters: `sudo helpers/install_gpu_counters_helper.sh` installs the
@@ -51,10 +56,16 @@ plugins/install_plugins.sh     # link the ComfyUI / InvokeAI / Forge plugins int
 Every service listens on 127.0.0.1 unless you change it. `plugins/install_plugins.sh --uninstall`
 removes the plugin links again.
 
+On a machine without a desktop (a VM with its own GPU), `helpers/install_headless_service.sh`
+runs the orchestrator headless as a systemd user service; on your desktop,
+`./run_orchestrator.sh --remote you@vm` adds a tray icon for it. See [Headless](docs/HEADLESS.md).
+
 ### Default folder layout
 
-On first start the orchestrator writes a `config.toml` whose paths assume this layout, worked out
-from where the project itself sits (the top folder can have any name and live anywhere):
+The `config.toml` copied from `config.example.toml` on first start assumes this layout. Its paths
+use `${VRAM_ORCH_ROOT}` (the folder two above this project) and `${VRAM_ORCH_APP}` (this project),
+which the orchestrator sets from where it sits, so the top folder can have any name and live
+anywhere:
 
 ```
 ai_tools/
@@ -86,10 +97,8 @@ elsewhere is only picked up by its port, without any of that.
 
 Stability Matrix is not required. If you install and update the tools yourself, put them anywhere
 and change the paths in **Settings → Services** (or start from `config.example.toml`).
-`plugins/install_plugins.sh` also expects `sm/Data/Packages`; without it, link the plugins by hand:
-`plugins/comfyui/vram_orchestrator` into ComfyUI's `custom_nodes/`,
-`plugins/invokeai/vram_orchestrator` into InvokeAI's `invokeai-root/nodes/`, and
-`plugins/forge/vram-orchestrator` into Forge's `extensions/`.
+`plugins/install_plugins.sh` offers the Stability Matrix folders when it finds them; give it
+your own folders otherwise.
 
 ## Tab by tab
 
@@ -180,12 +189,39 @@ hardware counters through a small root helper:
 
 More in [Profiling](docs/PROFILING.md).
 
+### Logs
+
+Every log in one place: the orchestrator's own and each service's on the left, **All logs** at the
+bottom for all of them merged by time. By default each service shows its consolidated log (start
+and stop, errors with their tracebacks, gating changes); **Raw logs** shows the tool's whole console
+output instead. The checkboxes under the log show or hide each level (debug, info, warning, error,
+critical), read from the tool's own words: `INFO`, `[WARNING]`, llama.cpp's `W` / `E`, a traceback
+and the lines that belong to it. Warnings are orange, errors red. The view follows the logs while
+the tab is open.
+
 **In every table**, double-click a cell to select and copy its text, and right-click for **Copy
 value** or **Copy row as JSON**.
+
+## Uninstalling
+
+```bash
+./run_orchestrator.sh --uninstall              # on a desktop
+./run_orchestrator.sh --headless --uninstall   # on a machine running it headless
+```
+
+Quit the orchestrator first (a headless one is stopped for you). The uninstaller removes what the
+orchestrator put outside its folder: the headless systemd service, the start-menu and autostart
+entries, the GPU counter helper (asks for your password through sudo), its sockets and any
+benchmark test profiles. It then shows where each configured service (enabled or not) is still on
+disk, and offers to delete the ones you pick (↑/↓, Space, Enter); it never offers a folder that
+holds the orchestrator, another service's folder or your home folder. For the tools you keep, it
+offers to remove the orchestrator's plugins from them. Last, it tells you to remove the
+orchestrator's own folder with `rm -r <folder>`.
 
 ## More documentation
 
 - [How it works](docs/HOW_IT_WORKS.md): the queue, VRAM accounting, plugins, HTTP API, logs, files
+- [Headless](docs/HEADLESS.md): the orchestrator on a VM or server, controlled from your desktop over SSH
 - [llama.cpp](docs/LLAMA_CPP.md) and [PolyStrata](docs/POLYSTRATA.md): setup notes for the LLM servers
 - [Service options](docs/SERVICES.md): start on demand, compositing GPU switching
 - [Performance](docs/PERFORMANCE.md): where speeds come from, the timeline in detail

@@ -321,11 +321,9 @@ PROCESS_INFO = {
     1610: ("plasmashell", "you", "/usr/bin/plasmashell --no-respawn"),
     2044: ("firefox", "you", "/usr/lib64/firefox/firefox"),
 }
-gpu_tab._process_info = lambda pid: PROCESS_INFO.get(pid, ("?", "you", "?"))
 from vram_orchestrator import perf_tab  # noqa: E402
 
 RSS = {4101: int(11.5 * GB), 4202: int(0.2 * GB), 4203: int(18.4 * GB), 4301: int(0.6 * GB)}
-perf_tab._rss = lambda pids: sum(RSS.get(p, 0) for p in pids)
 SNAPSHOT = GpuSnapshot(12 * GB, int(0.4 * GB),
                        per_pid={4101: int(6.4 * GB), 4203: int(4.2 * GB), 4301: int(0.3 * GB),
                                 1500: 170 * MB, 1610: 210 * MB, 2044: 95 * MB},
@@ -343,6 +341,9 @@ ORCH = SimpleNamespace(
     timeline=DemoTimeline(),
     models=lambda sid: [],
     drain_events=lambda: [],
+    monotonic=lambda: time.monotonic(),  # the still clock above
+    process_info=lambda pid: PROCESS_INFO.get(pid, ("?", "you", "?")),
+    rss=lambda pids: sum(RSS.get(p, 0) for p in pids),
 )
 ORCH.profiler = SimpleNamespace(
     available=True, state="idle", recording=None, message="", version=1, captures={"llama": TRACE},

@@ -90,7 +90,7 @@ def _arg(argv: list[str], flag: str) -> str | None:
 def _resolve(svc: ServiceConfig, value: str) -> Path:
     p = Path(os.path.expanduser(value))
     if not p.is_absolute() and svc.cwd:
-        p = Path(os.path.expanduser(svc.cwd)) / p
+        p = Path(svc.workdir()) / p
     return p
 
 
@@ -154,3 +154,39 @@ def model_files(directory: Path | None, name: str) -> list[Path]:
     files = [f for f in files if _first_shard(f)]
     own = [f for f in files if not _is_companion(f)]
     return [directory / name / f for f in own + [f for f in files if _is_companion(f)]]
+
+
+# ----- one line of a section ------------------------------------------------------------
+
+
+def key_span(line: str) -> tuple[int, int] | None:
+    """Where the setting name is in a preset line: after the indent and an optional "!", up to
+    "=" (or the end of a bare --flag). None for blank lines and comments."""
+    start = len(line) - len(line.lstrip())
+    if start == len(line) or line[start] in ";#":
+        return None
+    if line[start] == "!":
+        start += 1
+        while start < len(line) and line[start].isspace():
+            start += 1
+    end = line.find("=", start)
+    end = len(line) if end < 0 else end
+    while end > start and line[end - 1].isspace():
+        end -= 1
+    return (start, end) if end > start else None
+
+
+def value_span(line: str) -> tuple[int, int] | None:
+    """Where the value is in a "key = value" line (without the spaces around it)."""
+    if key_span(line) is None or "=" not in line:
+        return None
+    start = line.index("=") + 1
+    end = len(line.rstrip())
+    while start < end and line[start].isspace():
+        start += 1
+    return (start, end) if end > start else None
+
+
+def line_key(line: str) -> str | None:
+    span = key_span(line)
+    return line[span[0] : span[1]] if span else None

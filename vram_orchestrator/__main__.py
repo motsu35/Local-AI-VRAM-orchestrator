@@ -1,15 +1,23 @@
-"""Entry point: VRAM Orchestrator tray app."""
+"""Entry point.
+
+    python -m vram_orchestrator                  the tray app, managing this machine
+    python -m vram_orchestrator --headless       no GUI: a daemon (e.g. a systemd user service on a
+                                                 VM) that a GUI elsewhere connects to
+    python -m vram_orchestrator --remote USER@HOST
+                                                 the tray app for a headless orchestrator on HOST,
+                                                 reached over SSH (key login only)
+"""
 
 from __future__ import annotations
 
+import argparse
 import fcntl
 import logging
 import logging.handlers
-import shutil
 import signal
 import sys
 
-from .config import APP_DIR, CONFIG_PATH, LLAMA_PRESETS_PATH, STATE_DIR, Config
+from .config import CONFIG_PATH, STATE_DIR, Config, ensure_files
 
 log = logging.getLogger("vram_orchestrator")
 
@@ -31,8 +39,8 @@ def setup_logging() -> None:
     root.addHandler(stream)
 
 
-def single_instance():
-    lock = open(STATE_DIR / "orchestrator.lock", "w")
+def single_instance(name: str = "orchestrator.lock"):
+    lock = open(STATE_DIR / name, "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -48,15 +56,47 @@ def teardown(app, tray, *timers) -> None:
     app.shutdown()  # PySide: deletes the QApplication and what is left, before Python's own cleanup
 
 
-def main() -> int:
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="vram_orchestrator", description="VRAM Orchestrator")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--headless", action="store_true",
+                      help="run without a GUI (a daemon); a GUI elsewhere connects with --remote")
+    mode.add_argument("--remote", metavar="[USER@]HOST",
+                      help="show and control the headless orchestrator on HOST, over SSH (key login only)")
+    p.add_argument("--remote-socket", metavar="PATH",
+                   help="with --remote: the control socket's path on HOST, if not where it is looked for")
+    p.add_argument("--uninstall", action="store_true",
+                   help="remove what the orchestrator installed outside its folder (with --headless: its "
+                        "systemd service too), and optionally the services' own folders and plugins")
+    args = p.parse_args(argv)
+    if args.uninstall and args.remote:
+        p.error("--uninstall runs on the machine to uninstall from, not with --remote")
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.uninstall:
+        if not sys.stdin.isatty():
+            print("Run the uninstaller in a terminal: it asks what to remove.", file=sys.stderr)
+            return 1
+        from .uninstall import main as uninstall
+
+        return uninstall(headless=args.headless)
     setup_logging()
+    if args.remote:
+        from .remote import main_remote
+
+        return main_remote(args.remote, args.remote_socket)
     lock = single_instance()
     if lock is None:
         log.error("VRAM Orchestrator is already running")
         return 1
+    if args.headless:
+        return main_headless()
 
-    if not LLAMA_PRESETS_PATH.exists():
-        shutil.copy(APP_DIR / "llama-presets.example.ini", LLAMA_PRESETS_PATH)
+    for path in ensure_files():  # first start: this machine's files, from the examples
+        log.info("Wrote %s from its example", path)
     config = Config.load(CONFIG_PATH)
 
     from PySide6.QtGui import QIcon
@@ -105,6 +145,44 @@ def main() -> int:
     server.shutdown()
     teardown(app, tray, wake)
     return code
+
+
+def main_headless() -> int:
+    """The orchestrator without Qt: plugin API, control API on a Unix socket, services. Runs until
+    SIGTERM / SIGINT; its services stop with it."""
+    import threading
+
+    from . import api, control
+    from .orchestrator import Orchestrator
+
+    for path in ensure_files():
+        log.info("Wrote %s from its example", path)
+    config = Config.load(CONFIG_PATH)
+    orch = Orchestrator(config, headless=True)
+    try:
+        server = api.serve(orch, config.general.api_host, config.general.api_port)
+    except OSError as e:
+        log.error("Cannot listen on port %s: %s", config.general.api_port, e)
+        return 1
+    try:
+        ctl = control.serve(control.ControlService(orch, CONFIG_PATH, headless=True))
+    except (OSError, RuntimeError) as e:
+        log.error("Cannot open the control socket: %s", e)
+        server.shutdown()
+        return 1
+    stop = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    orch.start()
+    log.info("Headless orchestrator running (config %s)", CONFIG_PATH)
+    while not stop.wait(1.0):
+        pass
+    log.info("Shutting down")
+    control.stop(ctl)
+    orch.shutdown()  # stops the services (always, when headless)
+    orch.wait_stopped(config.general.stop_timeout)
+    server.shutdown()
+    return 0
 
 
 if __name__ == "__main__":

@@ -1,0 +1,372 @@
+"""Headless orchestrator, its control API on a Unix socket, and the GUI's remote stand-in."""
+
+import json
+import os
+import shutil
+import socket
+import stat
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from vram_orchestrator import control
+from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig
+from vram_orchestrator.timeline import Limits, Sample, ServiceSample
+
+control._register_defaults()
+
+
+# ----- codec ------------------------------------------------------------------------------------
+
+
+def test_codec_round_trip_keeps_types():
+    s = Sample(1.5, {"gpu": 3.0}, {"svc": ServiceSample("generating", ("disk",), {"cpu": 1.0}, {"phase": ("a", "b")})})
+    value = {"samples": [s], "per_pid": {12: 34}, "pair": (1, "x"), "set": {1, 2}, "path": Path("/a/b"),
+             "inf": float("-inf"), "limits": Limits(1.0, 2.0, 3.0), "__looks_like_a_tag": 1}
+    back = control.loads(control.dumps(value))
+    assert back["samples"][0] == s and isinstance(back["samples"][0].services["svc"].mods, tuple)
+    assert back["per_pid"] == {12: 34} and back["pair"] == (1, "x") and back["set"] == {1, 2}
+    assert back["path"] == Path("/a/b") and back["inf"] == float("-inf") and back["limits"] == Limits(1.0, 2.0, 3.0)
+    assert back["__looks_like_a_tag"] == 1
+
+
+def test_codec_refuses_unknown_types():
+    from dataclasses import dataclass
+
+    @dataclass
+    class Secret:
+        x: int = 1
+
+    with pytest.raises(TypeError):
+        control.dumps(Secret())
+    with pytest.raises(ValueError, match="unknown type"):
+        control.decode({"__dc__": "Popen", "f": {"args": ["rm"]}})
+    with pytest.raises(TypeError):
+        control.dumps(object())
+
+
+def test_socket_path_rules(monkeypatch, tmp_path):
+    monkeypatch.setenv("VRAM_ORCH_SOCKET", str(tmp_path / "x.sock"))
+    assert control.socket_path() == tmp_path / "x.sock"
+    monkeypatch.delenv("VRAM_ORCH_SOCKET")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    assert control.socket_path() == tmp_path / "vram-orchestrator.sock"
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    assert control.socket_path() == Path(f"/tmp/vram-orchestrator-{os.getuid()}/control.sock")
+
+
+def test_find_socket_snippet_finds_the_same_places(tmp_path):
+    import subprocess
+
+    sock = tmp_path / "vram-orchestrator.sock"
+    env = {"PATH": os.environ["PATH"], "XDG_RUNTIME_DIR": str(tmp_path)}
+    assert subprocess.run(["sh", "-c", control.FIND_SOCKET], env=env).returncode == 3  # nothing there yet
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(str(sock))
+    try:
+        r = subprocess.run(["sh", "-c", control.FIND_SOCKET], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout == str(sock)
+    finally:
+        s.close()
+
+
+# ----- a real orchestrator behind the control API ---------------------------------------------
+
+
+@pytest.fixture
+def short_tmp():
+    # Unix socket paths are limited to 108 bytes; pytest's tmp_path can be longer.
+    import tempfile
+
+    d = Path(tempfile.mkdtemp(prefix="vo-"))
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.fixture
+def server(short_tmp, monkeypatch):
+    from vram_orchestrator import processes
+    from vram_orchestrator.orchestrator import Orchestrator
+
+    monkeypatch.setattr(processes, "LOG_DIR", short_tmp / "logs")  # not this checkout's state/logs
+
+    cfg = Config(general=GlobalConfig(api_port=0), services=[
+        ServiceConfig(id="sleeper", name="Sleeper", kind="generic", command=f"{sys.executable} -c 'import time; time.sleep(60)'"),
+    ])
+    orch = Orchestrator(cfg, headless=True)
+    path = short_tmp / "c.sock"
+    srv = control.serve(control.ControlService(orch, short_tmp / "config.toml"), path)
+    yield orch, srv, path
+    control.stop(srv)
+    orch.shutdown()
+    orch.wait_stopped(5)
+
+
+def test_socket_is_private_and_single(server, short_tmp):
+    _orch, srv, path = server
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    with pytest.raises(RuntimeError, match="already listens"):
+        control.serve(control.ControlService(_orch, short_tmp / "config.toml"), path)
+
+
+def test_stale_socket_is_replaced(short_tmp):
+    path = short_tmp / "stale.sock"
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(str(path))
+    s.close()  # a file, nobody listening: what a killed daemon leaves
+    control._prepare(path)
+    assert not path.exists()
+
+
+def test_private_folder_must_be_ours_alone(short_tmp):
+    d = short_tmp / "vram-orchestrator-1000"
+    d.mkdir(mode=0o755)
+    os.chmod(d, 0o755)
+    with pytest.raises(RuntimeError, match="not a private folder"):
+        control._prepare(d / "control.sock")
+
+
+def test_remote_orchestrator_sees_and_drives_the_server(server, tmp_path, monkeypatch):
+    from vram_orchestrator import remote
+
+    orch, _srv, path = server
+    monkeypatch.setattr(remote, "STATE_DIR", tmp_path)
+    client = remote.ControlClient(path)
+    hello = client.call("hello")
+    assert hello["protocol"] == control.PROTOCOL and hello["headless"] is True
+    assert isinstance(hello["config"], Config) and hello["config"].services[0].id == "sleeper"
+    ro = remote.RemoteOrchestrator("vm", client, None, hello)
+    assert abs(client.offset) < 0.5  # same machine: the clocks agree
+    assert [s["id"] for s in ro.status()["services"]] == ["sleeper"]
+    assert ro.status()["remote"] == {"host": "vm", "connected": True, "error": ""}
+
+    ro.start_service("sleeper")
+    deadline = time.monotonic() + 10
+    while not (ro.procs.get("sleeper") and ro.procs["sleeper"].is_up()):
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+        ro.poll()
+    assert ro.procs["sleeper"].proc is not None  # started by the orchestrator, not adopted
+    assert "starting" in ro.log_file("sleeper").read_text()
+
+    ro.stop_service("sleeper")  # in the background, as the tray does
+    deadline = time.monotonic() + 10
+    while ro.procs["sleeper"].is_up():
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+        ro.poll()
+
+    # Logs: listed and read over the control API, for the Logs tab.
+    assert [src["id"] for src in ro.log_sources()] == ["orchestrator", "sleeper"]
+    [answer] = ro.read_logs([["sleeper", False, None]])
+    assert "starting:" in answer["text"] and answer["reset"]
+    assert ro.read_logs([["sleeper", False, answer["offset"]]])[0]["text"] == ""
+
+    # The timeline arrives in pieces: each poll only what is new.
+    orch.timeline.samples.append(Sample(time.monotonic(), {"gpu": 7.0}, {}))
+    ro.poll()
+    assert ro.timeline.samples and ro.timeline.samples[-1].system == {"gpu": 7.0}
+    n = len(ro.timeline.samples)
+    ro.poll()
+    assert len(ro.timeline.samples) == n
+    ro.timeline.hold = True
+    time.sleep(0.3)
+    assert orch.timeline.hold is True
+
+    orch.notify("warning", "something happened")
+    ro.poll()
+    assert [e.message for e in ro.drain_events()] == ["something happened"]
+
+
+def test_calls_outside_the_api_are_refused(server):
+    from vram_orchestrator import remote
+    from vram_orchestrator.control import RpcError
+
+    client = remote.ControlClient(server[2])
+    for method, args in [("dispatch", ["hello", []]), ("stores", []), ("_known", ["x"]), ("__init__", []),
+                         ("store.llama._reload", []), ("store.llama.backend", ["m", "", ""]), ("store.nope.load", []),
+                         ("start_service", ["no-such-service"])]:
+        with pytest.raises(RpcError):
+            client.call(method, *args)
+
+
+def test_config_saved_through_the_api_is_written_and_applied(server, short_tmp):
+    from vram_orchestrator import remote
+
+    orch, _srv, path = server
+    ro = remote.RemoteOrchestrator("vm", remote.ControlClient(path), None, remote.ControlClient(path).call("hello"))
+    cfg = ro.config
+    cfg.services[0].name = "Renamed"
+    ro.apply_config(cfg)
+    assert orch.config.services[0].name == "Renamed"
+    assert 'name = "Renamed"' in (short_tmp / "config.toml").read_text()
+
+
+def test_clock_offset_follows_the_server(short_tmp):
+    """The server's monotonic clock is not this one: the client learns the difference."""
+    from http.server import BaseHTTPRequestHandler
+
+    from vram_orchestrator import remote
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def address_string(self):
+            return "local"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.dumps({"result": None, "now": time.monotonic() + 1000.0}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    path = short_tmp / "skew.sock"
+    srv = control._UnixHTTPServer(str(path), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        client = remote.ControlClient(path)
+        client.call("hello")
+        assert client.offset == pytest.approx(1000.0, abs=0.2)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+# ----- the SSH tunnel, with a stand-in for ssh ------------------------------------------------
+
+
+FAKE_SSH = """#!{python}
+import os, sys
+args = sys.argv[1:]
+if "-G" in args:
+    print("hostname vm.example.org")
+    sys.exit(0)
+if "-N" in args:
+    local, remote = args[args.index("-L") + 1].split(":", 1)
+    os.execvp("socat", ["socat", "UNIX-LISTEN:" + local + ",fork,mode=600", "UNIX-CONNECT:" + remote])
+os.execvp("sh", ["sh", "-c", args[-1]])
+"""
+
+
+@pytest.fixture
+def fake_ssh(short_tmp):
+    if shutil.which("socat") is None:
+        pytest.skip("socat is not installed")
+    path = short_tmp / "ssh"
+    path.write_text(FAKE_SSH.format(python=sys.executable))
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_tunnel_finds_the_socket_and_forwards_it(server, fake_ssh, monkeypatch, short_tmp):
+    from vram_orchestrator import remote
+
+    monkeypatch.setenv("VRAM_ORCH_SOCKET", str(server[2]))  # where the "remote" daemon listens
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(short_tmp))
+    tunnel = remote.SshTunnel("me@vm", ssh=fake_ssh)
+    tunnel.start()
+    try:
+        assert stat.S_IMODE(tunnel.local_path.parent.stat().st_mode) == 0o700
+        assert remote.ControlClient(tunnel.local_path).call("hello")["headless"] is True
+        assert tunnel.hostname() == "vm.example.org"
+    finally:
+        tunnel.close()
+    assert not tunnel.local_path.exists() and not tunnel.alive()
+
+
+def test_tunnel_says_when_nothing_runs_there(fake_ssh, monkeypatch, short_tmp):
+    from vram_orchestrator import remote
+
+    monkeypatch.setenv("VRAM_ORCH_SOCKET", str(short_tmp / "nothing.sock"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(short_tmp))
+    with pytest.raises(remote.TunnelError, match="No headless VRAM Orchestrator is running on me@vm"):
+        remote.SshTunnel("me@vm", ssh=fake_ssh).start()
+
+
+def test_tunnel_reports_ssh_failures(short_tmp, monkeypatch):
+    from vram_orchestrator import remote
+
+    failing = short_tmp / "ssh"
+    failing.write_text("#!/bin/sh\necho 'me@vm: Permission denied (publickey).' >&2\nexit 255\n")
+    failing.chmod(0o755)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(short_tmp))
+    with pytest.raises(remote.TunnelError, match="(?s)Permission denied.*key only"):
+        remote.SshTunnel("me@vm", ssh=str(failing)).start()
+
+
+def test_ssh_never_asks_for_a_password():
+    from vram_orchestrator import remote
+
+    opts = dict(zip(remote.SSH_OPTIONS[1::2], [None] * len(remote.SSH_OPTIONS)))
+    assert {"BatchMode=yes", "PasswordAuthentication=no", "KbdInteractiveAuthentication=no"} <= set(opts)
+
+
+# ----- the GUI on a remote orchestrator --------------------------------------------------------
+
+
+@pytest.fixture
+def qapp():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+def test_settings_gray_out_what_is_for_the_desktop(server, qapp):
+    from vram_orchestrator import remote
+    from vram_orchestrator.settings_dialog import DESKTOP_ONLY, SettingsDialog
+
+    client = remote.ControlClient(server[2])
+    ro = remote.RemoteOrchestrator("me@vm", client, None, client.call("hello"))
+    d = SettingsDialog(ro.config, ro)
+    try:
+        assert d.windowTitle().endswith("— me@vm")
+        for box in (d.login, d.stop_on_quit, d.auto_compositor, d.compositor_exit, d.f_compositor):
+            assert not box.isEnabled() and box.toolTip().startswith(DESKTOP_ONLY), box.text()
+        assert d.speed_seconds.isEnabled() and d.margin.isEnabled()
+        assert d.presets_tab.store.__class__.__name__ == "RemoteStore"
+    finally:
+        d.reject()
+
+
+def test_tray_names_the_host_and_opens_pages_there(server, qapp):
+    from vram_orchestrator import remote
+    from vram_orchestrator.tray import Tray
+
+    client = remote.ControlClient(server[2])
+    ro = remote.RemoteOrchestrator("me@vm", client, None, client.call("hello"))
+    tray = Tray(qapp, ro, ro.config, ro.apply_config)
+    try:
+        texts = [a.text() for a in tray.menu.actions()]
+        assert texts[0] == "On me@vm" and texts[-1] == "Quit (me@vm keeps running)"
+        assert tray.icon.toolTip().startswith("VRAM Orchestrator on me@vm")
+        assert tray._browser_url("http://127.0.0.1:8081/x") == "http://vm:8081/x"
+        assert tray._browser_url("http://10.0.0.5:8081") == "http://10.0.0.5:8081"
+        ro.connected, ro.error = False, "ssh ended"
+        tray.rebuild_menu()
+        assert tray.menu.actions()[0].text() == "On me@vm — not connected, retrying…"
+    finally:
+        tray.close()
+
+
+def test_logs_tab_reads_a_remote_orchestrators_logs(server, qapp):
+    from vram_orchestrator import remote
+    from vram_orchestrator.logs_tab import LogsTab
+
+    orch, _srv, path = server
+    orch.procs["sleeper"].log.write("===== starting: sleeper")
+    client = remote.ControlClient(path)
+    tab = LogsTab(remote.RemoteOrchestrator("me@vm", client, None, client.call("hello")))
+    names = [tab.sources.item(i).text() for i in range(tab.sources.count())]
+    assert names == ["VRAM Orchestrator", "Sleeper", "All logs"]
+    tab.sources.setCurrentRow(1)
+    assert tab.text.toPlainText().endswith("===== starting: sleeper")
+    orch.procs["sleeper"].log.write("===== stopped (exit code 0)")
+    tab.refresh()
+    assert tab.text.toPlainText().endswith("===== stopped (exit code 0)")

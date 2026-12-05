@@ -110,7 +110,10 @@ def fake_orch(**sched):
         services={"svc": SimpleNamespace(unload=None, busy=sched.get("busy", False))},
     )
     perf = SimpleNamespace(live=lambda now: sched.get("live", {}))
+    import time as _time
+
     return SimpleNamespace(
+        monotonic=_time.monotonic,
         gpu=FakeGpu(),
         lock=threading.RLock(),
         scheduler=scheduler,

@@ -30,6 +30,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QCompleter, QMenu, QPlainTextEdit, QToolTip
 
 from .completion import Entry
+from .presets import key_span, line_key, value_span  # noqa: F401 - used by the tabs too
 
 COMPLETION_ROLE = Qt.UserRole + 10
 MAX_POPUP_WIDTH = 640
@@ -40,39 +41,6 @@ RANGE_COLOR = QColor(90, 140, 230, 60)  # background of values being benchmarked
 class KeyInfo(NamedTuple):
     entry: Entry | None  # what the key does, when known
     problem: str | None  # why the key is wrong (unknown, misspelt), or None
-
-
-def key_span(line: str) -> tuple[int, int] | None:
-    """Where the setting name is in a preset line: after the indent and an optional "!", up to
-    "=" (or the end of a bare --flag). None for blank lines and comments."""
-    start = len(line) - len(line.lstrip())
-    if start == len(line) or line[start] in ";#":
-        return None
-    if line[start] == "!":
-        start += 1
-        while start < len(line) and line[start].isspace():
-            start += 1
-    end = line.find("=", start)
-    end = len(line) if end < 0 else end
-    while end > start and line[end - 1].isspace():
-        end -= 1
-    return (start, end) if end > start else None
-
-
-def value_span(line: str) -> tuple[int, int] | None:
-    """Where the value is in a "key = value" line (without the spaces around it)."""
-    if key_span(line) is None or "=" not in line:
-        return None
-    start = line.index("=") + 1
-    end = len(line.rstrip())
-    while start < end and line[start].isspace():
-        start += 1
-    return (start, end) if end > start else None
-
-
-def line_key(line: str) -> str | None:
-    span = key_span(line)
-    return line[span[0] : span[1]] if span else None
 
 
 class _Highlighter(QSyntaxHighlighter):

@@ -55,6 +55,18 @@ of at most 64 KB.
 | `POST /v1/release` | `{service}` | The service is unloading on its own |
 | `GET /v1/status` | | Full state, for debugging |
 
+## Control API
+
+A second API, for a GUI on another machine (see [Headless](HEADLESS.md)): HTTP on a Unix socket,
+`$XDG_RUNTIME_DIR/vram-orchestrator.sock` (0600; else `/tmp/vram-orchestrator-<uid>/control.sock`
+in a 0700 folder; `VRAM_ORCH_SOCKET` overrides). It is only opened by a headless orchestrator. One
+route, `POST /rpc {"method", "args"}`, answers `{"result"}` or `{"error"}` with the server's
+monotonic clock (`now`), so the GUI shows the server's timestamps on its own clock. The GUI polls
+a `snapshot` four times a second (status, new timeline samples, processes, profiler) and calls
+the rest: service actions, config, presets stores, logs, GGUF headers, benchmarks. Values are JSON;
+dataclasses travel by name from a fixed list (`control.register`), never pickled. Reaching the
+socket from another machine takes an SSH login as its user.
+
 ## Logs
 
 `state/logs/<service>.log` (tray → **Show log**) keeps only:
@@ -73,14 +85,14 @@ starts and once it passes 16 MB. **Write the full console output of services to 
 | Path | What |
 |---|---|
 | `run_orchestrator.sh` | Launcher (also used by the start-menu entry) |
-| `config.toml` | This machine's settings and services, written on first start; edit via **Settings…** (not in git) |
-| `config.example.toml` | A full example setup |
+| `config.toml` | This machine's settings and services, copied from `config.example.toml` on first start; edit via **Settings…** (not in git) |
+| `config.example.toml` | The example setup, for the folder layout in the README (paths use `${VRAM_ORCH_ROOT}` / `${VRAM_ORCH_APP}`) |
 | `llama-presets.ini` | llama-server model presets, copied from `llama-presets.example.ini` on first start; edit in Settings → llama.cpp presets (not in git) |
-| `strata-presets.ini` | Defaults for PolyStrata's profiles; edit in Settings → Strata presets |
+| `strata-presets.ini` | Defaults for PolyStrata's profiles, copied from `strata-presets.example.ini` on first start; edit in Settings → Strata presets (not in git) |
 | `state/` | Logs, raw console output, measured model sizes, profiler captures; readable only by you (not in git) |
 | `plugins/` | Tool plugins, the PolyStrata launcher, the Open WebUI filter, `install_plugins.sh` |
 | `vram_orchestrator/` | The tray app: scheduler, GPU monitor, process manager, adapters, API, GUI |
-| `helpers/` | The GPU counter helper (the only code that runs as root) and its install script (see [Profiling](PROFILING.md#gpu-counters)) |
+| `helpers/` | The GPU counter helper (the only code that runs as root) and its install script (see [Profiling](PROFILING.md#gpu-counters)); the headless systemd unit and its install script (see [Headless](HEADLESS.md)) |
 | `tests/` | pytest suite |
 | `docs/` | This documentation, its screenshots and `make_screenshots.py` |
 | `ADDING_A_TOOL.md` | Guide for an AI agent adding support for a new tool |

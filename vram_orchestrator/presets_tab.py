@@ -1,14 +1,14 @@
 """Settings tabs for model presets: shared defaults plus per-model overrides.
 
 PresetsTab holds the layout and editing; LlamaPresetsTab (llama-server --models-preset) and
-strata_tab.StrataPresetsTab (PolyStrata profiles) say where the file is, which models are
-installed, and what happens after a save."""
+strata_tab.StrataPresetsTab (PolyStrata profiles) differ in wording and in how a line is read.
+Files, the tools' --help and benchmarks are a store's (presets_store.py), which runs where the
+files are: here, or in a headless orchestrator on another machine."""
 
 from __future__ import annotations
 
 import html
 import logging
-import threading
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
@@ -35,6 +35,7 @@ from . import presets as P
 from .completing_edit import CompletingEdit, KeyInfo, line_key, value_span
 from .config import Config
 from .model_info import ModelInfoView
+from .presets_store import StoreError, judge_llama, store_for
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +44,7 @@ SAVED_COLOR = "#3aa655"
 SAVED_MS = 3000  # how long the confirmation replaces the hint under the editors
 FAILED_COLOR = "#e5484d"
 BENCH_DONE_MS = 15000  # how long a benchmark's outcome stays in the hint
+BENCH_POLL_MS = 300
 
 
 def _editor() -> CompletingEdit:
@@ -61,13 +63,19 @@ class PresetsTab(QWidget):
         "selected: edits made to other models since the last save are saved too."
     )
     SAVED_TEXT = "Defaults and all model configs saved successfully!"
+    KIND = ""  # its store (presets_store.STORES)
 
-    def _setup(self, config: Config) -> None:
-        """Set self.svc, self.path and self.presets."""
-        raise NotImplementedError
+    @staticmethod
+    def _judge(data: dict, key: str):
+        """(entry, problem) for `key`, from the store's key_data()."""
+        return None, None
 
     def _installed(self) -> set[str]:
-        return set()
+        try:
+            return set(self.store.installed())
+        except (StoreError, OSError) as e:
+            log.warning("Could not list the installed models: %s", e)
+            return set()
 
     def _options(self, body: str) -> dict[str, str]:
         return P.options(body)
@@ -77,19 +85,23 @@ class PresetsTab(QWidget):
 
     def _preview_extra(self, name: str, shown: set[str]) -> list[str]:
         """More gray lines for the preview, after the inherited defaults."""
-        return []
+        return self.store.preview_extra(name, sorted(shown))
 
     def _problems(self) -> list[str]:
         return []
 
     def _completions(self, name: str | None) -> list[completion.Entry]:
         """What Tab offers in the editor for `name` (None: the defaults)."""
-        return []
+        if name not in self._completion_cache:
+            self._completion_cache[name] = self.store.completions(name)
+        return self._completion_cache[name]
 
     def _key_info(self, name: str | None, key: str) -> KeyInfo:
         """What `key` does in the editor for `name` (None: the defaults), and whether it is wrong.
         KeyInfo(None, None) says nothing either way."""
-        return KeyInfo(None, None)
+        if name not in self._key_cache:
+            self._key_cache[name] = self.store.key_data(name)
+        return KeyInfo(*self._judge(self._key_cache[name], key))
 
     def _override_info(self, key: str) -> KeyInfo:
         return self._key_info(self._model, key)
@@ -100,26 +112,24 @@ class PresetsTab(QWidget):
 
     def _model_files(self, name: str) -> list[Path]:
         """The .gguf files behind `name` that are on disk: the model first, then companions."""
-        return []
-
-    def _after_write(self, presets: P.Presets) -> None:
-        """The file on disk now holds `presets`."""
+        return [Path(p) for p in self.store.model_files(name, self.presets.sections.get(name, ""))]
 
     def _after_save(self) -> None:
-        """A save went through (after _after_write)."""
-
-    def _bench_backend(self, model: str, defaults: str, own: str) -> B.Backend:
-        """How to benchmark `model` with these settings (BenchError: it cannot be)."""
-        raise B.BenchError("this tool cannot be benchmarked")
+        """A save went through."""
 
     def _write(self) -> None:
-        """Store self.presets (OSError on failure)."""
-        self.presets.save(self.path)
+        """Store self.presets (StoreError on failure)."""
+        self.store.write(self.presets.header, self.presets.sections)
 
     def __init__(self, config: Config, orch=None, parent=None):
         super().__init__(parent)
         self.orch = orch
-        self._setup(config)
+        self.store = store_for(self.KIND, config, orch)
+        self._completion_cache: dict[str | None, list] = {}
+        self._key_cache: dict[str | None, dict] = {}
+        data = self.store.load()
+        self.path = data["path"]
+        self.presets = P.Presets(data["header"], dict(data["sections"]))
         self.presets.sections.setdefault(P.DEFAULTS, "")
         self._saved = self.presets.dumps()
         self._model: str | None = None  # model whose overrides are in the editor
@@ -127,8 +137,10 @@ class PresetsTab(QWidget):
         # Benchmark ranges typed into a model's settings: model -> {key: the value it had}. The
         # range is in the text (and shaded); saving writes the value it had instead.
         self._ranges: dict[str, dict[str, str]] = {}
-        self._runner: B.Runner | None = None
-        self._progress = (0, 0, 0.0)
+        self._bench: dict | None = None  # the store's benchmark, as last polled
+        self._bench_timer = QTimer(self)
+        self._bench_timer.setInterval(BENCH_POLL_MS)
+        self._bench_timer.timeout.connect(self._poll_bench)
 
         # Defaults
         self.defaults = _editor()
@@ -177,6 +189,8 @@ class PresetsTab(QWidget):
         rl.addLayout(prow)
 
         self.info = ModelInfoView()
+        if orch is not None and hasattr(orch, "gguf_header"):
+            self.info.reader = orch.gguf_header  # the file is where the orchestrator runs
         right = QTabWidget()
         right.addTab(config_page, "Config")
         right.addTab(self.info, "Model info")
@@ -218,6 +232,7 @@ class PresetsTab(QWidget):
 
         self._fill_models()
         self.defaults.set_entries(self._completions(None))
+        self._poll_bench()  # a benchmark still running in the store (a headless orchestrator's)
 
     # ----- model list -------------------------------------------------------------------
 
@@ -290,21 +305,21 @@ class PresetsTab(QWidget):
         self.info.show_files(files, f"No .gguf file found for {name}.")
 
     def _remove_question(self, name: str) -> str:
-        return f"Remove the settings for <b>{name}</b> from\n{self.path}?"
+        return self.store.remove_question(name)
 
     def _remove_from_disk(self, name: str) -> str | None:
         """Delete a not-installed model's config from disk. Returns what is now saved (the
         text has_changes() compares with), or None when nothing was removed (already warned)."""
-        on_disk = P.Presets.load(self.path)
-        if on_disk.sections.pop(name, None) is not None:
-            try:
-                on_disk.save(self.path)
-            except OSError as e:
-                QMessageBox.warning(self, "Remove model config", f"Could not write {self.path}:\n{e}")
-                return None
-            self._after_write(on_disk)
-        on_disk.sections.setdefault(P.DEFAULTS, "")
-        return on_disk.dumps()
+        try:
+            saved = self.store.remove(name)
+        except StoreError as e:
+            QMessageBox.warning(self, "Remove model config", str(e))
+            return None
+        if saved is None:  # the store wrote nothing else: what was saved, without this model
+            before = P.Presets.parse(self._saved)
+            before.sections.pop(name, None)
+            saved = before.dumps()
+        return saved
 
     def _remove_config(self) -> None:
         """Delete a not-installed model's config from disk right away.
@@ -393,7 +408,7 @@ class PresetsTab(QWidget):
         line = cursor.block().text()
         key = line_key(line)
         ranges = self._ranges.get(self._model or "", {})
-        busy = self._runner is not None and self._runner.model == self._model
+        busy = self._bench is not None and self._bench["model"] == self._model
         act = QAction("Benchmark value range…", menu)
         act.setEnabled(bool(self._model and key and "=" in line and not self._previewing and not busy))
         act.triggered.connect(lambda: self._ask_range(key))
@@ -483,32 +498,64 @@ class PresetsTab(QWidget):
 
     def benchmark_running(self) -> bool:
         """A benchmark is running and has not been asked to stop."""
-        return self._runner is not None and not self._runner.stopping
+        return self._bench is not None and not self._bench["finished"] and not self._bench["stopping"]
+
+    def benchmark_model(self) -> str:
+        return self._bench["model"] if self._bench else ""
 
     def stop_benchmark(self) -> None:
-        if self._runner is not None:
-            self._runner.request_stop()
-            self._update_bench()
+        if self._bench is not None:
+            try:
+                self.store.bench_stop()
+            except StoreError as e:
+                log.warning("Could not stop the benchmark: %s", e)
+            self._poll_bench()
 
     def _toggle_bench(self) -> None:
-        if self._runner is not None:
+        if self._bench is not None:
             self.stop_benchmark()
         else:
             self._start_bench()
 
+    def _poll_bench(self) -> None:
+        """Follow the store's benchmark: progress on the button, its outcome once it ends."""
+        try:
+            state = self.store.bench_state()
+        except (StoreError, OSError) as e:
+            log.warning("Could not read the benchmark's progress: %s", e)
+            return
+        if state is None:
+            self._bench_timer.stop()
+            self._bench = None
+            self._update_bench()
+            return
+        self._bench = state
+        if not state["finished"]:
+            if not self._bench_timer.isActive():
+                self._bench_timer.start()
+            self._update_bench()
+            return
+        self._bench_timer.stop()
+        self._bench = None
+        try:
+            self.store.bench_forget()
+        except StoreError:
+            pass
+        self._bench_done(state["model"], state["results"], state["stopped"], state["error"])
+
     def _update_bench(self) -> None:
-        runner = self._runner
-        if runner is not None:
-            done, total, frac = self._progress
+        bench = self._bench
+        if bench is not None:
+            done, total, frac = bench["done"], bench["total"], bench["frac"]
             self.bench.setVisible(True)
-            if runner.stopping:
+            if bench["stopping"]:
                 self.bench.setText("Stopping benchmark…")
                 self.bench.setEnabled(False)
             else:
                 pct = int(100 * (done + frac) / total) if total else 0
                 self.bench.setText(f"Stop benchmark - {pct}% ({done}/{total} tests done)")
                 self.bench.setEnabled(True)
-            self.bench.setToolTip(f"Benchmarking {runner.model}. Click to stop it; the values stay as they are.")
+            self.bench.setToolTip(f"Benchmarking {bench['model']}. Click to stop it; the values stay as they are.")
             return
         ranges = self._ranges.get(self._model or "", {})
         self.bench.setVisible(bool(ranges))
@@ -545,11 +592,6 @@ class PresetsTab(QWidget):
         if self.orch is None:
             QMessageBox.warning(self, "Benchmark", "Benchmarks run through the orchestrator; it is not running.")
             return
-        try:
-            backend = self._bench_backend(model, self.defaults.toPlainText(), own)
-        except B.BenchError as e:
-            QMessageBox.warning(self, "Benchmark", f"Cannot benchmark {model}: {e}")
-            return
         answer = QMessageBox.question(
             self, "Benchmark",
             f"Run {len(combos)} tests of <b>{html.escape(model)}</b>?<br><br>Each one loads the model with one "
@@ -558,21 +600,14 @@ class PresetsTab(QWidget):
         )
         if answer != QMessageBox.Yes:
             return
-        runner = B.Runner(model, backend, combos)
-        runner.progress.connect(self._bench_progress)
-        runner.finished.connect(self._bench_done)
-        self._runner = runner
-        self._progress = (0, len(combos), 0.0)
-        runner.start()
-        self._update_bench()
+        try:
+            self.store.bench_start(model, self.defaults.toPlainText(), own, combos)
+        except StoreError as e:
+            QMessageBox.warning(self, "Benchmark", str(e))
+            return
+        self._poll_bench()
 
-    def _bench_progress(self, done: int, total: int, frac: float) -> None:
-        self._progress = (done, total, frac)
-        self._update_bench()
-
-    def _bench_done(self, results: list, stopped: bool, error: str) -> None:
-        runner, self._runner = self._runner, None
-        model = runner.model if runner else ""
+    def _bench_done(self, model: str, results: list, stopped: bool, error: str) -> None:
         table = "<br>".join(
             html.escape(f"{B.describe(r.values)}: " + (f"{r.speed:.2f} tokens/s" if r.speed is not None else
                                                      f"failed ({r.error})"))
@@ -621,7 +656,7 @@ class PresetsTab(QWidget):
         if self.benchmark_running():
             QMessageBox.warning(
                 self, "Save presets",
-                f"A benchmark of {self._runner.model} is running. Stop it, or save once it has finished.",
+                f"A benchmark of {self.benchmark_model()} is running. Stop it, or save once it has finished.",
             )
             return False
         self._collect()
@@ -632,14 +667,12 @@ class PresetsTab(QWidget):
             QMessageBox.warning(self, "Save presets", "Not saved:\n\n" + "\n".join(problems))
             return False
         try:
-            with B.PRESETS_LOCK:
-                self._write()
-        except OSError as e:
+            self._write()
+        except (StoreError, OSError) as e:
             self.presets.sections = shown
-            QMessageBox.warning(self, "Save presets", f"Could not write {self.path}:\n{e}")
+            QMessageBox.warning(self, "Save presets", str(e))
             return False
         self._saved = self.presets.dumps()
-        self._after_write(self.presets)
         self.presets.sections = {**self.presets.sections, **{m: shown[m] for m in self._ranges if m in shown}}
         self._after_save()
         self._show_saved()
@@ -664,95 +697,5 @@ class LlamaPresetsTab(PresetsTab):
         "a loaded model whose settings changed is unloaded."
     )
 
-    def _setup(self, config: Config) -> None:
-        self.svc = next((s for s in config.services if s.kind == "llamacpp"), None)
-        self.path = P.preset_path(self.svc)
-        self.presets = P.Presets.load(self.path)
-        for name in [n for n in self.presets.sections if n.endswith(B.BENCH_TAG)]:
-            del self.presets.sections[name]  # left by a benchmark that never finished; saving drops it
-
-    def _bench_backend(self, model: str, defaults: str, own: str) -> B.Backend:
-        if self.svc is None:
-            raise B.BenchError("there is no llama.cpp service")
-        return B.LlamaBackend(self.orch, self.svc, self.path, model, defaults, own)
-
-    def _installed(self) -> set[str]:
-        """Models in --models-dir, plus what the running router can load from disk (models a
-        preset section points at with model = ..., and cached downloads). Not every name the
-        router lists: it lists each preset section, even one whose model file was deleted."""
-        installed = set(P.model_names(P.models_dir(self.svc)))
-        if self.orch is not None and self.svc is not None:
-            adapter = getattr(self.orch, "adapters", {}).get(self.svc.id)
-            try:
-                if adapter is not None and hasattr(adapter, "models_on_disk"):
-                    installed |= set(adapter.models_on_disk())
-            except Exception:  # noqa: BLE001 - the list from disk is enough
-                log.debug("llama.cpp model list unavailable", exc_info=True)
-        return {n for n in installed if not n.endswith(B.BENCH_TAG)}
-
-    def _model_files(self, name: str) -> list[Path]:
-        """The model as its preset names it (model / m), else as --models-dir holds it, else as the
-        router reports it; then the projector and draft the preset names."""
-        if self.svc is None:
-            return []
-        opts = P.options(self.presets.sections.get(name, ""))
-
-        def named(*keys: str) -> list[Path]:
-            return [P._resolve(self.svc, opts[k]) for k in keys if opts.get(k)]
-
-        files = named("model", "m") or P.model_files(P.models_dir(self.svc), name)
-        if not files and self.orch is not None:
-            adapter = getattr(self.orch, "adapters", {}).get(self.svc.id)
-            if adapter is not None and hasattr(adapter, "model_file") and (path := adapter.model_file(name)):
-                files = [Path(path)]
-        files += named("mmproj", "mm", "model-draft", "md")
-        return [p for i, p in enumerate(files) if p.is_file() and p not in files[:i]]
-
-    def _after_write(self, presets: P.Presets) -> None:
-        self._reload_llama()
-
-    def _completions(self, name: str | None) -> list[completion.Entry]:
-        if not hasattr(self, "_llama_entries"):
-            argv = self.svc.argv() if self.svc else []
-            self._llama_entries = completion.llama_entries(argv[0]) if argv else []
-            if self._llama_entries:  # keys only presets take
-                self._llama_entries += [e for e in completion.LLAMA_PRESET_ONLY if e.name != "version"]
-        return self._llama_entries
-
-    def _llama_keys(self) -> dict[str, completion.Entry]:
-        if not hasattr(self, "_llama_key_map"):
-            argv = self.svc.argv() if self.svc else []
-            self._llama_key_map = completion.llama_keys(argv[0]) if argv else {}
-        return self._llama_key_map
-
-    def _key_info(self, name: str | None, key: str) -> KeyInfo:
-        keys = self._llama_keys()
-        if not keys:  # no --help to go by: say nothing
-            return KeyInfo(None, None)
-        if (entry := keys.get(key)) is not None:
-            return KeyInfo(entry, None)
-        hint = completion.suggest(key, [e.name for e in self._completions(None)])
-        problem = f"llama-server has no setting called {key}." + (f" Did you mean {hint}?" if hint else "")
-        return KeyInfo(keys.get(hint) if hint else None, problem)
-
-    def _reload_llama(self) -> None:
-        """Have a running router re-read the preset file (GET /models?reload=1)."""
-        if self.svc is None or not self.svc.url:
-            return
-        from .adapters import AdapterError, http_json
-        from .processes import port_open
-
-        url = self.svc.url.rstrip("/") + "/models?reload=1"
-        port = self.svc.port()
-
-        # Only plain values in here, never self: if the thread held the last reference to this
-        # widget, Qt would destroy it off the GUI thread and crash.
-        def run() -> None:
-            if not port_open(port):
-                return
-            try:
-                http_json("GET", url, timeout=30)
-            except AdapterError as e:
-                log.warning("llama.cpp did not reload presets: %s", e)
-
-        threading.Thread(target=run, daemon=True).start()
+    KIND = "llama"
+    _judge = staticmethod(judge_llama)

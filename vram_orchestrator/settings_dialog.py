@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 from . import compositor, desktop
 from .config import KINDS, Config, ServiceConfig
 from .gpu_tab import GpuProcessesTab
+from .logs_tab import LogsTab
 from .perf_tab import PerformanceTab
 from .presets_tab import LlamaPresetsTab
 from .strata_tab import StrataPresetsTab
@@ -45,7 +46,9 @@ KIND_LABELS = {
 class SettingsDialog(QDialog):
     def __init__(self, config: Config, orch=None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("VRAM Orchestrator settings")
+        self.remote = bool(orch is not None and getattr(orch, "remote", False))
+        title = "VRAM Orchestrator settings"
+        self.setWindowTitle(f"{title} — {orch.host}" if self.remote else title)
         # Large enough for the Performance timeline to be readable; never larger than the screen.
         screen = QGuiApplication.primaryScreen()
         avail = screen.availableGeometry() if screen else None
@@ -65,6 +68,7 @@ class SettingsDialog(QDialog):
         if orch is not None:
             tabs.addTab(GpuProcessesTab(orch), "GPU processes")
             tabs.addTab(PerformanceTab(orch, self.speed_seconds.isChecked), "Performance")
+            tabs.addTab(LogsTab(orch), "Logs")
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._accept)
@@ -82,7 +86,7 @@ class SettingsDialog(QDialog):
         if running := self._benchmarking():
             answer = QMessageBox.question(
                 self, "Benchmark running",
-                f"A benchmark of {running[0]._runner.model} is running. Stop it and close Settings?",
+                f"A benchmark of {running[0].benchmark_model()} is running. Stop it and close Settings?",
             )
             if answer != QMessageBox.Yes:
                 return
@@ -98,12 +102,17 @@ class SettingsDialog(QDialog):
         form = QFormLayout(w)
 
         self.login = QCheckBox("Start VRAM Orchestrator when I log in")
-        self.login.setChecked(desktop.autostart_enabled())
+        self.login.setChecked(desktop.autostart_enabled() and not self.remote)
         form.addRow(self.login)
 
         self.stop_on_quit = QCheckBox("Stop all services when quitting the orchestrator")
         self.stop_on_quit.setChecked(g.stop_services_on_quit)
         form.addRow(self.stop_on_quit)
+        if self.remote:
+            desktop_only(self.login, "A headless orchestrator starts with its systemd user service instead "
+                                     "(helpers/install_headless_service.sh).")
+            desktop_only(self.stop_on_quit, "A headless orchestrator always stops its services when it stops: "
+                                            "they run under its systemd service.")
 
         self.auto_compositor = QCheckBox("Auto switch compositing GPU")
         self.auto_compositor.setChecked(g.auto_switch_compositor)
@@ -126,7 +135,10 @@ class SettingsDialog(QDialog):
         form.addRow(indented)
         self.auto_compositor.toggled.connect(self.compositor_exit.setEnabled)
         self.compositor_exit.setEnabled(g.auto_switch_compositor)
-        if not compositor.available():
+        if self.remote:
+            for box in (self.auto_compositor, self.compositor_exit):
+                desktop_only(box, "A headless orchestrator has no desktop to composite.")
+        elif not compositor.available():
             for box in (self.auto_compositor, self.compositor_exit):
                 box.setEnabled(False)
                 box.setToolTip("kwin-gpu (kwin-gpuswitch) is not installed.")
@@ -235,7 +247,9 @@ class SettingsDialog(QDialog):
             "Once every service with this setting has stopped, it goes back to the discrete GPU.\n"
             "Needs \"Auto switch compositing GPU\" on the General tab."
         )
-        self.f_compositor.setEnabled(compositor.available())
+        self.f_compositor.setEnabled(compositor.available() and not self.remote)
+        if self.remote:
+            desktop_only(self.f_compositor, "A headless orchestrator has no desktop to composite.")
 
         form.addRow(self.f_enabled)
         form.addRow("Name:", self.f_name)
@@ -385,8 +399,18 @@ class SettingsDialog(QDialog):
             return
         if self.strata_tab is not None and self.strata_tab.has_changes() and not self.strata_tab.save():
             return
-        desktop.set_autostart(self.login.isChecked())
+        if not self.remote:
+            desktop.set_autostart(self.login.isChecked())
         self.accept()
+
+
+DESKTOP_ONLY = "This feature is intended for desktop use only."
+
+
+def desktop_only(widget: QWidget, why: str = "") -> None:
+    """Gray out a setting that means nothing for an orchestrator on another machine."""
+    widget.setEnabled(False)
+    widget.setToolTip(DESKTOP_ONLY + (f"\n{why}" if why else ""))
 
 
 def _spin(lo: int, hi: int, value: int, suffix: str) -> QSpinBox:

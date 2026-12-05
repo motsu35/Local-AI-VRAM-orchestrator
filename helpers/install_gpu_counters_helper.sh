@@ -20,6 +20,7 @@ POLICY=/usr/share/polkit-1/actions/org.vram-orchestrator.gpu-counters.policy
 if [ "${1:-}" = "--uninstall" ]; then
     rm -f "$DEST" "$POLICY"
     rmdir "$DEST_DIR" 2>/dev/null || true
+    rm -rf /tmp/vram-orch-gpu-*  # recordings it may have left
     echo "Removed $DEST and $POLICY"
     exit 0
 fi

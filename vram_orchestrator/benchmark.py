@@ -38,11 +38,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal
-
 from . import presets as P
 from . import strata_presets as S
-from .completing_edit import line_key, value_span
+from .presets import line_key, value_span
 
 log = logging.getLogger(__name__)
 
@@ -244,27 +242,27 @@ class Backend:
         """After the last test, stopped or not: undo every temporary change."""
 
 
-class Runner(QObject):
-    """Runs the tests on a thread. progress(done, total, fraction of the current test) and
-    finished(results, stopped, error) arrive on the GUI thread."""
+class Job:
+    """Runs the tests on a thread. Its state() is polled (by the tab, or over the control API):
+    nothing here touches Qt, so it runs in a headless orchestrator as well."""
 
-    progress = Signal(int, int, float)
-    finished = Signal(object, bool, str)
-
-    _alive: set[Runner] = set()  # kept until their thread ends, whatever happens to the tab
+    active: set[Job] = set()  # running ones (their temporary files must not be cleaned up)
 
     def __init__(self, model: str, backend: Backend, combos: list[dict[str, str]]):
-        super().__init__()
         self.model = model
         self.backend = backend
         self.combos = combos
         self.stop = threading.Event()
         backend.stop = self.stop
         self.results: list[Result] = []
+        self.done, self.frac = 0, 0.0
+        self.finished = False
+        self.stopped = False
+        self.error = ""
         self._thread = threading.Thread(target=self._run, name="benchmark", daemon=True)
 
     def start(self) -> None:
-        Runner._alive.add(self)
+        Job.active.add(self)
         self._thread.start()
 
     def request_stop(self) -> None:
@@ -277,9 +275,17 @@ class Runner(QObject):
     def running(self) -> bool:
         return self._thread.is_alive()
 
+    def state(self) -> dict:
+        return {
+            "model": self.model, "done": self.done, "total": len(self.combos), "frac": self.frac,
+            "stopping": self.stopping, "finished": self.finished, "stopped": self.stopped,
+            "error": self.error, "results": list(self.results),
+        }
+
+    def _progress(self, done: int, frac: float) -> None:
+        self.done, self.frac = done, frac
+
     def _run(self) -> None:
-        stopped, error = False, ""
-        total = len(self.combos)
         steps = 2 + MIN_RUNS  # load, warm-up, the runs it takes at least
 
         def generate(n: int) -> float:
@@ -293,16 +299,16 @@ class Runner(QObject):
                 if self.stop.is_set():
                     raise Stopped()
                 result = Result(dict(values))
-                self.progress.emit(i, total, 0.0)
+                self._progress(i, 0.0)
                 try:
                     log.info("Benchmark %s: %s", self.model, describe(values))
                     self.backend.prepare(values)
-                    self.progress.emit(i, total, 1 / steps)
+                    self._progress(i, 1 / steps)
                     generate(WARMUP_TOKENS)
-                    self.progress.emit(i, total, 2 / steps)
+                    self._progress(i, 2 / steps)
                     result.speed, result.runs = settled_speed(
                         lambda: generate(RUN_TOKENS),
-                        lambda n: self.progress.emit(i, total, min(0.95, (2 + n) / steps)),
+                        lambda n: self._progress(i, min(0.95, (2 + n) / steps)),
                     )
                     log.info("Benchmark %s: %s -> %.2f tokens/s (runs %s)", self.model, describe(values),
                              result.speed, ", ".join(f"{r:.2f}" for r in result.runs))
@@ -310,22 +316,25 @@ class Runner(QObject):
                     result.error = str(e)
                     log.warning("Benchmark %s: %s failed: %s", self.model, describe(values), e)
                 self.results.append(result)
-                self.progress.emit(i + 1, total, 0.0)
+                self._progress(i + 1, 0.0)
         except Stopped:
-            stopped = True
+            self.stopped = True
         except BenchError as e:
-            error = str(e)
+            self.error = str(e)
         except Exception as e:  # noqa: BLE001 - never leave the tool half changed without a word
             log.exception("Benchmark failed")
-            error = f"{type(e).__name__}: {e}"
+            self.error = f"{type(e).__name__}: {e}"
         finally:
             try:
                 self.backend.end()
             except Exception as e:  # noqa: BLE001
                 log.exception("Benchmark clean-up failed")
-                error = error or f"could not undo the benchmark's changes: {e}"
-            self.finished.emit(self.results, stopped, error)
-            Runner._alive.discard(self)
+                self.error = self.error or f"could not undo the benchmark's changes: {e}"
+            self.finished = True
+            Job.active.discard(self)
+
+    def join(self, timeout: float | None = None) -> None:
+        self._thread.join(timeout)
 
 
 def best(results: list[Result]) -> Result | None:

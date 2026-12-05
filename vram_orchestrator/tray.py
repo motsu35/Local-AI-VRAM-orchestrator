@@ -147,6 +147,10 @@ class Tray:
     def _tooltip(self, status: dict) -> str:
         gpu = status["gpu"]
         lines = []
+        if remote := status.get("remote"):
+            lines.append(f"VRAM Orchestrator on {remote['host']}")
+            if not remote["connected"]:
+                lines.append(f"Not connected: {remote['error']}")
         if gpu["available"]:
             lines.append(f"VRAM {_gb(gpu['total'] - gpu['free'])} / {_gb(gpu['total'])} used")
         else:
@@ -175,6 +179,10 @@ class Tray:
             old.deleteLater()  # later: one of them may be open while the refresh rebuilds
         self._submenus = []
         gpu = status["gpu"]
+        remote = status.get("remote")
+        if remote:
+            m.addAction(f"On {remote['host']}" + ("" if remote["connected"] else " — not connected, retrying…")
+                        ).setEnabled(False)
         if gpu["available"]:
             header = f"{gpu['name']}: {_gb(gpu['total'] - gpu['free'])} / {_gb(gpu['total'])} used"
         else:
@@ -201,7 +209,7 @@ class Tray:
 
         m.addSeparator()
         m.addAction("Settings…", self.open_settings)
-        m.addAction("Quit", self.app.quit)
+        m.addAction(f"Quit ({remote['host']} keeps running)" if remote else "Quit", self.app.quit)
 
     def _service_menu(self, s: dict) -> QMenu:
         up = s["state"] not in ("stopped", "unknown")
@@ -220,7 +228,8 @@ class Tray:
         sid = s["id"]
 
         if s["url"]:
-            sub.addAction("Open in browser", lambda u=s["url"]: QDesktopServices.openUrl(QUrl(u))).setEnabled(up)
+            url = self._browser_url(s["url"])
+            sub.addAction("Open in browser", lambda u=url: QDesktopServices.openUrl(QUrl(u))).setEnabled(up)
         sub.addAction("Start", lambda: self._run(self.orch.start_service, sid)).setEnabled(not up)
         sub.addAction("Restart", lambda: _in_background(self.orch.restart_service, sid)).setEnabled(
             up and s["state"] != "stopping"
@@ -261,8 +270,26 @@ class Tray:
                 act.setChecked(bool(s.get("priority_next")))
 
         sub.addSeparator()
-        sub.addAction("Show log", lambda p=s["log"]: QDesktopServices.openUrl(QUrl.fromLocalFile(p)))
+        sub.addAction("Show log", lambda: self._show_log(sid))
         return sub
+
+    def _browser_url(self, url: str) -> str:
+        """A service on another machine: its loopback address means that machine, not this one."""
+        host = getattr(self.orch, "browser_host", "")
+        if not host:
+            return url
+        u = QUrl(url)
+        if u.host() in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+            u.setHost(host)
+        return u.toString()
+
+    def _show_log(self, sid: str) -> None:
+        try:
+            path = self.orch.log_file(sid)  # a copy, when the log is on another machine
+        except Exception as e:  # noqa: BLE001 - a lost connection, a missing file
+            self.icon.showMessage("VRAM Orchestrator", f"Could not open the log: {e}", QSystemTrayIcon.Warning, 8000)
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def _compositor_menu(self, c: dict) -> QMenu:
         if c["switching"]:

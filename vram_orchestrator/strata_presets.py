@@ -29,12 +29,11 @@ import os
 import shutil
 from pathlib import Path
 
-from .config import APP_DIR, STATE_DIR, ServiceConfig
+from .config import STATE_DIR, STRATA_PRESETS_PATH, ServiceConfig
 from .presets import DEFAULTS, Presets
 
 log = logging.getLogger(__name__)
 
-STRATA_PRESETS_PATH = APP_DIR / "strata-presets.ini"
 APPLIED_PATH = STATE_DIR / "strata_applied.json"
 
 REMOVE = "\0remove"  # option value: take the key / flag out
@@ -125,7 +124,7 @@ def profiles_dir(svc: ServiceConfig | None) -> Path | None:
         return None
     if (config := config_profile(svc)) is not None:
         return config.parent
-    return Path(os.path.expanduser(svc.cwd)) if svc.cwd else None
+    return Path(svc.workdir()) if svc.cwd else None
 
 
 def read(path: Path) -> dict | None:
@@ -168,7 +167,7 @@ def config_profile(svc: ServiceConfig | None) -> Path | None:
         if a == "--config":
             p = Path(os.path.expanduser(argv[i + 1]))
             if not p.is_absolute() and svc.cwd:
-                p = Path(os.path.expanduser(svc.cwd)) / p
+                p = Path(svc.workdir()) / p
             return p
     return None
 

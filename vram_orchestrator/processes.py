@@ -188,7 +188,7 @@ class ManagedProcess:
         self._log_file = self.log.open_raw()
         env = self.cfg.resolved_env()
         env["VRAM_ORCH_SERVICE"] = self.cfg.id
-        cwd = os.path.expanduser(self.cfg.cwd) if self.cfg.cwd else None
+        cwd = self.cfg.workdir()
         if self.profile_argv is not None:
             argv = self.profile_argv(argv)
             self.log.note(f"started under the CUDA profiler (nsys session {self.profile_session})")
@@ -242,3 +242,24 @@ class ManagedProcess:
                 os.kill(pid, sig)  # a normal shutdown lets the service stop its own children
         except ProcessLookupError:
             pass
+
+
+def process_info(pid: int) -> tuple[str, str, str]:
+    """(name, user, command line) of a process, for the GPU processes tab."""
+    try:
+        p = psutil.Process(pid)
+        with p.oneshot():
+            return p.name(), p.username(), " ".join(p.cmdline()) or p.name()
+    except psutil.Error:
+        return "(unavailable)", "", ""
+
+
+def rss(pids: set[int]) -> int:
+    """Resident memory of these processes together."""
+    total = 0
+    for pid in pids:
+        try:
+            total += psutil.Process(pid).memory_info().rss
+        except psutil.Error:
+            pass
+    return total

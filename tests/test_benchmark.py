@@ -166,11 +166,10 @@ def router(tmp_path):
     srv.close()
 
 
-def run(runner, timeout=20):
-    done = {}
-    runner.finished.connect(lambda results, stopped, error: done.update(results=results, stopped=stopped, error=error))
-    runner._run()  # on this thread: the signals call straight through
-    return done
+def run(job):
+    job._run()  # on this thread
+    assert job.finished
+    return {"results": job.results, "stopped": job.stopped, "error": job.error}
 
 
 def test_llama_backend_finds_the_fastest_value(router):
@@ -179,10 +178,8 @@ def test_llama_backend_finds_the_fastest_value(router):
     backend = B.LlamaBackend(orch, svc, router.ini, "M", defaults="ctx-size = 8192\nfit = on",
                              own="x = 0.1\ntop-k = 40\nmodel-draft = /m/d.gguf")
     combos = B.combinations({"x": ["0.0", "0.5", "0.2"]})
-    progress = []
-    runner = B.Runner("M", backend, combos)
-    runner.progress.connect(lambda *a: progress.append(a))
-    done = run(runner)
+    job = B.Job("M", backend, combos)
+    done = run(job)
 
     assert not done["stopped"] and not done["error"]
     assert [r.speed for r in done["results"]] == [20.0, 25.0, 22.0]
@@ -193,7 +190,7 @@ def test_llama_backend_finds_the_fastest_value(router):
     assert {c["model"] for c in router.chats} == {"M~bench"}
     # Queued for VRAM like any client (it had to wait once), and kept from idling out.
     assert orch.requests[:2] == [("llama", "M~bench")] * 2 and orch.activity_calls == 9
-    assert progress[0] == (0, 3, 0.0) and progress[-1] == (3, 3, 0.0)
+    assert (job.state()["done"], job.state()["total"], job.state()["frac"]) == (3, 3, 0.0)
     # The bench section is gone again and the rest of the file is as it was.
     after = P.Presets.load(router.ini).sections
     assert list(after) == ["*", "M", "Other"] and after["M"] == "x = 0.1\ntop-k = 40"
@@ -214,23 +211,30 @@ def test_llama_failed_load_is_one_failed_test(router):
     router.fail.add("M~bench")
     svc = ServiceConfig(id="llama", name="llama.cpp", kind="llamacpp", url=router.url)
     backend = B.LlamaBackend(FakeOrch(), svc, router.ini, "M", "", "x = 1")
-    done = run(B.Runner("M", backend, B.combinations({"x": ["0", "1"]})))
+    done = run(B.Job("M", backend, B.combinations({"x": ["0", "1"]})))
     assert [r.error for r in done["results"]] == ["llama-server could not load it (exit code 1); see its log"] * 2
     assert B.best(done["results"]) is None and "M~bench" not in P.Presets.load(router.ini).sections
 
 
 def test_llama_unknown_model_stops_before_any_test(router):
     svc = ServiceConfig(id="llama", name="llama.cpp", kind="llamacpp", url=router.url)
-    done = run(B.Runner("Nope", B.LlamaBackend(FakeOrch(), svc, router.ini, "Nope", "", ""), [{"x": "1"}]))
+    done = run(B.Job("Nope", B.LlamaBackend(FakeOrch(), svc, router.ini, "Nope", "", ""), [{"x": "1"}]))
     assert "does not list Nope" in done["error"] and done["results"] == []
 
 
 def test_stop_ends_it_and_cleans_up(router):
     svc = ServiceConfig(id="llama", name="llama.cpp", kind="llamacpp", url=router.url)
     backend = B.LlamaBackend(FakeOrch(), svc, router.ini, "M", "", "x = 1")
-    runner = B.Runner("M", backend, B.combinations({"x": ["0", "1", "2"]}))
-    runner.progress.connect(lambda done, total, frac: runner.request_stop() if done == 1 else None)
-    done = run(runner)
+    job = B.Job("M", backend, B.combinations({"x": ["0", "1", "2"]}))
+    prepare = backend.prepare
+
+    def prepare_then_stop(values):
+        if job.results:  # the second test: the user presses Stop
+            job.request_stop()
+        prepare(values)
+
+    backend.prepare = prepare_then_stop
+    done = run(job)
     assert done["stopped"] and len(done["results"]) == 1
     assert "M~bench" not in P.Presets.load(router.ini).sections
 
@@ -287,7 +291,7 @@ def test_strata_backend_switches_between_test_profiles(poly):
     orch = FakeOrch()
     svc = ServiceConfig(id="poly", name="PolyStrata", kind="polystrata", url=poly.url)
     backend = B.StrataBackend(orch, svc, poly.profile, "m", defaults="y = 1", own="x = 0.1")
-    done = run(B.Runner("m", backend, B.combinations({"x": ["0.3", "0.0", "0.6"]})))
+    done = run(B.Job("m", backend, B.combinations({"x": ["0.3", "0.0", "0.6"]})))
 
     assert not done["error"] and [r.speed for r in done["results"]] == [23.0, 20.0, 26.0]
     # Alternating copies, so every switch reads its profile; then back to the model it had.
@@ -309,7 +313,7 @@ def test_strata_restarts_when_nothing_was_loaded_before(poly):
     orch.procs = {"poly": object()}
     svc = ServiceConfig(id="poly", name="PolyStrata", kind="polystrata", url=poly.url)
     backend = B.StrataBackend(orch, svc, poly.profile, "m", "", "x = 0")
-    run(B.Runner("m", backend, B.combinations({"x": ["0", "1"]})))
+    run(B.Job("m", backend, B.combinations({"x": ["0", "1"]})))
     assert orch.restarts == ["poly"] and not poly.loaded
     assert sorted(p.name for p in poly.dir.iterdir()) == ["strata-m.json"]
 
@@ -475,19 +479,19 @@ def test_range_is_typed_in_shaded_and_saved_as_it_was(tab, qapp):
 def test_benchmark_puts_the_fastest_values_in(tab, qapp, monkeypatch):
     gate = threading.Event()
     backend = FakeBackend(gate)
-    monkeypatch.setattr(tab, "_bench_backend", lambda model, defaults, own: backend)
+    monkeypatch.setattr(tab.store, "backend", lambda model, defaults, own: backend)
     tab.answers["text"] = "0.0,0.2,0.1"
     tab._ask_range("min-p")
     tab.answers["text"] = "40,20"
     tab._ask_range("top-k")
     tab.bench.click()
 
-    assert tab._runner is not None and tab.bench.text() == "Stop benchmark - 0% (0/6 tests done)"
+    assert tab._bench is not None and tab.bench.text() == "Stop benchmark - 0% (0/6 tests done)"
     assert not tab.save() and "is running" in tab.messages[-1]  # no saving while it runs
     texts, _menu = menu_texts(tab, 0)
     assert texts[0] == ("Benchmark value range…", False)
     gate.set()
-    wait_for(lambda: tab._runner is None, qapp)
+    wait_for(lambda: tab._bench is None, qapp)
 
     assert tab.override.toPlainText() == "min-p = 0.2\ntop-k = 40"  # 10 + 20 + 40: the fastest
     assert not tab.override.shaded and not tab.bench.isVisibleTo(tab) and backend.ended
@@ -499,17 +503,18 @@ def test_benchmark_puts_the_fastest_values_in(tab, qapp, monkeypatch):
 def test_progress_text_and_stop(tab, qapp, monkeypatch):
     gate = threading.Event()
     backend = FakeBackend(gate)
-    monkeypatch.setattr(tab, "_bench_backend", lambda model, defaults, own: backend)
+    monkeypatch.setattr(tab.store, "backend", lambda model, defaults, own: backend)
     tab.answers["text"] = "0.0,0.2,0.1,0.3"
     tab._ask_range("min-p")
     tab.bench.click()
-    tab._bench_progress(1, 4, 0.5)
+    tab.store._job._progress(1, 0.5)
+    tab._poll_bench()
     assert tab.bench.text() == "Stop benchmark - 37% (1/4 tests done)"
     tab.bench.click()
     assert tab.bench.text() == "Stopping benchmark…" and not tab.bench.isEnabled()
     assert tab.save()  # stopping: saving is fine again
     gate.set()
-    wait_for(lambda: tab._runner is None, qapp)
+    wait_for(lambda: tab._bench is None, qapp)
     assert "stopped" in tab.hint.text() and tab.override.toPlainText().startswith("min-p = 0.0,0.2,0.1,0.3")
     assert tab.bench.text() == "Start benchmark" and tab.bench.isVisibleTo(tab)
 
@@ -518,7 +523,7 @@ def test_one_value_is_not_a_benchmark(tab, qapp):
     tab.answers["text"] = "0.3"
     tab._ask_range("min-p")
     tab.bench.click()
-    assert tab._runner is None and "at least two values" in tab.messages[-1]
+    assert tab._bench is None and "at least two values" in tab.messages[-1]
 
 
 def test_stale_bench_sections_are_dropped(tmp_path, qapp):
@@ -558,5 +563,5 @@ def test_strata_tab_saves_the_value_a_range_replaced(tmp_path, qapp, monkeypatch
     assert cfg["args"][-2:] == ["--tail-skip", "6"] and cfg["sampling"] == {"top_k": 20}
     assert tab.override.toPlainText() == "--tail-skip = 2,4,6,8" and "--tail-skip" in tab.override.shaded
     assert not tab.has_changes()
-    backend = tab._bench_backend("m", tab.defaults.toPlainText(), tab.presets.sections["m"])
+    backend = tab.store.backend("m", tab.defaults.toPlainText(), tab.presets.sections["m"])
     assert isinstance(backend, B.StrataBackend) and backend.profile == profile

@@ -181,6 +181,9 @@ class ModelInfoView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._files: list[Path] = []
+        # Reads a file's header; the orchestrator's (over the control API) when the files are on
+        # another machine.
+        self.reader = lambda path: gguf.header(str(path))
 
         self.message = QLabel()
         self.message.setWordWrap(True)
@@ -260,7 +263,7 @@ class ModelInfoView(QWidget):
         self.detail.clear()
         QGuiApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            h = gguf.header(str(path))
+            h = self.reader(path)
         except (OSError, gguf.GGUFError, ValueError, UnicodeDecodeError) as e:
             self.message.setText(html.escape(f"Could not read {path}:\n{e}"))
             self.message.setVisible(True)
