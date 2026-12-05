@@ -33,8 +33,9 @@ class _Listener:
 
 
 def parse_listen(listen: str) -> tuple[str, int]:
+    """"host:port", or just "port" for this machine only (127.0.0.1). 0.0.0.0 opens it to the network."""
     host, _, port = listen.rpartition(":")
-    return (host or "0.0.0.0").strip("[]"), int(port)
+    return (host or "127.0.0.1").strip("[]"), int(port)
 
 
 class ProxyManager:

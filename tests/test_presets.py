@@ -104,3 +104,73 @@ def test_tab_preview_and_save(tmp_path, qapp):
     saved = P.Presets.load(ini).sections
     assert saved["Small"] == "ctx-size = 65536" and saved["Big-Model"] == "ctx-size = 8192"
     assert not tab.has_changes()
+
+
+def _llama_tab(tmp_path):
+    from vram_orchestrator.presets_tab import LlamaPresetsTab
+
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "Small.gguf").touch()
+    ini = tmp_path / "presets.ini"
+    ini.write_text(INI)
+    svc = ServiceConfig(id="llama", name="llama", kind="llamacpp",
+                        command=f"llama-server --models-dir {models} --models-preset {ini}")
+    return LlamaPresetsTab(Config(general=GlobalConfig(), services=[svc])), ini
+
+
+def test_preview_is_a_toggle_that_keyboard_selection_keeps(tmp_path, qapp):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    tab, _ini = _llama_tab(tmp_path)
+    tab.show()
+    tab.models.setCurrentRow(0)  # Big-Model: ctx-size = 8192
+    tab.preview.click()
+    composite = tab.override.toPlainText()
+    assert tab.preview.isChecked() and "; inherited from defaults:" in composite
+
+    # Ctrl+A / Ctrl+C and stray typing leave the preview up; it is read-only.
+    tab.override.setFocus()
+    QTest.keyClick(tab.override, Qt.Key_A, Qt.ControlModifier)
+    QTest.keyClick(tab.override, Qt.Key_C, Qt.ControlModifier)
+    QTest.keyClick(tab.override, Qt.Key_X)
+    QTest.keyClick(tab.override, Qt.Key_Tab)
+    assert tab.preview.isChecked() and tab.override.toPlainText() == composite
+    assert tab.override.textCursor().selectedText().replace(" ", "\n") == composite
+    assert P.Presets.parse(tab.presets.dumps()).sections["Big-Model"] == "ctx-size = 8192"
+
+    # Clicking again turns it off.
+    tab.preview.click()
+    assert not tab.preview.isChecked() and tab.override.toPlainText() == "ctx-size = 8192"
+    assert not tab.override.isReadOnly()
+
+    # Another model, the Model info tab, or another settings tab turn it off too.
+    tab.preview.click()
+    tab.models.setCurrentRow(1)
+    assert not tab.preview.isChecked()
+    tab.preview.click()
+    tab.right_tabs.setCurrentIndex(1)
+    assert not tab.preview.isChecked()
+    tab.right_tabs.setCurrentIndex(0)
+    tab.preview.click()
+    tab.hide()
+    assert not tab.preview.isChecked() and not tab.override.isReadOnly()
+
+
+def test_save_says_every_model_was_saved_then_shows_the_hint_again(tmp_path, qapp):
+    from vram_orchestrator.presets_tab import SAVED_MS
+
+    tab, ini = _llama_tab(tmp_path)
+    tab.models.setCurrentRow(0)
+    tab.override.setPlainText("ctx-size = 1234")
+    tab.models.setCurrentRow(1)  # the edit to Big-Model is saved even with Small selected
+    tab.override.setPlainText("fit = on")
+    assert tab.hint.text() == tab.HINT
+    assert tab.save()
+    saved = P.Presets.load(ini).sections
+    assert saved["Big-Model"] == "ctx-size = 1234" and saved["Small"] == "fit = on"
+    assert tab.SAVED_TEXT in tab.hint.text() and "color:" in tab.hint.text()
+    assert tab._hint_timer.isActive() and tab._hint_timer.interval() == SAVED_MS == 3000
+    tab._hint_timer.timeout.emit()
+    assert tab.hint.text() == tab.HINT

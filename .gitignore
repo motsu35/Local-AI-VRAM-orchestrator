@@ -17,6 +17,10 @@ htmlcov/
 # --- Runtime state (logs, locks, measurements) ---
 state/
 
+# --- This machine's setup (see config.example.toml, llama-presets.example.ini) ---
+config.toml
+llama-presets.ini
+
 # --- Local backups ---
 *.bak
 *.bak-*

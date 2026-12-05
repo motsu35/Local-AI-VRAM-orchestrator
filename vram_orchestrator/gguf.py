@@ -42,43 +42,212 @@ class GGUFError(Exception):
     pass
 
 
+@dataclass
+class ArrayInfo:
+    """A metadata array too long to keep (tokenizer vocab): its element type, length and first values."""
+
+    type: str
+    count: int
+    head: list
+
+
+_VALUE_TYPE_NAMES = {
+    0: "uint8", 1: "int8", 2: "uint16", 3: "int16", 4: "uint32", 5: "int32", 6: "float32", 7: "bool",
+    8: "string", 9: "array", 10: "uint64", 11: "int64", 12: "float64",
+}
+ARRAY_HEAD = 8
+
+
+def _read_kv(f, path: str, n_kv: int, summarize) -> dict:
+    """Read n_kv key/value pairs at f. Arrays for which summarize(key, count) is true come back
+    as ArrayInfo (the rest of them is skipped, not stored)."""
+
+    def read_string() -> str:
+        (n,) = struct.unpack("<Q", f.read(8))
+        return f.read(n).decode("utf-8", errors="replace")
+
+    def skip_values(etype: int, count: int) -> None:
+        if etype in _SCALARS:
+            f.seek(struct.calcsize(_SCALARS[etype]) * count, os.SEEK_CUR)
+        elif etype == _STRING:
+            for _ in range(count):
+                (n,) = struct.unpack("<Q", f.read(8))
+                f.seek(n, os.SEEK_CUR)
+        else:
+            for _ in range(count):
+                read_value(etype, "")
+
+    def read_value(vtype: int, key: str):
+        if vtype in _SCALARS:
+            fmt = _SCALARS[vtype]
+            return struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
+        if vtype == _STRING:
+            return read_string()
+        if vtype == _ARRAY:
+            etype, count = struct.unpack("<IQ", f.read(12))
+            if key and summarize(key, count):
+                head = [read_value(etype, "") for _ in range(min(count, ARRAY_HEAD))]
+                skip_values(etype, count - len(head))
+                return ArrayInfo(_VALUE_TYPE_NAMES.get(etype, str(etype)), count, head)
+            return [read_value(etype, "") for _ in range(count)]
+        raise GGUFError(f"{path}: unknown GGUF value type {vtype}")
+
+    meta = {}
+    for _ in range(n_kv):
+        key = read_string()
+        (vtype,) = struct.unpack("<I", f.read(4))
+        meta[key] = read_value(vtype, key)
+    return meta
+
+
+def _open_header(f, path: str) -> tuple[int, int, int]:
+    if f.read(4) != b"GGUF":
+        raise GGUFError(f"{path}: not a GGUF file")
+    (version,) = struct.unpack("<I", f.read(4))
+    if version < 2:
+        raise GGUFError(f"{path}: GGUF v{version} not supported")
+    n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+    return version, n_tensors, n_kv
+
+
 def read_metadata(path: str) -> dict:
     """Read GGUF key/value metadata. Large arrays (tokenizer vocab) are skipped, not stored."""
     with open(path, "rb") as f:
-        if f.read(4) != b"GGUF":
-            raise GGUFError(f"{path}: not a GGUF file")
-        (version,) = struct.unpack("<I", f.read(4))
-        if version < 2:
-            raise GGUFError(f"{path}: GGUF v{version} not supported")
-        _n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+        _version, _n_tensors, n_kv = _open_header(f, path)
+        # Per-layer arrays are needed; tokenizer arrays are huge and are not.
+        meta = _read_kv(f, path, n_kv, lambda key, _count: key.startswith("tokenizer."))
+    return {k: None if isinstance(v, ArrayInfo) else v for k, v in meta.items()}
 
-        def read_string() -> str:
+
+# ----- full header (Settings -> Model info) -------------------------------------------------
+
+# ggml_type ids (ggml/include/ggml.h).
+GGML_TYPES = {
+    0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 9: "Q8_1",
+    10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 15: "Q8_K",
+    16: "IQ2_XXS", 17: "IQ2_XS", 18: "IQ3_XXS", 19: "IQ1_S", 20: "IQ4_NL", 21: "IQ3_S", 22: "IQ2_S",
+    23: "IQ4_XS", 24: "I8", 25: "I16", 26: "I32", 27: "I64", 28: "F64", 29: "IQ1_M", 30: "BF16",
+    34: "TQ1_0", 35: "TQ2_0", 39: "MXFP4", 40: "NVFP4", 41: "Q1_0", 42: "Q2_0", 43: "F8_E4M3",
+}
+
+# general.file_type (llama_ftype in llama.cpp include/llama.h).
+FILE_TYPES = {
+    0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 8: "Q5_0", 9: "Q5_1", 10: "Q2_K",
+    11: "Q3_K_S", 12: "Q3_K_M", 13: "Q3_K_L", 14: "Q4_K_S", 15: "Q4_K_M", 16: "Q5_K_S", 17: "Q5_K_M",
+    18: "Q6_K", 19: "IQ2_XXS", 20: "IQ2_XS", 21: "Q2_K_S", 22: "IQ3_XS", 23: "IQ3_XXS", 24: "IQ1_S",
+    25: "IQ4_NL", 26: "IQ3_S", 27: "IQ3_M", 28: "IQ2_S", 29: "IQ2_M", 30: "IQ4_XS", 31: "IQ1_M",
+    32: "BF16", 36: "TQ1_0", 37: "TQ2_0", 38: "MXFP4_MOE", 39: "NVFP4", 40: "Q1_0", 41: "Q2_0",
+    42: "F8_E4M3",
+}
+
+# Metadata arrays longer than this are summarised (no per-layer array comes near it).
+KEEP_ARRAY = 4096
+
+
+@dataclass
+class TensorInfo:
+    name: str
+    shape: tuple[int, ...]
+    type: str
+    nbytes: int  # on disk, alignment padding included
+
+    @property
+    def n_elements(self) -> int:
+        n = 1
+        for d in self.shape:
+            n *= d
+        return n
+
+
+@dataclass
+class Header:
+    """What a GGUF holds besides its tensor data. For a split model: every shard's tensors,
+    the first shard's metadata."""
+
+    paths: list[str]
+    version: int
+    metadata: dict
+    tensors: list[TensorInfo]
+    file_size: int
+
+
+def _read_one(path: str) -> tuple[int, dict, list[TensorInfo]]:
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        version, n_tensors, n_kv = _open_header(f, path)
+        meta = _read_kv(f, path, n_kv, lambda _key, count: count > KEEP_ARRAY)
+        raw = []
+        for _ in range(n_tensors):
             (n,) = struct.unpack("<Q", f.read(8))
-            return f.read(n).decode("utf-8", errors="replace")
+            name = f.read(n).decode("utf-8", errors="replace")
+            (n_dims,) = struct.unpack("<I", f.read(4))
+            shape = struct.unpack(f"<{n_dims}Q", f.read(8 * n_dims))
+            ttype, offset = struct.unpack("<IQ", f.read(12))
+            raw.append((name, shape, ttype, offset))
+        align = int(meta.get("general.alignment", 32) or 32)
+        data_start = -(-f.tell() // align) * align
+    # Sizes from the gaps between offsets: right for every type, known to this table or not.
+    ends = sorted({o for *_, o in raw} | {size - data_start})
+    next_offset = {o: ends[i + 1] for i, o in enumerate(ends[:-1])}
+    tensors = [
+        TensorInfo(name, tuple(shape), GGML_TYPES.get(t, f"type {t}"), next_offset.get(o, 0) - o)
+        for name, shape, t, o in raw
+    ]
+    return version, meta, tensors
 
-        def read_value(vtype: int, keep: bool):
-            if vtype in _SCALARS:
-                fmt = _SCALARS[vtype]
-                return struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
-            if vtype == _STRING:
-                return read_string()
-            if vtype == _ARRAY:
-                etype, count = struct.unpack("<IQ", f.read(12))
-                if etype in _SCALARS and not keep:
-                    f.seek(struct.calcsize(_SCALARS[etype]) * count, os.SEEK_CUR)
-                    return None
-                values = [read_value(etype, keep) for _ in range(count)]
-                return values if keep else None
-            raise GGUFError(f"{path}: unknown GGUF value type {vtype}")
 
-        meta = {}
-        for _ in range(n_kv):
-            key = read_string()
-            (vtype,) = struct.unpack("<I", f.read(4))
-            # Per-layer arrays are needed; tokenizer arrays are huge and are not.
-            keep = not key.startswith("tokenizer.")
-            meta[key] = read_value(vtype, keep)
-        return meta
+def shard_paths(path: str) -> list[str]:
+    """Every shard of a split GGUF (name-00001-of-00003.gguf) that is on disk; else [path]."""
+    base = os.path.basename(path)
+    if "-00001-of-" not in base:
+        return [path]
+    prefix, rest = base.split("-00001-of-", 1)
+    count = int(rest.split(".", 1)[0])
+    folder = os.path.dirname(path)
+    shards = [os.path.join(folder, f"{prefix}-{i:05d}-of-{rest}") for i in range(1, count + 1)]
+    return [p for p in shards if os.path.exists(p)]
+
+
+def read_header(path: str) -> Header:
+    paths = shard_paths(path)
+    version, meta, tensors = _read_one(paths[0])
+    for shard in paths[1:]:
+        tensors += _read_one(shard)[2]
+    return Header(paths, version, meta, tensors, sum(os.path.getsize(p) for p in paths))
+
+
+@lru_cache(maxsize=16)
+def _cached_header(path: str, mtime: float) -> Header:
+    return read_header(path)
+
+
+def header(path: str) -> Header:
+    """read_header, remembered until the file changes."""
+    return _cached_header(path, os.path.getmtime(path))
+
+
+def tensor_types(tensors: list[TensorInfo]) -> dict[str, tuple[int, int, int]]:
+    """type -> (tensors, elements, bytes), largest share first."""
+    out: dict[str, list[int]] = {}
+    for t in tensors:
+        row = out.setdefault(t.type, [0, 0, 0])
+        row[0] += 1
+        row[1] += t.n_elements
+        row[2] += t.nbytes
+    return {k: tuple(v) for k, v in sorted(out.items(), key=lambda kv: -kv[1][2])}
+
+
+def tensor_roles(tensors: list[TensorInfo]) -> dict[str, dict[str, int]]:
+    """Tensor name with its layer number replaced by '#' (blk.#.attn_q.weight) -> type -> count,
+    in file order: shows which types each kind of layer tensor got."""
+    out: dict[str, dict[str, int]] = {}
+    for t in tensors:
+        parts = t.name.split(".")
+        if len(parts) > 2 and parts[0] == "blk" and parts[1].isdigit():
+            parts[1] = "#"
+        types = out.setdefault(".".join(parts), {})
+        types[t.type] = types.get(t.type, 0) + 1
+    return out
 
 
 @dataclass

@@ -46,7 +46,26 @@ from PySide6.QtWidgets import (
 from .cuda_profiler import EVENT_KINDS, Capture, ProfEvent, nsys_ui_path
 from .gpu_counters import COUNTERS, MEASURES, PREFIX, counter_of
 from .table_tools import inspectable
-from .timeline import INTERVAL, KEEP, nice_ceiling, MOD_HELP, SYSTEM_HELP, request_span, METRIC, METRICS, MODS, PHASE, PHASES, Metric, Sample, axis_max, format_value
+from .timeline import (
+    BOTTLENECK_HELP,
+    INTERVAL,
+    KEEP,
+    METRIC,
+    METRICS,
+    MOD_HELP,
+    MODS,
+    PHASE,
+    PHASES,
+    SYSTEM_HELP,
+    Metric,
+    Sample,
+    axis_max,
+    bottlenecks,
+    format_value,
+    nice_ceiling,
+    request_span,
+    sample_bottlenecks,
+)
 
 WINDOWS = (("1 s", 1.0), ("15 s", 15.0), ("1 min", 60.0), ("5 min", 300.0))
 SETTLE = 0.5  # capture single request: idle this long ends the request, and is shown after it
@@ -67,6 +86,28 @@ LANE_H, LANE_GAP = 9, 3
 ALL_MEASURES = {**METRIC, **{m.key: m for m in MEASURES}}
 COUNTER_COLOR = "#5b8bd6"
 CUDA_COLOR = "#d64545"  # brackets around a CUDA trace
+BOTTLENECK_COLOR = "#e5484d"
+# Live, a bottleneck is what held the work up for at least half of the last second; paused, what
+# held it up for at least a quarter of the busy time shown.
+LIVE_BOTTLENECK = 1.0
+LIVE_SHARE, PAUSED_SHARE = 0.5, 0.25
+# A bottleneck that is over stays in the label, so it can be read even when it only lasted a
+# moment: yellow turning green over LINGER seconds, then fading out over VANISH seconds.
+LINGER, VANISH = 2.0, 0.6
+LINGER_FROM, LINGER_TO = "#d9c200", "#3aa655"
+FADE_MS = 50
+
+
+def fade_color(age: float) -> str:
+    """The colour of a bottleneck that ended `age` seconds ago: yellow turning green over LINGER,
+    then the green turning transparent over VANISH (rgba, which Qt's rich text understands)."""
+    a, b = QColor(LINGER_FROM), QColor(LINGER_TO)
+    if age < LINGER:
+        f = max(0.0, age / LINGER)
+        return QColor(*(round(x + (y - x) * f) for x, y in
+                        ((a.red(), b.red()), (a.green(), b.green()), (a.blue(), b.blue())))).name()
+    alpha = max(0.0, 1.0 - (age - LINGER) / VANISH)
+    return f"rgba({b.red()},{b.green()},{b.blue()},{alpha:.2f})"
 BRACKET_W = 5  # px: the arms of the [ ] marks
 GRAPH_MIN_H = 110  # px: how small the handle may make the graph (was 220)
 QWIDGETSIZE_MAX = (1 << 24) - 1  # Qt's "no maximum" for widget sizes
@@ -618,11 +659,28 @@ class TimelineGraph(QWidget):
                 value = cap.value(c.key, t)
                 if value is not None:
                     counters.append((c.key, c.label, f"{value:.0f} MHz" if c.unit == "MHz" else f"{value:.0f}%"))
-        return hover_html(s, sids, self._names(), self.measure, time.monotonic() - s.t, self.palette(), counters)
+        _busy, limiting = sample_bottlenecks(s, self.orch.timeline.limits, self.counters_at(s.t))
+        return hover_html(s, sids, self._names(), self.measure, time.monotonic() - s.t, self.palette(), counters,
+                          limiting)
+
+    def counters_at(self, t: float) -> dict[str, float] | None:
+        """GPU counter key -> value at `t`, where a counter recording covers it."""
+        gc = getattr(self.orch, "gpu_counters", None)
+        cap = gc.capture_at(t) if gc else None
+        if cap is None:
+            return None
+        return {k: v for k in cap.series if (v := cap.value(k, t)) is not None}
+
+
+def bottleneck_labels(keys) -> list[str]:
+    """Vertical-axis labels for the bottlenecks in `keys`. GPU counters are left out: one only
+    ever confirms a reading that is listed with it (GPU compute, memory bandwidth, PCIe); the
+    vertical-axis list still shows it in red."""
+    return [METRIC[k].label for k in keys if k in METRIC]
 
 
 def hover_html(s: Sample, sids: list[str], names: dict[str, str], measure: Metric, ago: float, pal: QPalette,
-               counters: list[tuple[str, str, str]] = ()) -> str:
+               counters: list[tuple[str, str, str]] = (), limiting=()) -> str:
     """The hover text: one line per reading, extra detail indented and lighter beneath it."""
     fg, bg = pal.color(QPalette.ToolTipText), pal.color(QPalette.ToolTipBase)
     dim = QColor(
@@ -648,6 +706,10 @@ def hover_html(s: Sample, sids: list[str], names: dict[str, str], measure: Metri
 
     when = "now" if ago < 0.05 else f"{ago:.1f} s ago"
     heading(f"<b>{when}</b>", top_gap=False)
+    ordered = [k for k in ALL_MEASURES if k in set(limiting)]
+    if ordered:
+        heading(f"<span style='color:{BOTTLENECK_COLOR}'>Bottleneck: {escape(', '.join(bottleneck_labels(ordered)))}"
+                "</span>", top_gap=False)
     for sid in sids:
         ss = s.services.get(sid)
         if ss is None:
@@ -1165,6 +1227,11 @@ class TimelineView(QWidget):
         for m in METRICS:
             self.metric_box.addItem(m.label, m.key)
         self._measure_keys: tuple[str, ...] = ()
+        self._bottleneck: dict[str, float] = {}  # measure key -> share of the busy time it held up
+        self._bottleneck_live = True
+        self._clock = time.monotonic  # for the fade (tests replace it)
+        self._current: dict[str, str] = {}  # bottleneck key -> its text in the label, now
+        self._fading: dict[str, tuple[float, str]] = {}  # ended bottleneck -> (when, its last text)
         self._refresh_measures()
         self.metric_box.currentIndexChanged.connect(self._metric_changed)
         self.metric_box.setToolTip("What the height of the shaded regions shows")
@@ -1214,16 +1281,25 @@ class TimelineView(QWidget):
             "shows when things happen more than how much. Hover over a colour in the key for what it means.",
         ))
 
+        # Shown only while something holds the work up: what, in the vertical axis's words.
+        self.bottleneck = QLabel()
+        self.bottleneck.setVisible(False)
+        self._fade_timer = QTimer(self)
+        self._fade_timer.setInterval(FADE_MS)
+        self._fade_timer.timeout.connect(self._show_bottleneck)
+
         controls = QHBoxLayout()
         controls.addWidget(self.info)
         controls.addWidget(QLabel("Vertical axis:"))
         controls.addWidget(self.metric_box)
-        controls.addSpacing(16)
+        controls.addSpacing(12)
+        controls.addWidget(self.bottleneck)
+        controls.addStretch(1)
         controls.addWidget(QLabel("Time shown:"))
         controls.addLayout(win_row)
         controls.addSpacing(16)
         controls.addWidget(self.single)
-        controls.addStretch(1)
+        controls.addSpacing(16)
         controls.addWidget(self.pause)
 
         self.legend = QWidget()
@@ -1284,6 +1360,7 @@ class TimelineView(QWidget):
         self.slow = QTimer(self)
         self.slow.timeout.connect(self.profiler.refresh)
         self.slow.timeout.connect(self._refresh_measures)
+        self.slow.timeout.connect(self._refresh_bottleneck)
 
     def _fit_graph(self) -> None:
         """Profiler open: hide the key, and split the page between graph and profiler (half each at
@@ -1330,8 +1407,82 @@ class TimelineView(QWidget):
         index = box.findData(current)
         box.setCurrentIndex(max(0, index))
         box.blockSignals(False)
+        self._color_measures()
         if index < 0:  # the counter shown is no longer recorded anywhere
             self._metric_changed()
+
+    def _refresh_bottleneck(self) -> None:
+        """What holds the work up: live, over the last second; paused, over the time shown."""
+        graph = self.graph
+        timeline = graph.orch.timeline
+        end = graph._now()
+        live = graph.paused_at is None
+        start = end - (LIVE_BOTTLENECK if live else graph.seconds)
+        found = bottlenecks(timeline.window(start, end), timeline.limits, graph.counters_at,
+                            LIVE_SHARE if live else PAUSED_SHARE)
+        # In the vertical axis's order, the most frequent first.
+        order = list(ALL_MEASURES)
+        found = dict(sorted(found.items(), key=lambda kv: (-round(kv[1], 1), order.index(kv[0]))))
+        if (found, live) == (self._bottleneck, self._bottleneck_live):
+            return
+        self._bottleneck, self._bottleneck_live = found, live
+        self._color_measures()
+        current = {}
+        for key in found:
+            if key in METRIC:  # GPU counters only confirm a measure listed with them
+                label = METRIC[key].label
+                current[key] = label if live else f"{label} ({found[key]:.0%})"
+        now = self._clock()
+        for key, text in self._current.items():
+            if key not in current:
+                self._fading[key] = (now, text)
+        for key in current:
+            self._fading.pop(key, None)
+        self._current = current
+        when = (
+            "In the last second." if live else
+            "Paused: over the time shown, with the share of the busy time each one held the work up "
+            "(hover over the graph for any moment)."
+        )
+        self.bottleneck.setToolTip(_help(
+            "Bottleneck",
+            f"{when} Red: holding the work up now. Yellow turning green, then fading out: was, until a "
+            f"moment ago (shown for {LINGER + VANISH:g} s). {BOTTLENECK_HELP}",
+        ))
+        self._show_bottleneck()
+
+    def _show_bottleneck(self) -> None:
+        """The label: current bottlenecks in red, ended ones fading for LINGER + VANISH seconds."""
+        now = self._clock()
+        self._fading = {k: v for k, v in self._fading.items() if now - v[0] < LINGER + VANISH}
+        if self._fading:
+            if not self._fade_timer.isActive():
+                self._fade_timer.start()
+        else:
+            self._fade_timer.stop()
+        items = [(BOTTLENECK_COLOR, text) for text in self._current.values()]
+        items += [(fade_color(now - since), text)
+                  for since, text in sorted(self._fading.values(), key=lambda v: -v[0])]
+        if not items:
+            self.bottleneck.setVisible(False)
+            return
+        head = items[0][0]  # red while anything is a bottleneck now
+        # Each comma takes the colour of the item after it, so it fades out with that item.
+        body = "".join(
+            f"<span style='color:{color}'>{', ' if i else ''}{escape(text)}</span>"
+            for i, (color, text) in enumerate(items)
+        )
+        self.bottleneck.setText(f"<span style='color:{head}'><b>Bottleneck:</b></span> {body}")
+        self.bottleneck.setVisible(True)
+
+    def _color_measures(self) -> None:
+        """Bottlenecked measures are red in the vertical-axis list."""
+        box = self.metric_box
+        red = QColor(BOTTLENECK_COLOR)
+        for i in range(box.count()):
+            key = box.itemData(i)
+            if key is not None:
+                box.setItemData(i, red if key in self._bottleneck else None, Qt.ForegroundRole)
 
     def _metric_changed(self) -> None:
         self.graph.measure = ALL_MEASURES[self.metric_box.currentData()]
@@ -1407,6 +1558,7 @@ class TimelineView(QWidget):
         self.windows.setExclusive(True)
         if self.timer.isActive():
             self.timer.start(_repaint_ms(self.graph.seconds))
+        self._refresh_bottleneck()
 
     def _tick(self) -> None:
         self._watch()
@@ -1441,11 +1593,13 @@ class TimelineView(QWidget):
         self.timer.start(_repaint_ms(self.graph.seconds))
         self.slow.start(500)
         self.profiler.refresh()
+        self._show_bottleneck()  # finish (or drop) a fade the hide interrupted
         super().showEvent(event)
 
     def hideEvent(self, event) -> None:
         self.timer.stop()
         self.slow.stop()
+        self._fade_timer.stop()
         if not self.window().isVisible():
             self.graph.orch.timeline.hold = False  # Settings closed: nobody is looking at the paused history
         super().hideEvent(event)

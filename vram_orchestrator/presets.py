@@ -132,3 +132,25 @@ def model_names(directory: Path | None) -> list[str]:
         elif entry.is_file() and entry.name.endswith(".gguf") and not _is_companion(entry.name):
             names.append(entry.name.replace(".gguf", ""))
     return sorted(names, key=str.lower)
+
+
+def _first_shard(fname: str) -> bool:
+    """Not a later shard of a split GGUF (name-00002-of-00003.gguf)."""
+    return "-of-" not in fname or "-00001-of-" in fname
+
+
+def model_files(directory: Path | None, name: str) -> list[Path]:
+    """The .gguf files behind model `name` in --models-dir, the way model_names() finds it: the
+    model's own file first (the first shard of a split one), then companions (mmproj, drafts)."""
+    if directory is None:
+        return []
+    single = directory / f"{name}.gguf"
+    if single.is_file():
+        return [single]
+    try:
+        files = sorted(e.name for e in os.scandir(directory / name) if e.is_file() and e.name.endswith(".gguf"))
+    except OSError:
+        return []
+    files = [f for f in files if _first_shard(f)]
+    own = [f for f in files if not _is_companion(f)]
+    return [directory / name / f for f in own + [f for f in files if _is_companion(f)]]

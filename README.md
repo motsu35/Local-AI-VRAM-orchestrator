@@ -38,12 +38,57 @@ plugins/install_plugins.sh     # link the ComfyUI / InvokeAI / Forge plugins int
 ./run_orchestrator.sh          # start the tray app
 ```
 
-1. Open **Settings…** from the tray menu and set up your services (command, folder, URL).
+1. Open **Settings…** from the tray menu and set up your services (command, folder, URL). The
+   first start writes a `config.toml` with defaults; `config.example.toml` shows a full setup.
 2. Open WebUI: Admin Panel → Functions → import `plugins/openwebui/vram_orchestrator_filter.py`,
    enable it and make it Global.
 3. PolyStrata: start it through `plugins/polystrata/launch.py` (see [PolyStrata](docs/POLYSTRATA.md)).
 
-`plugins/install_plugins.sh --uninstall` removes the plugin links again.
+4. Optional, for the GPU counters: `sudo helpers/install_gpu_counters_helper.sh` installs the
+   helper that reads them as root (see [Profiling](docs/PROFILING.md#gpu-counters)).
+
+Every service listens on 127.0.0.1 unless you change it. `plugins/install_plugins.sh --uninstall`
+removes the plugin links again.
+
+### Default folder layout
+
+On first start the orchestrator writes a `config.toml` whose paths assume this layout, worked out
+from where the project itself sits (the top folder can have any name and live anywhere):
+
+```
+ai_tools/
+├── functionals/
+│   └── vram_orchestrator/        this project
+├── llama.cpp/                    llama.cpp built from source: build/bin/llama-server
+├── _llm_models/                  GGUF models for llama.cpp (its --models-dir)
+├── polystrata/                   PolyStrata, with its .venv and strata-*.json profiles
+├── _strata_models/               PolyStrata's models and packs (where its profiles point)
+└── sm/                           Stability Matrix, in portable mode
+    ├── StabilityMatrix.AppImage
+    └── Data/
+        ├── Packages/
+        │   ├── ComfyUI/
+        │   ├── InvokeAI/
+        │   └── Stable Diffusion WebUI Forge - Neo/
+        └── Models/               the shared model folder all three image tools use
+```
+
+Open WebUI and Playwright need no folder: they run through `uvx` and `npx` (Open WebUI keeps its
+data in `~/.open-webui`).
+
+In this setup, [Stability Matrix](https://github.com/LykosAI/StabilityMatrix) installs and updates
+ComfyUI, InvokeAI and Forge Neo, manages their extensions, and downloads models into
+`sm/Data/Models`. **Do not launch the tools from Stability Matrix**: start them from the
+orchestrator's tray menu. The orchestrator has to start a tool itself to read its console output
+(speeds, logs), set its environment for the plugins, profile it and stop it cleanly. A tool started
+elsewhere is only picked up by its port, without any of that.
+
+Stability Matrix is not required. If you install and update the tools yourself, put them anywhere
+and change the paths in **Settings → Services** (or start from `config.example.toml`).
+`plugins/install_plugins.sh` also expects `sm/Data/Packages`; without it, link the plugins by hand:
+`plugins/comfyui/vram_orchestrator` into ComfyUI's `custom_nodes/`,
+`plugins/invokeai/vram_orchestrator` into InvokeAI's `invokeai-root/nodes/`, and
+`plugins/forge/vram-orchestrator` into Forge's `extensions/`.
 
 ## Tab by tab
 
@@ -88,6 +133,12 @@ makes llama-server reload the file. More in [llama.cpp](docs/LLAMA_CPP.md).
 The same for PolyStrata's `strata-*.json` profiles: defaults that go into every profile, and each
 profile's own engine flags and keys. More in [PolyStrata](docs/POLYSTRATA.md).
 
+On both tabs, the **Model info** tab next to a model's config shows what its GGUF header says,
+read-only: an overview (architecture, parameters, trained context, heads, experts, KV cache per
+token), the chat template, tensor types with their share of the file, the type of each kind of
+tensor and of every tensor per layer, and all metadata keys. Select a row to see its whole value;
+a model with an mmproj or draft lets you pick that file instead. Only headers are read.
+
 ### GPU processes
 
 ![GPU processes](docs/images/gpu_processes.png)
@@ -109,8 +160,9 @@ requests. Speeds come from the tools' own console output.
 The last five minutes, ten samples a second. Each service's phase (waiting for VRAM, loading from
 disk, weights → VRAM, reading the prompt, generating…) is a shaded region as tall as its share of
 the measure picked under **Vertical axis** (GPU compute, memory bandwidth, VRAM, PCIe, CPU, RAM,
-disk, power). Hover for every reading; the wheel zooms, Ctrl + wheel scrolls. **Capture single
-request** pauses on the next whole request. More in [Performance](docs/PERFORMANCE.md).
+disk, power). When something holds the work up, **Bottleneck: …** names it next to the
+vertical axis, which lists it in red. Hover for every reading; the wheel zooms, Ctrl + wheel
+scrolls. **Capture single request** pauses on the next whole request. More in [Performance](docs/PERFORMANCE.md).
 
 ### Performance → CUDA profiler
 

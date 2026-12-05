@@ -1,0 +1,158 @@
+# VRAM Orchestrator example configuration.
+#
+# Copy it to config.toml and change the commands and paths to your setup, or just start the
+# orchestrator: without a config.toml it writes one with defaults. Everything here can also be
+# edited in the tray menu → Settings… (General and Services).
+#
+# Every service listens on 127.0.0.1, so only this machine can reach it. To use one from other
+# machines, change 127.0.0.1 to 0.0.0.0 in its command (and in `listen` for an on-demand service):
+# anyone who can reach that port can then use it, so only do that on a network you trust, and give
+# the service an API key where it has one.
+
+[general]
+api_host = "127.0.0.1"        # the plugins' API; keep it on loopback
+api_port = 9555
+gpu_index = 0
+safety_margin_mb = 512        # VRAM kept free on top of every request
+starvation_seconds = 30       # after this long, nothing skips ahead of the first request in line
+poll_interval = 2.0
+stop_timeout = 30
+stop_services_on_quit = false
+auto_switch_compositor = false
+compositor_discrete_on_exit = false
+full_tool_logs = false
+speed_as_seconds = false
+
+# llama.cpp in router mode: every model in --models-dir, one loaded at a time.
+[[services]]
+id = "llama"
+name = "llama.cpp"
+kind = "llamacpp"
+command = "~/ai/llama.cpp/build/bin/llama-server --models-dir ~/ai/models --models-preset llama-presets.ini --models-max 1 --host 127.0.0.1 --port 8081"
+cwd = "~/ai/vram_orchestrator"
+url = "http://127.0.0.1:8081"
+autostart = false
+idle_timeout = 300
+enabled = true
+listen = ""
+switch_compositor = false
+
+[services.env]
+
+# PolyStrata, started through the launcher so every model load is gated (see docs/POLYSTRATA.md).
+[[services]]
+id = "polystrata"
+name = "PolyStrata"
+kind = "polystrata"
+command = "~/ai/polystrata/.venv/bin/python ~/ai/vram_orchestrator/plugins/polystrata/launch.py --engine strata --config ~/ai/polystrata/strata-model.json --switch-on-request --lazy --host 127.0.0.1 --port 8090"
+cwd = "~/ai/polystrata"
+url = "http://127.0.0.1:8090"
+autostart = false
+idle_timeout = 300
+enabled = true
+listen = ""
+switch_compositor = false
+
+[services.env]
+
+# Open WebUI does not load models itself: a generic service (start, stop, logs).
+[[services]]
+id = "openwebui"
+name = "Open WebUI"
+kind = "generic"
+command = "uvx --python 3.11 open-webui@0.6.36 serve"
+cwd = "~/ai"
+url = "http://127.0.0.1:8080"
+autostart = false
+idle_timeout = 30
+enabled = true
+listen = ""
+switch_compositor = false
+
+[services.env]
+DATA_DIR = "~/.open-webui"
+
+[[services]]
+id = "comfyui"
+name = "ComfyUI"
+kind = "comfyui"
+command = "~/ai/ComfyUI/venv/bin/python main.py --listen 127.0.0.1 --port 8188"
+cwd = "~/ai/ComfyUI"
+url = "http://127.0.0.1:8188"
+autostart = false
+idle_timeout = 60
+enabled = true
+listen = ""
+switch_compositor = false
+
+[services.env]
+VIRTUAL_ENV = "~/ai/ComfyUI/venv"
+PATH = "~/ai/ComfyUI/venv/bin:${PATH}"
+
+[[services]]
+id = "invokeai"
+name = "InvokeAI"
+kind = "invokeai"
+command = "~/ai/InvokeAI/venv/bin/invokeai-web"
+cwd = "~/ai/InvokeAI"
+url = "http://127.0.0.1:9090"
+autostart = false
+idle_timeout = 300
+enabled = true
+listen = ""
+switch_compositor = false
+
+[services.env]
+VIRTUAL_ENV = "~/ai/InvokeAI/venv"
+PATH = "~/ai/InvokeAI/venv/bin:${PATH}"
+INVOKEAI_ROOT = "~/ai/InvokeAI/invokeai-root"
+
+[[services]]
+id = "forge"
+name = "Forge Neo"
+kind = "forge"
+command = "~/ai/forge-neo/venv/bin/python launch.py --cuda-malloc --skip-python-version-check"
+cwd = "~/ai/forge-neo"
+url = "http://127.0.0.1:7860"
+autostart = false
+idle_timeout = 300
+enabled = true
+listen = ""
+switch_compositor = false
+
+[services.env]
+VIRTUAL_ENV = "~/ai/forge-neo/venv"
+PATH = "~/ai/forge-neo/venv/bin:${PATH}"
+
+# Started on demand: clients connect to `listen`; the first connection starts the service on its
+# own port (`url`), and it stops again after idle_timeout seconds without traffic.
+# Anyone who can reach these can drive a browser on this machine: keep them on 127.0.0.1.
+[[services]]
+id = "playwright-server"
+name = "Playwright server"
+kind = "generic"
+command = "npx -y playwright@1.64.0 run-server --port 13000 --host 127.0.0.1"
+cwd = "~"
+url = "http://127.0.0.1:13000"
+autostart = false
+idle_timeout = 300
+enabled = true
+listen = "127.0.0.1:3000"
+switch_compositor = false
+
+[services.env]
+
+[[services]]
+id = "playwright-mcp"
+name = "Playwright MCP"
+kind = "generic"
+command = "npx -y @playwright/mcp@0.0.83 --port 18931 --host 127.0.0.1 --allowed-hosts localhost:8931,127.0.0.1:8931 --snapshot-mode full --timeout-navigation 15000 --shared-browser-context"
+cwd = "~"
+url = "http://127.0.0.1:18931"
+autostart = false
+idle_timeout = 300
+enabled = true
+listen = "127.0.0.1:8931"
+switch_compositor = false
+
+[services.env]

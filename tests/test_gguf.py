@@ -84,3 +84,59 @@ def test_estimate_includes_split_shards(tmp_path):
     est = gguf.estimate(str(first), 4096)
     assert est.weights == first.stat().st_size + 5000
     assert est.kv_cache == 0
+
+
+def write_gguf_tensors(path, kvs, tensors, align=32):
+    """GGUF v3 with tensor infos and (zeroed) data: tensors are (name, shape, ggml type id, nbytes)."""
+    infos, offset = b"", 0
+    for name, shape, ttype, nbytes in tensors:
+        infos += _s(name) + struct.pack("<I", len(shape)) + struct.pack(f"<{len(shape)}Q", *shape)
+        infos += struct.pack("<IQ", ttype, offset)
+        offset += -(-nbytes // align) * align
+    body = b"".join(_s(k) + struct.pack("<I", t) + v for k, t, v in kvs)
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(kvs)) + body + infos
+    head += b"\0" * (-len(head) % align)
+    path.write_bytes(head + b"\0" * offset)
+
+
+def test_read_header_types_sizes_and_summarised_arrays(tmp_path, monkeypatch):
+    monkeypatch.setattr(gguf, "KEEP_ARRAY", 4)
+    p = tmp_path / "t.gguf"
+    write_gguf_tensors(p, [
+        string("general.architecture", "llama"),
+        u32("general.file_type", 15),
+        string("tokenizer.chat_template", "{{ messages }}"),
+        str_array("tokenizer.ggml.tokens", [f"t{i}" for i in range(20)]),
+        u32_array("llama.attention.head_count_kv", [8, 8, 8]),
+        u32("after.arrays", 7),  # the skipped array must leave the reader in the right place
+    ], [
+        ("token_embd.weight", (64, 10), 12, 360),
+        ("blk.0.attn_q.weight", (64, 64), 12, 2304),
+        ("blk.0.attn_norm.weight", (64,), 0, 256),
+        ("blk.1.attn_q.weight", (64, 64), 14, 3360),
+        ("blk.1.attn_norm.weight", (64,), 0, 256),
+        ("odd.weight", (32,), 99, 10),
+    ])
+    h = gguf.read_header(str(p))
+    tokens = h.metadata["tokenizer.ggml.tokens"]
+    assert isinstance(tokens, gguf.ArrayInfo) and tokens.count == 20 and tokens.head[:2] == ["t0", "t1"]
+    assert h.metadata["llama.attention.head_count_kv"] == [8, 8, 8]
+    assert h.metadata["after.arrays"] == 7 and h.metadata["tokenizer.chat_template"] == "{{ messages }}"
+    assert [t.type for t in h.tensors] == ["Q4_K", "Q4_K", "F32", "Q6_K", "F32", "type 99"]
+    # Sizes come from the offsets (padded to the alignment); the last one runs to the end of the file.
+    assert [t.nbytes for t in h.tensors] == [384, 2304, 256, 3360, 256, 32]
+    assert h.tensors[1].n_elements == 4096
+    assert gguf.tensor_types(h.tensors)["F32"] == (2, 128, 512)
+    assert gguf.tensor_roles(h.tensors)["blk.#.attn_q.weight"] == {"Q4_K": 1, "Q6_K": 1}
+    # read_metadata still drops tokenizer arrays and keeps per-layer ones.
+    meta = gguf.read_metadata(str(p))
+    assert meta["tokenizer.ggml.tokens"] is None and meta["llama.attention.head_count_kv"] == [8, 8, 8]
+
+
+def test_read_header_joins_split_shards(tmp_path):
+    first = tmp_path / "m-00001-of-00002.gguf"
+    write_gguf_tensors(first, [string("general.architecture", "llama")], [("a.weight", (4,), 0, 16)])
+    write_gguf_tensors(tmp_path / "m-00002-of-00002.gguf", [u32("split.no", 1)], [("b.weight", (4,), 1, 8)])
+    h = gguf.read_header(str(first))
+    assert len(h.paths) == 2 and [t.name for t in h.tensors] == ["a.weight", "b.weight"]
+    assert h.metadata["general.architecture"] == "llama" and "split.no" not in h.metadata

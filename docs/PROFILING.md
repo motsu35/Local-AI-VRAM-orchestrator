@@ -43,7 +43,18 @@ recorded they appear under **Vertical axis** (the line is the average per pixel,
 lowest to highest sample) and in the hover text; blue `[ ]` marks each recording.
 
 The driver lets only root read these counters, so they come from a small helper,
-`helpers/gpu_counters_helper.py`, the only code in the project that runs as root:
+`helpers/gpu_counters_helper.py`, the only code in the project that runs as root. Install it once
+(and again after updating the project):
+
+```bash
+sudo helpers/install_gpu_counters_helper.sh            # --uninstall removes it
+```
+
+That copies it to `/usr/local/libexec/vram-orchestrator/gpu-counters-helper`, owned by root, and adds
+a polkit action so the password prompt says what it is for. The orchestrator only ever runs that
+copy: the one in the project folder is yours to edit, so running it as root would let anything
+running as you change what root runs. The orchestrator refuses a copy that is not root-owned all
+the way up, or that differs from the project's version.
 
 - **Start helper…** runs it through `pkexec` (one password prompt) until **Stop helper** or until
   the orchestrator quits. It records only on **Record** / **Stop**, or with **Auto record** for
@@ -51,10 +62,11 @@ The driver lets only root read these counters, so they come from a small helper,
 - It reads only `start`, `stop` and `quit` from the pipe the orchestrator opened (no socket or
   port), and runs one Nsight Systems session that collects GPU metrics only, around
   `sleep infinity` run as you.
-- It takes the user from pkexec (`PKEXEC_UID`), runs only an `nsys` owned and writable only by
-  root, writes into its own private folder and hands each recording to you as your file, stops a
-  recording after 15 minutes, and cleans up when it exits. It is standard-library Python run as
-  `/usr/bin/python3 -I`.
+- It takes the user from pkexec (`PKEXEC_UID`), runs only an `nsys` that is owned and writable only
+  by root along its whole path, gives nsys a fixed environment with its temporary files in the
+  helper's private folder, hands each recording to you as your file, stops a recording after 15
+  minutes, and cleans up when it exits. It is standard-library Python and refuses to run outside
+  isolated mode (`python3 -I`).
 
 Which instructions inside a kernel take the time (Nsight Compute) is not available this way: the
 driver checks the profiled program's own permission, so it needs

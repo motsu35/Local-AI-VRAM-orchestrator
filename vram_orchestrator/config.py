@@ -129,6 +129,18 @@ def _from_dict(cls, data: dict):
     return cls(**{k: v for k, v in data.items() if k in known})
 
 
+# Pinned, so a start never runs a release nobody has looked at. Raise them on purpose.
+OPEN_WEBUI_VERSION = "0.6.36"
+PLAYWRIGHT_VERSION = "1.64.0"
+PLAYWRIGHT_MCP_VERSION = "0.0.83"
+
+
+def first_profile(folder: Path) -> Path:
+    """The first PolyStrata profile in its folder (it serves all of them; this is the one it starts with)."""
+    found = sorted(folder.glob("strata-*.json")) if folder.is_dir() else []
+    return found[0] if found else folder / "strata-model.json"
+
+
 def default_config() -> Config:
     """Defaults matching the existing run scripts in ai_tools/."""
     root = APP_DIR.parent.parent  # .../ai_tools
@@ -154,7 +166,7 @@ def default_config() -> Config:
                     f"{q(root / 'llama.cpp/build/bin/llama-server')}"
                     f" --models-dir {q(root / '_llm_models')}"
                     f" --models-preset {q(LLAMA_PRESETS_PATH)}"
-                    " --models-max 1 --host 0.0.0.0 --port 8081"
+                    " --models-max 1 --host 127.0.0.1 --port 8081"
                 ),
                 cwd=str(root),
                 url="http://127.0.0.1:8081",
@@ -170,8 +182,8 @@ def default_config() -> Config:
                 command=(
                     f"{q(root / 'polystrata/.venv/bin/python')} {q(APP_DIR / 'plugins/polystrata/launch.py')}"
                     " --engine strata"
-                    f" --config {q(root / 'polystrata/strata-model.json')}"
-                    " --switch-on-request --lazy --host 0.0.0.0 --port 8090"
+                    f" --config {q(first_profile(root / 'polystrata'))}"
+                    " --switch-on-request --lazy --host 127.0.0.1 --port 8090"
                 ),
                 cwd=str(root / "polystrata"),
                 url="http://127.0.0.1:8090",
@@ -181,7 +193,7 @@ def default_config() -> Config:
                 id="openwebui",
                 name="Open WebUI",
                 kind="generic",
-                command="uvx --python 3.11 open-webui@latest serve",
+                command=f"uvx --python 3.11 open-webui@{OPEN_WEBUI_VERSION} serve",
                 cwd=str(root),
                 env={"DATA_DIR": "~/.open-webui"},
                 url="http://127.0.0.1:8080",
@@ -222,27 +234,27 @@ def default_config() -> Config:
                 id="playwright-server",
                 name="Playwright server",
                 kind="generic",
-                # Binds 0.0.0.0: on loopback, run-server rejects clients that connect by LAN
-                # address, and it has no --allowed-hosts option (same exposure as the old setup).
-                command="npx -y playwright@latest run-server --port 13000 --host 0.0.0.0",
+                # This machine only. To use it from other machines, set both addresses to 0.0.0.0:
+                # anyone who can reach the port can then drive a browser on this machine.
+                command=f"npx -y playwright@{PLAYWRIGHT_VERSION} run-server --port 13000 --host 127.0.0.1",
                 cwd=str(functionals),
                 url="http://127.0.0.1:13000",
-                listen="0.0.0.0:3000",
+                listen="127.0.0.1:3000",
                 idle_timeout=300,
             ),
             ServiceConfig(
                 id="playwright-mcp",
                 name="Playwright MCP",
                 kind="generic",
-                # --allowed-hosts '*': behind the proxy it binds to loopback, which would otherwise
-                # reject clients that connect by LAN address (the old 0.0.0.0 bind allowed them).
+                # This machine only; --allowed-hosts names the address clients use (the proxy's).
                 command=(
-                    "npx @playwright/mcp@latest --port 18931 --host 127.0.0.1 --allowed-hosts '*'"
+                    f"npx -y @playwright/mcp@{PLAYWRIGHT_MCP_VERSION} --port 18931 --host 127.0.0.1"
+                    " --allowed-hosts localhost:8931,127.0.0.1:8931"
                     " --snapshot-mode full --timeout-navigation 15000 --shared-browser-context"
                 ),
                 cwd=str(functionals),
                 url="http://127.0.0.1:18931",
-                listen="0.0.0.0:8931",
+                listen="127.0.0.1:8931",
                 idle_timeout=300,
             ),
         ]

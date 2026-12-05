@@ -186,6 +186,27 @@ def model_files(path: Path, cfg: dict | None = None) -> list[Path]:
     return out
 
 
+def gguf_files(path: Path) -> list[Path]:
+    """The .gguf files a profile names that are on disk: its model first, then the rest (drafts,
+    the vision projector)."""
+    cfg = read(path)
+    if cfg is None:
+        return []
+    base = Path(os.path.expanduser(str(cfg.get("cwd") or path.parent)))
+    named = [str(p) for p in model_files(path, cfg)]
+    named += [str(a) for a in cfg.get("args", []) if str(a).endswith(".gguf")]
+    vision = cfg.get("vision")
+    if isinstance(vision, dict) and isinstance(vision.get("mmproj"), str):
+        named.append(vision["mmproj"])
+    out: list[Path] = []
+    for value in named:
+        p = Path(os.path.expanduser(value))
+        p = p if p.is_absolute() else base / p
+        if p.suffix == ".gguf" and p.is_file() and p not in out:
+            out.append(p)
+    return out
+
+
 def installed(path: Path) -> bool:
     """The profile's model is on disk (every file it names with MODEL_FLAGS exists)."""
     return all(p.exists() for p in model_files(path))

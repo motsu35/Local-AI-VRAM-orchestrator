@@ -6,10 +6,12 @@ installed, and what happens after a save."""
 
 from __future__ import annotations
 
+import html
 import logging
 import threading
+from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPalette, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QGroupBox,
@@ -20,6 +22,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSplitter,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -28,10 +31,13 @@ from . import completion
 from . import presets as P
 from .completing_edit import CompletingEdit
 from .config import Config
+from .model_info import ModelInfoView
 
 log = logging.getLogger(__name__)
 
 INSTALLED = Qt.UserRole + 1
+SAVED_COLOR = "#3aa655"
+SAVED_MS = 3000  # how long the confirmation replaces the hint under the editors
 
 
 def _editor() -> CompletingEdit:
@@ -45,6 +51,11 @@ class PresetsTab(QWidget):
     DEFAULTS_PLACEHOLDER = ""
     OVERRIDE_LABEL = "Overrides for <b>{name}</b>"
     REMOVE_TOOLTIP = "Delete this model's section from the presets file (the model is not installed)."
+    SAVE_TOOLTIP = (
+        "Writes the defaults and the overrides of every model to the presets file, not only the model "
+        "selected: edits made to other models since the last save are saved too."
+    )
+    SAVED_TEXT = "Defaults and all model configs saved successfully!"
 
     def _setup(self, config: Config) -> None:
         """Set self.svc, self.path and self.presets."""
@@ -72,6 +83,10 @@ class PresetsTab(QWidget):
 
     def _footer_widgets(self) -> list[QWidget]:
         """Widgets at the left of the row under the model editor."""
+        return []
+
+    def _model_files(self, name: str) -> list[Path]:
+        """The .gguf files behind `name` that are on disk: the model first, then companions."""
         return []
 
     def _after_write(self, presets: P.Presets) -> None:
@@ -104,10 +119,12 @@ class PresetsTab(QWidget):
         self.override = _editor()
         self.override.setEnabled(False)
         self.override.setPlaceholderText(self.PLACEHOLDER)
-        self.override.installEventFilter(self)
         self.override.textChanged.connect(self._mark_overrides)
         self.preview = QPushButton("Preview override")
-        self.preview.setToolTip("Show the defaults this model inherits, in gray, below its own settings.")
+        self.preview.setToolTip(
+            "Show the defaults this model inherits, in gray, below its own settings (read-only; select and "
+            "copy as usual). Click again to edit; picking another model or tab also turns it off."
+        )
         self.preview.setCheckable(True)
         self.preview.setEnabled(False)
         self.preview.toggled.connect(self._toggle_preview)
@@ -116,9 +133,8 @@ class PresetsTab(QWidget):
         self.remove.setVisible(False)
         self.remove.clicked.connect(self._remove_config)
 
-        right = QWidget()
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(0, 0, 0, 0)
+        config_page = QWidget()
+        rl = QVBoxLayout(config_page)
         rl.addWidget(self.override_label)
         rl.addWidget(self.override, 1)
         prow = QHBoxLayout()
@@ -129,6 +145,14 @@ class PresetsTab(QWidget):
         prow.addWidget(self.preview)
         rl.addLayout(prow)
 
+        self.info = ModelInfoView()
+        right = QTabWidget()
+        right.addTab(config_page, "Config")
+        right.addTab(self.info, "Model info")
+        right.currentChanged.connect(lambda _i: self._hide_preview())
+        right.currentChanged.connect(self._refresh_info)
+        self.right_tabs = right
+
         split = QSplitter()
         split.addWidget(self.models)
         split.addWidget(right)
@@ -138,11 +162,17 @@ class PresetsTab(QWidget):
         QVBoxLayout(models_box).addWidget(split)
 
         save = QPushButton("Save presets")
+        save.setToolTip(self.SAVE_TOOLTIP)
         save.clicked.connect(self.save)
-        hint = QLabel(self.HINT)
-        hint.setWordWrap(True)
+        self.hint = QLabel()
+        self.hint.setTextFormat(Qt.RichText)
+        self.hint.setWordWrap(True)
+        self._restore_hint()
+        self._hint_timer = QTimer(self)
+        self._hint_timer.setSingleShot(True)
+        self._hint_timer.timeout.connect(self._restore_hint)
         bottom = QHBoxLayout()
-        bottom.addWidget(hint, 1)
+        bottom.addWidget(self.hint, 1)
         bottom.addWidget(save)
 
         vsplit = QSplitter(Qt.Vertical)
@@ -196,6 +226,7 @@ class PresetsTab(QWidget):
             self.preview.setEnabled(False)
             self.remove.setVisible(False)
             self.override_label.setText("Select a model to override its settings.")
+            self._refresh_info()
             return
         name = current.data(Qt.UserRole)
         self.remove.setVisible(not current.data(INSTALLED))
@@ -205,6 +236,23 @@ class PresetsTab(QWidget):
         self.override.setPlainText(self.presets.sections.get(name, ""))
         self.override.set_entries(self._completions(name))
         self._model = name
+        self._refresh_info()
+
+    def _refresh_info(self) -> None:
+        """Fill the Model info tab for the selected model (only while that tab is showing)."""
+        if self.right_tabs.currentWidget() is not self.info:
+            return
+        item = self.models.currentItem()
+        if item is None:
+            self.info.clear("Select a model to see what its GGUF header says.")
+            return
+        name = item.data(Qt.UserRole)
+        try:
+            files = self._model_files(name)
+        except OSError as e:
+            self.info.clear(f"Could not look for the files of {name}: {e}")
+            return
+        self.info.show_files(files, f"No .gguf file found for {name}.")
 
     def _remove_question(self, name: str) -> str:
         return f"Remove the settings for <b>{name}</b> from\n{self.path}?"
@@ -284,6 +332,10 @@ class PresetsTab(QWidget):
     def _hide_preview(self) -> None:
         if not self._previewing:
             return
+        # Drop the preview's gray so the overrides read in the normal colour (still _previewing:
+        # the text changing here must not be taken for an edit of the overrides).
+        self.override.document().clear()
+        self.override.setCurrentCharFormat(QTextCharFormat())
         self._previewing = False
         self.override.setReadOnly(False)
         self.override.setPlainText(self.presets.sections.get(self._model, "") if self._model else "")
@@ -293,11 +345,10 @@ class PresetsTab(QWidget):
         self.preview.setText("Preview override")
         self.preview.blockSignals(False)
 
-    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
-        # Typing into the preview drops back to the plain overrides, then the key applies.
-        if obj is self.override and self._previewing and event.type() == QEvent.KeyPress and event.text():
-            self._hide_preview()
-        return super().eventFilter(obj, event)
+    def hideEvent(self, event) -> None:
+        # Another settings tab: come back to the editable overrides.
+        self._hide_preview()
+        super().hideEvent(event)
 
     # ----- saving -----------------------------------------------------------------------
 
@@ -321,7 +372,16 @@ class PresetsTab(QWidget):
             return False
         self._saved = self.presets.dumps()
         self._after_write(self.presets)
+        self._show_saved()
         return True
+
+    def _show_saved(self) -> None:
+        """The hint under the editors says the save worked, for a few seconds."""
+        self.hint.setText(f'<span style="color:{SAVED_COLOR}"><b>{html.escape(self.SAVED_TEXT)}</b></span>')
+        self._hint_timer.start(SAVED_MS)
+
+    def _restore_hint(self) -> None:
+        self.hint.setText(html.escape(self.HINT))
 
 
 class LlamaPresetsTab(PresetsTab):
@@ -339,13 +399,36 @@ class LlamaPresetsTab(PresetsTab):
         self.presets = P.Presets.load(self.path)
 
     def _installed(self) -> set[str]:
+        """Models in --models-dir, plus what the running router can load from disk (models a
+        preset section points at with model = ..., and cached downloads). Not every name the
+        router lists: it lists each preset section, even one whose model file was deleted."""
         installed = set(P.model_names(P.models_dir(self.svc)))
         if self.orch is not None and self.svc is not None:
+            adapter = getattr(self.orch, "adapters", {}).get(self.svc.id)
             try:
-                installed |= set(self.orch.models(self.svc.id))  # router names, incl. cached downloads
+                if adapter is not None and hasattr(adapter, "models_on_disk"):
+                    installed |= set(adapter.models_on_disk())
             except Exception:  # noqa: BLE001 - the list from disk is enough
-                pass
+                log.debug("llama.cpp model list unavailable", exc_info=True)
         return installed
+
+    def _model_files(self, name: str) -> list[Path]:
+        """The model as its preset names it (model / m), else as --models-dir holds it, else as the
+        router reports it; then the projector and draft the preset names."""
+        if self.svc is None:
+            return []
+        opts = P.options(self.presets.sections.get(name, ""))
+
+        def named(*keys: str) -> list[Path]:
+            return [P._resolve(self.svc, opts[k]) for k in keys if opts.get(k)]
+
+        files = named("model", "m") or P.model_files(P.models_dir(self.svc), name)
+        if not files and self.orch is not None:
+            adapter = getattr(self.orch, "adapters", {}).get(self.svc.id)
+            if adapter is not None and hasattr(adapter, "model_file") and (path := adapter.model_file(name)):
+                files = [Path(path)]
+        files += named("mmproj", "mm", "model-draft", "md")
+        return [p for i, p in enumerate(files) if p.is_file() and p not in files[:i]]
 
     def _after_write(self, presets: P.Presets) -> None:
         self._reload_llama()
@@ -364,9 +447,12 @@ class LlamaPresetsTab(PresetsTab):
         from .processes import port_open
 
         url = self.svc.url.rstrip("/") + "/models?reload=1"
+        port = self.svc.port()
 
+        # Only plain values in here, never self: if the thread held the last reference to this
+        # widget, Qt would destroy it off the GUI thread and crash.
         def run() -> None:
-            if not port_open(self.svc.port()):
+            if not port_open(port):
                 return
             try:
                 http_json("GET", url, timeout=30)

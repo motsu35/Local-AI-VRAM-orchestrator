@@ -3,8 +3,9 @@
 ## Start on demand
 
 A service with **Start on demand at** set (`listen` in `config.toml`) is socket-activated. The
-orchestrator listens on that address; the first connection starts the service on its internal
-port (`url`), and traffic is forwarded both ways. It is stopped after `idle_timeout` seconds
+orchestrator listens on that address (`127.0.0.1:3000`, or just `3000`, for this machine only;
+`0.0.0.0:3000` for every machine that can reach it); the first connection starts the service on
+its internal port (`url`), and traffic is forwarded both ways. It is stopped after `idle_timeout` seconds
 without traffic. Clients keep using the old ports. This works for any TCP protocol, including
 HTTP, websockets and MCP.
 

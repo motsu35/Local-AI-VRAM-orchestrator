@@ -139,6 +139,9 @@ class CompletingEdit(QPlainTextEdit):
         if popup.isVisible() and key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Escape):
             event.ignore()  # the completer takes these: Tab / Enter complete, Escape closes
             return
+        if self.isReadOnly():  # e.g. the presets preview: select and copy only, no completion
+            super().keyPressEvent(event)
+            return
         if key == Qt.Key_Tab and not (event.modifiers() & ~Qt.KeypadModifier):
             # Tab opens the list; a preset file has no use for tab characters.
             self._open(self._cursor_context())

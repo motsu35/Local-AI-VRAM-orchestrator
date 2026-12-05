@@ -561,3 +561,190 @@ def test_hover_shows_idle_services_as_one_line(qtbot_like):
     assert html.count("model: SDXL") == 2  # details only for the active ones
     b_part = html[pos[1]:pos[2]]
     assert "CPU compute" not in b_part and "GPU compute" not in b_part  # nothing else for idle B
+
+
+# ----- bottlenecks -----------------------------------------------------------------------------
+
+from vram_orchestrator.timeline import bottlenecks, sample_bottlenecks  # noqa: E402
+
+GB = 1024**3
+LIMITS = Limits(vram=24 * GB, ram=64 * GB, power=350.0, pcie=31.5e9, cpu_full=50.0)
+
+
+def working(t=0.0, phase_="generating", mods=(), cpu=5.0, **system):
+    sysv = {"gpu": 40.0, "gpu_bw": 20.0, "ram": 8 * GB, "power": 150.0, "pcie_rx": 0.0, "pcie_tx": 0.0, **system}
+    return Sample(t, sysv, {"svc": ServiceSample(phase_, tuple(mods), {"cpu": cpu})})
+
+
+@pytest.mark.parametrize("sample, expected", [
+    (working(), set()),
+    (working(gpu=100.0, gpu_bw=85.0), {"gpu_bw"}),  # LLM decode: kernels always running, VRAM busy
+    (working(gpu=99.0, gpu_bw=40.0, phase_="prompt"), {"gpu"}),  # prefill: compute bound
+    (working(phase_="loading_disk"), {"disk"}),
+    (working(mods=("disk",)), {"disk"}),
+    (working(pcie_rx=25e9, mods=("pcie",)), {"pcie_rx"}),
+    (working(pcie_rx=2e9, mods=("pcie",)), set()),  # some PCIe traffic is not a limit
+    (working(cpu=48.0), {"cpu"}),  # every physical core of a 2-way SMT CPU busy, GPU waiting
+    (working(cpu=48.0, gpu=97.0), {"gpu"}),  # CPU busy, but the GPU is the one at its limit
+    (working(ram=63 * GB), {"ram"}),
+    (working(power=345.0, gpu=99.0), {"gpu", "power"}),
+])
+def test_sample_bottlenecks(sample, expected):
+    busy, found = sample_bottlenecks(sample, LIMITS)
+    assert busy and found == expected
+
+
+def test_waiting_for_vram_is_a_vram_bottleneck_and_idle_is_none():
+    waiting = Sample(0, {"gpu": 0.0}, {"svc": ServiceSample("waiting", (), {})})
+    assert sample_bottlenecks(waiting, LIMITS) == (True, {"vram"})
+    for phase_ in (None, "unloading"):
+        idle = Sample(0, {"gpu": 100.0, "gpu_bw": 100.0}, {"svc": ServiceSample(phase_, (), {})})
+        assert sample_bottlenecks(idle, LIMITS) == (False, set())
+
+
+def test_gpu_counters_decide_compute_or_memory_over_nvml():
+    s = working(gpu=100.0, gpu_bw=40.0)  # NVML alone would say compute
+    busy, found = sample_bottlenecks(s, LIMITS, {"dram_read": 82.0, "dram_write": 3.0, "sm_issue": 30.0})
+    assert found == {"gpu_bw", "gc:dram_read"}
+    busy, found = sample_bottlenecks(s, LIMITS, {"dram_read": 20.0, "sm_issue": 75.0, "tensor": 90.0, "pcie_rx": 80.0})
+    assert found == {"gpu", "gc:sm_issue", "gc:tensor", "pcie_rx", "gc:pcie_rx"}
+
+
+def test_bottlenecks_over_a_window():
+    samples = [working(t=i / 10, gpu=100.0, gpu_bw=90.0) for i in range(7)]
+    samples += [working(t=0.7 + i / 10, phase_="loading_disk") for i in range(3)]
+    samples += [Sample(2.0, {}, {"svc": ServiceSample(None, (), {})})] * 5  # idle: not counted
+    assert bottlenecks(samples, LIMITS) == {"gpu_bw": pytest.approx(0.7)}
+    assert bottlenecks(samples, LIMITS, share=0.25) == {"gpu_bw": pytest.approx(0.7), "disk": pytest.approx(0.3)}
+    assert bottlenecks(samples[:2], LIMITS) == {}  # too few busy samples to say
+    calls = []
+    bottlenecks(samples[:3], LIMITS, counters_at=lambda t: calls.append(t))
+    assert calls == [0.0, 0.1, 0.2]
+
+
+def test_bottleneck_shows_next_to_the_axis_and_reddens_the_measure(qtbot_like):
+    import time as _time
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor
+
+    from vram_orchestrator.timeline_tab import BOTTLENECK_COLOR, TimelineView
+
+    orch = fake_orch()
+    orch.timeline = TimelineRecorder(orch)
+    orch.timeline.limits = LIMITS
+    orch.profiler = SimpleNamespace(available=False)
+    view = TimelineView(orch)
+    _APP.append(view)
+
+    def color(key):
+        return view.metric_box.itemData(view.metric_box.findData(key), Qt.ForegroundRole)
+
+    view._refresh_bottleneck()
+    assert view.bottleneck.isHidden() and color("gpu_bw") is None
+
+    now = _time.monotonic()
+    orch.timeline.samples.extend(working(t=now - 0.9 + i / 10, gpu=100.0, gpu_bw=88.0) for i in range(10))
+    view._refresh_bottleneck()
+    assert not view.bottleneck.isHidden()
+    assert "Bottleneck:" in view.bottleneck.text() and "GPU memory bandwidth" in view.bottleneck.text()
+    assert "GPU compute" not in view.bottleneck.text()
+    assert QColor(color("gpu_bw")) == QColor(BOTTLENECK_COLOR) and color("gpu") is None
+
+    # Hover text names it for that moment too.
+    view.graph.resize(800, 300)
+    x = view.graph._layout(["svc"])[0].right() - 1
+    assert "Bottleneck: GPU memory bandwidth" in view.graph._tooltip(x)
+
+    # Paused: over the time shown, with each one's share of the busy time.
+    view.pause.setChecked(True)
+    assert "(100%)" in view.bottleneck.text()
+    view.pause.setChecked(False)
+
+    # Once the work is gone the measure is back to the normal colour at once; the label keeps it,
+    # yellow turning green over LINGER seconds, then fading out over VANISH seconds, then hides.
+    from vram_orchestrator.timeline_tab import LINGER, LINGER_FROM, LINGER_TO, VANISH
+
+    clock = [1000.0]
+    view._clock = lambda: clock[0]
+    orch.timeline.samples.clear()
+    view._refresh_bottleneck()
+    assert color("gpu_bw") is None
+    assert not view.bottleneck.isHidden() and view._fade_timer.isActive()
+    assert "GPU memory bandwidth" in view.bottleneck.text() and LINGER_FROM in view.bottleneck.text()
+    assert BOTTLENECK_COLOR not in view.bottleneck.text()
+    clock[0] += LINGER
+    view._fade_timer.timeout.emit()
+    assert not view.bottleneck.isHidden() and "rgba(58,166,85,1.00)" in view.bottleneck.text()
+    assert QColor(LINGER_TO).name() == "#3aa655"
+    clock[0] += VANISH - 0.01
+    view._fade_timer.timeout.emit()
+    assert not view.bottleneck.isHidden() and "rgba(58,166,85,0.02)" in view.bottleneck.text()
+    clock[0] += 0.02
+    view._fade_timer.timeout.emit()
+    assert view.bottleneck.isHidden() and not view._fade_timer.isActive()
+
+
+def test_ended_bottleneck_lingers_beside_current_ones(qtbot_like):
+    import time as _time
+
+    from vram_orchestrator.timeline_tab import BOTTLENECK_COLOR, LINGER, LINGER_FROM, VANISH, TimelineView
+
+    orch = fake_orch()
+    orch.timeline = TimelineRecorder(orch)
+    orch.timeline.limits = LIMITS
+    orch.profiler = SimpleNamespace(available=False)
+    view = TimelineView(orch)
+    _APP.append(view)
+    clock = [50.0]
+    view._clock = lambda: clock[0]
+
+    def feed(**kw):
+        now = _time.monotonic()
+        orch.timeline.samples.clear()
+        orch.timeline.samples.extend(working(t=now - 0.9 + i / 10, **kw) for i in range(10))
+        view._refresh_bottleneck()
+
+    feed(phase_="loading_disk")
+    feed(gpu=100.0, gpu_bw=90.0)  # the load ended, generation is memory bound
+    text = view.bottleneck.text()
+    assert text.index("GPU memory bandwidth") < text.index("Disk read")  # current first
+    assert f"color:{BOTTLENECK_COLOR}'>GPU memory bandwidth" in text
+    assert f"color:{LINGER_FROM}'>, Disk read" in text  # its comma fades with it
+
+    # Back to a bottleneck while it fades: red again, no longer fading.
+    clock[0] += 1.0
+    feed(gpu=100.0, gpu_bw=90.0, mods=("disk",))
+    assert f"color:{BOTTLENECK_COLOR}'>, Disk read" in view.bottleneck.text() and not view._fading
+
+    # Everything ends: both fade together and the label goes after LINGER + VANISH.
+    feed()
+    clock[0] += LINGER + VANISH
+    view._fade_timer.timeout.emit()
+    assert view.bottleneck.isHidden()
+
+
+def test_fade_color_goes_yellow_to_green_then_transparent():
+    from vram_orchestrator.timeline_tab import LINGER, LINGER_FROM, LINGER_TO, VANISH, fade_color
+
+    assert fade_color(0) == LINGER_FROM == "#d9c200"
+    assert fade_color(LINGER / 2) not in (LINGER_FROM, LINGER_TO)
+    assert fade_color(LINGER - 1e-9) == LINGER_TO
+    assert fade_color(LINGER) == "rgba(58,166,85,1.00)"
+    assert fade_color(LINGER + VANISH / 2) == "rgba(58,166,85,0.50)"
+    assert fade_color(LINGER + VANISH) == fade_color(LINGER * 5) == "rgba(58,166,85,0.00)"
+
+
+def test_time_controls_sit_right_next_to_pause(qtbot_like):
+    from vram_orchestrator.timeline_tab import TimelineView
+
+    orch = fake_orch()
+    orch.timeline = TimelineRecorder(orch)
+    orch.profiler = SimpleNamespace(available=False)
+    view = TimelineView(orch)
+    _APP.append(view)
+    row = view.layout().itemAt(0).layout()
+    widgets = [row.itemAt(i).widget() for i in range(row.count())]
+    stretch = next(i for i in range(row.count()) if row.itemAt(i).spacerItem() and row.stretch(i))
+    assert widgets.index(view.metric_box) < widgets.index(view.bottleneck) < stretch
+    assert stretch < widgets.index(view.single) < widgets.index(view.pause)

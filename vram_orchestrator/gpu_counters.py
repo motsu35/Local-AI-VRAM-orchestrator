@@ -28,8 +28,12 @@ from .timeline import KEEP, Metric, request_span
 
 log = logging.getLogger(__name__)
 
-HELPER = APP_DIR / "helpers" / "gpu_counters_helper.py"
-PYTHON = "/usr/bin/python3"  # root-owned; the project's own venv is writable by the user
+# The helper's source, and the root-owned copy that pkexec runs (helpers/install_gpu_counters_helper.sh
+# puts it there). The source is the user's to edit, so it is never run as root itself: anything
+# running as the user could change it and wait for the password prompt.
+HELPER_SOURCE = APP_DIR / "helpers" / "gpu_counters_helper.py"
+HELPER = Path("/usr/local/libexec/vram-orchestrator/gpu-counters-helper")
+INSTALL_HINT = "sudo helpers/install_gpu_counters_helper.sh"
 CAPTURE_DIR = STATE_DIR / "gpu_counters"
 KEEP_CAPTURES = 10  # recent recordings kept in memory for the timeline
 BUCKET = 0.01  # seconds: the coarse copy drawn on long views
@@ -151,7 +155,28 @@ def read_capture(path: Path) -> CounterCapture:
 
 
 def helper_command(nsys: str) -> list[str]:
-    return ["pkexec", PYTHON, "-I", str(HELPER), "--nsys", nsys]
+    return ["pkexec", str(HELPER), "--nsys", nsys]
+
+
+def helper_problem(helper: Path = HELPER, source: Path = HELPER_SOURCE) -> str:
+    """Why the installed helper must not be run as root, or "" when it is fine: it must exist, be
+    owned and writable only by root along its whole path, and match this version's source."""
+    if not helper.exists():
+        return f"The GPU counter helper is not installed. Install it once with: {INSTALL_HINT}"
+    p = helper
+    while True:
+        st = p.stat()
+        if st.st_uid != 0 or st.st_mode & 0o022:
+            return f"{p} is not owned and writable only by root; reinstall with: {INSTALL_HINT}"
+        if p.parent == p:
+            break
+        p = p.parent
+    try:
+        if source.exists() and helper.read_bytes() != source.read_bytes():
+            return f"The installed GPU counter helper is from another version; update it with: {INSTALL_HINT}"
+    except OSError as e:
+        return f"Cannot read {helper}: {e}"
+    return ""
 
 
 class GpuCounters:
@@ -177,16 +202,14 @@ class GpuCounters:
     def available(self) -> bool:
         if self.command is not None:
             return True
-        return bool(self.nsys and shutil.which("pkexec") and os.path.exists(PYTHON) and HELPER.exists())
+        return not self.missing()
 
     def missing(self) -> str:
         if not self.nsys:
             return "Nsight Systems (nsys) is not installed"
         if not shutil.which("pkexec"):
             return "pkexec (polkit) is not installed"
-        if not os.path.exists(PYTHON):
-            return f"{PYTHON} is missing"
-        return ""
+        return helper_problem()
 
     # ----- the helper process -----------------------------------------------------------
 

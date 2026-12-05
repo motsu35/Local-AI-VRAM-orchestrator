@@ -90,6 +90,11 @@ class StrataPresetsTab(PresetsTab):
         "sampling.temperature = 0.6\n"
         "!--no-draft"
     )
+    SAVE_TOOLTIP = (
+        "Writes the defaults to strata-presets.ini and the settings of every profile to its strata-*.json, "
+        "not only the profile selected: edits made to other profiles since the last save are saved too."
+    )
+    SAVED_TEXT = "Defaults and all profiles saved successfully!"
     HINT = (
         "A model's own settings win over the defaults; delete a line to use the default (or drop the setting). "
         "--flag = value is an engine flag, key = value a profile key (dotted for nested), !key removes it. "
@@ -110,6 +115,12 @@ class StrataPresetsTab(PresetsTab):
     def _installed(self) -> set[str]:
         """Profiles whose model files are all on disk; the rest show as not installed."""
         return {name for name, paths in self._profiles.items() if all(S.installed(p) for p in paths)}
+
+    def _model_files(self, name: str) -> list[Path]:
+        files: list[Path] = []
+        for path in self._profiles.get(name, []):
+            files += [p for p in S.gguf_files(path) if p not in files]
+        return files
 
     def _remove_question(self, name: str) -> str:
         files = [p for path in self._profiles.get(name, []) for p in S.profile_files(path)]

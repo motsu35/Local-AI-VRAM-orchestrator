@@ -179,6 +179,105 @@ class Limits:
     vram: float = 0.0
     ram: float = 0.0
     power: float = 0.0
+    pcie: float = 0.0  # bytes/s each way at the link's top generation and width (0: unknown)
+    cpu_full: float = 100.0  # system CPU % with every physical core busy (50 with 2-way SMT)
+
+
+# ----- bottlenecks ----------------------------------------------------------------------
+
+# Phases in which a service is doing work that a resource can hold up.
+WORKING = frozenset({"loading_disk", "loading_vram", "loading", "prompt", "generating", "working"})
+# NVML readings at or above these mean the resource is saturated.
+GPU_BUSY = 95.0  # % of the time a kernel ran
+GPU_BW_BUSY = 75.0  # % of the time VRAM was read or written
+GPU_IDLE_ENOUGH = 80.0  # below this the GPU is waiting on something else (CPU)
+PCIE_BUSY = 0.6  # share of the link's peak: NVML's 20 ms readings rarely get far above it
+POWER_BUSY = 0.97  # share of the enforced power limit
+RAM_BUSY = 0.95  # share of the PC's RAM held by programs
+CPU_BUSY = 0.85  # share of Limits.cpu_full
+# GPU counters (when a recording covers the moment) decide compute vs memory instead of NVML.
+COUNTER_BUSY = 70.0  # %
+# Bytes/s per lane of each PCIe generation (after line coding).
+PCIE_LANE = {1: 250e6, 2: 500e6, 3: 984.6e6, 4: 1969e6, 5: 3938e6, 6: 7563e6}
+
+BOTTLENECK_HELP = (
+    "What the work in progress is waiting on, from the readings: VRAM (size) while a service waits for "
+    "memory; disk read while a model loads from disk or a service reads from disk as it works; GPU memory "
+    f"bandwidth when VRAM is busy {GPU_BW_BUSY:.0f}% of the time or more; GPU compute when kernels run "
+    f"{GPU_BUSY:.0f}% of the time or more without that; PCIe when traffic reaches {PCIE_BUSY:.0%} of the "
+    f"link's peak; CPU when a service keeps {CPU_BUSY:.0%} of the physical cores busy while the GPU is under "
+    f"{GPU_IDLE_ENOUGH:.0f}%; System RAM above {RAM_BUSY:.0%} full; GPU power at {POWER_BUSY:.0%} of its limit "
+    "or more. Where a GPU counter recording covers the moment, its VRAM bandwidth, SM issue, tensor and PCIe "
+    f"counters (at {COUNTER_BUSY:.0f}% or more) decide between compute, memory bandwidth and PCIe instead."
+)
+
+
+def sample_bottlenecks(
+    s: Sample, limits: Limits, counters: dict[str, float] | None = None
+) -> tuple[bool, set[str]]:
+    """(any service working or waiting at this sample, the measures holding it up).
+
+    Measure keys are those of the vertical axis: METRICS, and "gc:<counter>" for GPU counters
+    (counters: counter key -> value at this moment, when a recording covers it)."""
+    phases = [ss for ss in s.services.values() if ss.phase in WORKING or ss.phase == "waiting"]
+    if not phases:
+        return False, set()
+    out: set[str] = set()
+    if any(ss.phase == "waiting" for ss in phases):
+        out.add("vram")
+    working = [ss for ss in phases if ss.phase in WORKING]
+    if not working:
+        return True, out
+    sysv = s.system
+    gpu, gpu_bw = sysv.get("gpu", 0.0), sysv.get("gpu_bw", 0.0)
+    if any(ss.phase == "loading_disk" or "disk" in ss.mods for ss in working):
+        out.add("disk")
+    counters = counters or {}
+    dram = {k: counters[k] for k in ("dram_read", "dram_write") if k in counters}
+    compute = {k: counters[k] for k in ("sm_issue", "tensor") if k in counters}
+    if dram or compute:
+        if sum(dram.values()) >= COUNTER_BUSY:
+            out.add("gpu_bw")
+            out |= {"gc:" + k for k, v in dram.items() if v >= COUNTER_BUSY / 2}
+        busy_compute = {k for k, v in compute.items() if v >= COUNTER_BUSY}
+        if busy_compute:
+            out.add("gpu")
+            out |= {"gc:" + k for k in busy_compute}
+    elif gpu_bw >= GPU_BW_BUSY:
+        out.add("gpu_bw")
+    elif gpu >= GPU_BUSY:
+        out.add("gpu")
+    for key in ("pcie_rx", "pcie_tx"):
+        if counters.get(key, 0.0) >= COUNTER_BUSY:
+            out |= {key, "gc:" + key}
+        elif limits.pcie and sysv.get(key, 0.0) >= PCIE_BUSY * limits.pcie:
+            out.add(key)
+    if gpu < GPU_IDLE_ENOUGH and any(ss.values.get("cpu", 0.0) >= CPU_BUSY * limits.cpu_full for ss in working):
+        out.add("cpu")
+    if limits.ram and sysv.get("ram", 0.0) >= RAM_BUSY * limits.ram:
+        out.add("ram")
+    if limits.power and sysv.get("power", 0.0) >= POWER_BUSY * limits.power:
+        out.add("power")
+    return True, out
+
+
+def bottlenecks(samples: list[Sample], limits: Limits, counters_at=None, share: float = 0.5,
+                least: int = 3) -> dict[str, float]:
+    """Measure key -> the share of the active samples (a service working or waiting) in which it
+    held the work up, for those at `share` or more; nothing with fewer than `least` active
+    samples. counters_at(t): counter key -> value at time t, or None."""
+    active = 0
+    counts: dict[str, int] = {}
+    for s in samples:
+        busy_now, keys = sample_bottlenecks(s, limits, counters_at(s.t) if counters_at else None)
+        if not busy_now:
+            continue
+        active += 1
+        for k in keys:
+            counts[k] = counts.get(k, 0) + 1
+    if active < least:
+        return {}
+    return {k: n / active for k, n in counts.items() if n / active >= share}
 
 
 # ----- pure logic (tested) --------------------------------------------------------------
@@ -454,6 +553,14 @@ class TimelineRecorder:
                 self.limits.power = nv.nvmlDeviceGetEnforcedPowerLimit(gpu._handle) / 1000
             except nv.NVMLError:
                 pass
+            try:
+                gen = nv.nvmlDeviceGetMaxPcieLinkGeneration(gpu._handle)
+                width = nv.nvmlDeviceGetMaxPcieLinkWidth(gpu._handle)
+                self.limits.pcie = PCIE_LANE.get(gen, 0.0) * width
+            except nv.NVMLError:
+                pass
+        physical = psutil.cpu_count(logical=False) or self._ncpu
+        self.limits.cpu_full = 100.0 * min(1.0, physical / self._ncpu)
         psutil.cpu_percent(None)  # start the system CPU counter
 
     # ----- thread -----------------------------------------------------------------------

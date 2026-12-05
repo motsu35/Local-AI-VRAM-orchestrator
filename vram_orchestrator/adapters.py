@@ -318,6 +318,22 @@ class LlamaAdapter(RouterAdapter):
     def load(self, model: str) -> None:
         http_json("POST", self.url("/models/load"), {"model": model}, timeout=10)
 
+    def model_file(self, model: str) -> str | None:
+        """The --model path the router starts `model` with, if it has said."""
+        return _arg(self._models.get(model, {}).get("status", {}).get("args", []), "--model", "-m")
+
+    def models_on_disk(self) -> list[str]:
+        """The models whose weights are there: downloads in the router's cache, and models whose
+        --model file exists. The router also lists every --models-preset section, even one whose
+        model file is gone (no --model at all), so models() alone cannot tell."""
+        self.models()  # fetch the list if it was never fetched
+        out = []
+        for name, entry in self._models.items():
+            path = self.model_file(name)
+            if entry.get("source") == "cache" or (path and os.path.isfile(os.path.expanduser(path))):
+                out.append(name)
+        return sorted(out)
+
     def _key(self, model: str) -> str | None:
         args = self._models.get(model, {}).get("status", {}).get("args", [])
         if not args:

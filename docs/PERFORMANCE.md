@@ -57,7 +57,33 @@ weights streamed in).
 NVML averages utilization over up to a second, so the 1 s view shows when something happens more
 than how much.
 
+### Bottleneck
+
+While something holds the work up, **Bottleneck: …** appears next to **Vertical axis**, and those
+measures are red in its list (one click to show them). Live, it is what held the work up for at
+least half of the last second; paused, it is what did for at least a quarter of the busy time
+shown, with each one's share. One that ends stays in the label, yellow turning green over
+2 s and then fading out over 0.6 s, so a short one can still be read. The hover text names the bottleneck at that moment.
+
+| Bottleneck | When (a service working, unless said) |
+|---|---|
+| VRAM (size) | a service is waiting for VRAM |
+| Disk read | loading from disk, or reading from disk while it works |
+| GPU memory bandwidth | NVML memory utilization 75% or more |
+| GPU compute | NVML utilization 95% or more, memory bandwidth under 75% |
+| PCIe | 60% or more of the link's peak (its top generation × width) |
+| CPU compute | the service keeps 85% of the physical cores busy, the GPU is under 80% |
+| System RAM | over 95% full |
+| GPU power | 97% or more of the power limit |
+
+Where a GPU counter recording covers the moment, its VRAM bandwidth, SM issue, tensor and PCIe
+counters (70% or more) decide between compute, memory bandwidth and PCIe instead of NVML, and
+the counters themselves turn red under **Vertical axis**.
+
 ### Controls
+
+Vertical axis (and the bottleneck) are on the left; time shown, Capture single request and Pause
+on the right.
 
 - **Time shown**: 1 s, 15 s, 1 min or 5 min. The wheel zooms; zooming the live graph sets the time
   scale, zooming a paused one keeps the moment under the pointer in place.

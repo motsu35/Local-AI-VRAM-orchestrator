@@ -199,7 +199,9 @@ class SettingsDialog(QDialog):
         self.f_env.setFixedHeight(80)
         self.f_url = QLineEdit()
         self.f_listen = QLineEdit()
-        self.f_listen.setPlaceholderText("e.g. 0.0.0.0:3000 — leave empty to start/stop manually")
+        self.f_listen.setPlaceholderText(
+            "e.g. 127.0.0.1:3000 (0.0.0.0:3000 opens it to your network) — leave empty to start/stop manually"
+        )
         self.f_listen.setToolTip(
             "The orchestrator listens on this address and starts the service when something connects,\n"
             "forwarding to the port in URL (the service's internal port). Stopped again after the idle timeout."

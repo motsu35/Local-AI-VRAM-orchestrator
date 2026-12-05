@@ -42,6 +42,11 @@
 
 ## HTTP API
 
+The API listens on `127.0.0.1:9555` and only the plugins call it, so it refuses anything that looks
+like a web page: requests with an `Origin` header, POST bodies that are not `application/json`, and
+(while on loopback) a `Host` header that is not `127.0.0.1` or `localhost`. Bodies are JSON objects
+of at most 64 KB.
+
 | Endpoint | Body | Purpose |
 |---|---|---|
 | `POST /v1/request` | `{service, model, bytes?}` | Ask to load. Returns `granted`, `wait` (with `retry_after` and `position`) or `unmanaged` |
@@ -68,14 +73,14 @@ starts and once it passes 16 MB. **Write the full console output of services to 
 | Path | What |
 |---|---|
 | `run_orchestrator.sh` | Launcher (also used by the start-menu entry) |
-| `config.toml` | Settings and services; edit via **Settings…** |
-| `llama-presets.ini` | llama-server model presets; edit in Settings → llama.cpp presets |
-| `llama-presets.example.ini` | A commented starting point for `llama-presets.ini` |
+| `config.toml` | This machine's settings and services, written on first start; edit via **Settings…** (not in git) |
+| `config.example.toml` | A full example setup |
+| `llama-presets.ini` | llama-server model presets, copied from `llama-presets.example.ini` on first start; edit in Settings → llama.cpp presets (not in git) |
 | `strata-presets.ini` | Defaults for PolyStrata's profiles; edit in Settings → Strata presets |
-| `state/` | Logs, raw console output, measured model sizes, profiler captures (not in git) |
+| `state/` | Logs, raw console output, measured model sizes, profiler captures; readable only by you (not in git) |
 | `plugins/` | Tool plugins, the PolyStrata launcher, the Open WebUI filter, `install_plugins.sh` |
 | `vram_orchestrator/` | The tray app: scheduler, GPU monitor, process manager, adapters, API, GUI |
-| `helpers/gpu_counters_helper.py` | The only code that runs as root (see [Profiling](PROFILING.md#gpu-counters)) |
+| `helpers/` | The GPU counter helper (the only code that runs as root) and its install script (see [Profiling](PROFILING.md#gpu-counters)) |
 | `tests/` | pytest suite |
 | `docs/` | This documentation, its screenshots and `make_screenshots.py` |
 | `ADDING_A_TOOL.md` | Guide for an AI agent adding support for a new tool |

@@ -19,7 +19,8 @@ At a start without --lazy the server's API is not up yet, so the orchestrator ca
 model up and lets it through: start with --lazy. If the orchestrator is not running, or
 PolyStrata no longer has these functions, the server runs as if launched directly.
 
-The PolyStrata folder is $POLYSTRATA_ROOT, else the working directory.
+The PolyStrata folder is $POLYSTRATA_ROOT, else the working directory. Either the checkout
+itself or its terminal/ folder works (newer PolyStrata keeps serve/ under terminal/).
 """
 
 from __future__ import annotations
@@ -117,9 +118,12 @@ def install(server) -> bool:
 
 
 def main() -> int:
-    root = Path(os.environ.get("POLYSTRATA_ROOT") or os.getcwd()).resolve()
-    if not (root / "serve" / "server.py").is_file():
-        _say(f"{root} is not a PolyStrata folder (no serve/server.py); set POLYSTRATA_ROOT or start it there")
+    given = Path(os.environ.get("POLYSTRATA_ROOT") or os.getcwd()).resolve()
+    # Newer PolyStrata keeps the server in <checkout>/terminal/serve; older ones in <checkout>/serve.
+    root = next((r for r in (given / "terminal", given) if (r / "serve" / "server.py").is_file()), None)
+    if root is None:
+        _say(f"{given} is not a PolyStrata folder (no terminal/serve/server.py or serve/server.py); "
+             "set POLYSTRATA_ROOT or start it there")
         return 2
     sys.path.insert(0, str(root))
     sys.argv = [str(root / "serve" / "server.py"), *sys.argv[1:]]  # argparse and messages as if run directly

@@ -16,6 +16,8 @@ log = logging.getLogger("vram_orchestrator")
 
 def setup_logging() -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    # Logs, console output and profiler captures can hold paths, model names and prompts: yours only.
+    STATE_DIR.chmod(0o700)
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
     file_handler = logging.handlers.RotatingFileHandler(
         STATE_DIR / "orchestrator.log", maxBytes=2_000_000, backupCount=2
