@@ -8,7 +8,6 @@ selects its row. The GPU counter helper (gpu_counters.py) is started and recorde
 from __future__ import annotations
 
 import subprocess
-import threading
 
 from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
@@ -28,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .background import background
 from .control import Feature
 from .cuda_profiler import EVENT_KINDS, Capture, ProfEvent, nsys_ui_path
 from .table_tools import inspectable
@@ -336,13 +336,9 @@ class ProfilerPanel(QWidget):
             return
         on = not self.prof.wanted(sid)
         self.launch.setEnabled(False)
-        threading.Thread(target=self._set_profiled, args=(sid, on), daemon=True).start()
-
-    def _set_profiled(self, sid: str, on: bool) -> None:
-        try:
-            self.prof.set_profiled(sid, on)
-        except Exception as e:  # noqa: BLE001 - shown in the panel
-            self.prof.message = str(e)
+        prof = self.prof  # not the panel: the thread must not hold a widget
+        background(prof.set_profiled, sid, on, name="profiler-set-profiled",
+                   on_error=lambda e: setattr(prof, "message", str(e)))  # shown in the panel
 
     def _toggle_record(self, checked: bool) -> None:
         sid = self._sid()

@@ -56,7 +56,7 @@ def fake_view(**over) -> SimpleNamespace:
         supports=lambda feature: feature is not Feature.WORKER, monotonic=time.monotonic,  # a desktop's
         status=lambda: {"gpu": {"available": False, "total": 0, "free": 0, "name": ""}, "queue": [], "services": []},
         drain_events=lambda: [], service_configs=lambda: [], store=None, apply_config=lambda config: None,
-        rss=lambda pids: 0, log_file=lambda sid: None,
+        rss=lambda pids: 0, log_file=lambda sid: None, in_background=lambda method, *args: None,
     )
     for name in control.CALLS:  # every API call: there, but not part of the test unless it sets it
         ns.__dict__.setdefault(name, _not_in_test(name))

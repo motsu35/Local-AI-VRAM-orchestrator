@@ -22,6 +22,7 @@ import sys
 import time
 from pathlib import Path
 
+from .background import background
 from .config import CONFIG_PATH, STATE_DIR, Config, ensure_files
 
 log = logging.getLogger("vram_orchestrator")
@@ -195,7 +196,7 @@ def main_headless() -> int:
                     restart.set()
                 stop.set()
 
-        threading.Thread(target=run, name="worker-action", daemon=True).start()
+        background(run, name="worker-action")
 
     try:
         ctl = control.serve(control.ControlService(orch, headless=True, worker_action=worker_action))

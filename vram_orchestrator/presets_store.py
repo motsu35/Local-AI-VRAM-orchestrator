@@ -12,13 +12,13 @@ from __future__ import annotations
 import html
 import logging
 import os
-import threading
 from pathlib import Path
 
 from . import benchmark as B
 from . import completion
 from . import presets as P
 from . import strata_presets as S
+from .background import background
 from .control import RpcError
 
 log = logging.getLogger(__name__)
@@ -221,7 +221,7 @@ class LlamaStore(Store):
             except AdapterError as e:
                 log.warning("llama.cpp did not reload presets: %s", e)
 
-        threading.Thread(target=run, daemon=True).start()
+        background(run, name="llama-reload-presets")
 
     def backend(self, model: str, defaults: str, own: str) -> B.Backend:
         if self.svc is None:

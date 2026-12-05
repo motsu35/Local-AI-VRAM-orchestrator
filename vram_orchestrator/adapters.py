@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import threading
 import time
 import urllib.error
 import urllib.parse
@@ -16,6 +15,7 @@ from pathlib import Path
 import psutil
 
 from . import gguf
+from .background import background
 from .config import STATE_DIR, ServiceConfig
 
 log = logging.getLogger(__name__)
@@ -147,7 +147,7 @@ class InvokeAdapter(Adapter):
                 except AdapterError as e:
                     log.warning("InvokeAI second cache sweep failed: %s", e)
 
-            threading.Thread(target=retry, daemon=True).start()
+            background(retry, name="invokeai-sweep")
 
 
 class ForgeAdapter(Adapter):

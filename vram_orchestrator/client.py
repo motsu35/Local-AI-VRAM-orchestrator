@@ -31,6 +31,7 @@ from types import SimpleNamespace
 from typing import Protocol
 
 from . import control
+from .background import background
 from .config import STATE_DIR, Config, ServiceConfig
 from .control import CALLS, Feature, RpcError
 
@@ -297,6 +298,7 @@ class View(Protocol):
     file_versions: dict[str, int]
 
     def supports(self, feature: Feature) -> bool: ...
+    def in_background(self, method: str, *args) -> None: ...
     def monotonic(self) -> float: ...
     def status(self) -> dict: ...
     def drain_events(self) -> list: ...
@@ -367,13 +369,12 @@ class OrchestratorClient:
             except (RpcError, ConnectionError) as e:
                 self._event("error", f"{self.host or 'Orchestrator'}: {e}")
 
-        threading.Thread(target=run, name=f"call-{method}", daemon=True).start()
+        background(run, name=f"call-{method}")
 
     # --- polling
 
     def start(self) -> None:
-        self._thread = threading.Thread(target=self._loop, name="client-poll", daemon=True)
-        self._thread.start()
+        self._thread = background(self._loop, name="client-poll")
 
     def shutdown(self) -> None:
         self._stop.set()

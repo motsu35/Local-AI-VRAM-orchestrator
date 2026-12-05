@@ -11,14 +11,21 @@ from pathlib import Path
 
 from . import compositor
 from .adapters import Adapter, AdapterError, PollResult, RouterAdapter, make_adapter
+from .background import background
 from .config import Config, ServiceConfig
 from .cuda_profiler import CudaProfiler
-from .gpu_counters import GpuCounters
 from .gpu import Gpu
+from .gpu_counters import GpuCounters
 from .perf import PerfMonitor
-from .processes import ManagedProcess, ProcStatus, describe_addresses, listening_sockets, port_open
+from .processes import (
+    ManagedProcess,
+    ProcStatus,
+    describe_addresses,
+    listening_sockets,
+    port_open,
+)
 from .proxy import ProxyManager, parse_listen
-from .scheduler import RESERVATION_TTL, MiB, Decision, Load, Scheduler, Unload
+from .scheduler import RESERVATION_TTL, Decision, Load, MiB, Scheduler, Unload
 from .timeline import TimelineRecorder
 from .watch import Watcher
 
@@ -220,8 +227,7 @@ class Orchestrator:
                     self.start_service(svc.id)
                 except Exception as e:  # noqa: BLE001 - report any launch failure to the user
                     self.notify("error", f"Could not start {svc.name}: {e}")
-        self._thread = threading.Thread(target=self._loop, name="orchestrator", daemon=True)
-        self._thread.start()
+        self._thread = background(self._loop, name="orchestrator")
         self.timeline.start()
         self.watcher.set_rules(self.watch_rules())
         self._watching = self.watcher.start()
@@ -328,7 +334,8 @@ class Orchestrator:
                         self.scheduler.confirm_loaded(sid)
             actions = self.scheduler.tick(now)
         for action in actions:
-            threading.Thread(target=self._execute, args=(action,), daemon=True).start()
+            background(self._execute, action, name=f"action-{action.service}",
+                       on_error=lambda e, a=action: self.notify("error", f"{a.service}: {e}"))
         self._compositor_tick(flagged_running, now)
 
     # ----- gating state in the service logs ---------------------------------------------
@@ -359,10 +366,11 @@ class Orchestrator:
         target = self._auto_switch.update(self.config.general.auto_switch_compositor, bool(flagged_running))
         if target is not None:
             reason = f"{', '.join(flagged_running)} started" if flagged_running else "flagged services stopped"
-            threading.Thread(target=self.switch_compositor, args=(target, reason), daemon=True).start()
+            background(self.switch_compositor, target, reason, name="compositor-switch",
+                       on_error=lambda e: self.notify("error", f"Compositor switch failed: {e}"))
         elif now - self._compositor_read_at >= COMPOSITOR_REFRESH and self.compositor_switching is None:
             self._compositor_read_at = now
-            threading.Thread(target=self.read_compositor, daemon=True).start()
+            background(self.read_compositor, name="compositor-read")
 
     def read_compositor(self) -> None:
         try:
@@ -594,7 +602,7 @@ class Orchestrator:
                 with self.lock:
                     self._restarts_pending.discard(sid)
 
-        threading.Thread(target=run, name=f"restart-{sid}", daemon=True).start()
+        background(run, name=f"restart-{sid}", on_error=lambda e: self.notify("error", f"Restarting {name} failed: {e}"))
 
     def unload(self, sid: str, force: bool) -> None:
         with self.lock:
@@ -611,7 +619,7 @@ class Orchestrator:
         self.tick_soon()
 
     def tick_soon(self) -> None:
-        threading.Thread(target=self.tick, daemon=True).start()
+        background(self.tick, name="tick")
 
     # ----- for the GUI (remote.RemoteOrchestrator answers the same over the control API) ------
 

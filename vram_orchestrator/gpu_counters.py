@@ -22,6 +22,7 @@ from bisect import bisect_left
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .background import background
 from .config import APP_DIR, STATE_DIR
 from .cuda_profiler import nsys_path
 from .timeline import KEEP, Metric, request_span
@@ -225,8 +226,8 @@ class GpuCounters:
             except OSError as e:
                 self.state, self.message = "off", f"Could not start the helper: {e}"
                 return
-        threading.Thread(target=self._read, args=(self._proc,), daemon=True).start()
-        threading.Thread(target=self._read_errors, args=(self._proc,), daemon=True).start()
+        background(self._read, self._proc, name="gpu-counters-out")
+        background(self._read_errors, self._proc, name="gpu-counters-err")
 
     def stop_helper(self) -> None:
         proc = self._proc
@@ -276,7 +277,7 @@ class GpuCounters:
             self.state, self.recording_since = "recording", time.monotonic()
         elif event == "stopped":
             self.state, self.recording_since = "processing", None
-            threading.Thread(target=self._load, args=(msg.get("report", ""),), daemon=True).start()
+            background(self._load, msg.get("report", ""), name="gpu-counters-load")
         elif event == "error":
             self.message = str(msg.get("message", "error"))
             if self.state == "starting" and self._proc is None:
@@ -325,7 +326,7 @@ class GpuCounters:
         self._auto_armed = time.monotonic()
         self._auto_forget = float("-inf")
         if on:
-            threading.Thread(target=self._auto_loop, name="gpu-counters-auto", daemon=True).start()
+            background(self._auto_loop, name="gpu-counters-auto")
 
     def _auto_loop(self) -> None:
         while self.auto:

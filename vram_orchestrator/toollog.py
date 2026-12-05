@@ -24,6 +24,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from .background import background
+
 log = logging.getLogger(__name__)
 
 # The raw file is emptied once it is read up to here (the tail has seen every line).
@@ -123,10 +125,7 @@ class ServiceLog:
         if not from_start and not self.raw_path.exists():
             return
         self._stop = threading.Event()
-        self._tail = threading.Thread(
-            target=self._run, args=(from_start, self._stop), name=f"tail-{self.path.stem}", daemon=True
-        )
-        self._tail.start()
+        self._tail = background(self._run, from_start, self._stop, name=f"tail-{self.path.stem}")
 
     def detach(self, wait: bool = False) -> None:
         """Stop following once the rest of the file is read (wait: until that is done)."""

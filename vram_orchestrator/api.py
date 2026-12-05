@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import json
 import logging
-import threading
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .background import background
 from .orchestrator import Orchestrator
 
 log = logging.getLogger(__name__)
@@ -119,6 +119,6 @@ def serve(orch: Orchestrator, host: str, port: int) -> ThreadingHTTPServer:
 
     server = ThreadingHTTPServer((host, port), Handler)
     server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, name="api", daemon=True).start()
+    background(server.serve_forever, name="api")
     log.info("API listening on http://%s:%d", host, port)
     return server

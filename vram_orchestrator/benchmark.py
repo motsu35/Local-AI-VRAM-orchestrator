@@ -40,6 +40,7 @@ from pathlib import Path
 
 from . import presets as P
 from . import strata_presets as S
+from .background import background
 from .presets import line_key, value_span
 
 log = logging.getLogger(__name__)
@@ -259,11 +260,11 @@ class Job:
         self.finished = False
         self.stopped = False
         self.error = ""
-        self._thread = threading.Thread(target=self._run, name="benchmark", daemon=True)
+        self._thread: threading.Thread | None = None
 
     def start(self) -> None:
         Job.active.add(self)
-        self._thread.start()
+        self._thread = background(self._run, name="benchmark")
 
     def request_stop(self) -> None:
         self.stop.set()
@@ -273,7 +274,7 @@ class Job:
         return self.stop.is_set()
 
     def running(self) -> bool:
-        return self._thread.is_alive()
+        return self._thread is not None and self._thread.is_alive()
 
     def state(self) -> dict:
         return {
@@ -334,7 +335,8 @@ class Job:
             Job.active.discard(self)
 
     def join(self, timeout: float | None = None) -> None:
-        self._thread.join(timeout)
+        if self._thread is not None:
+            self._thread.join(timeout)
 
 
 def best(results: list[Result]) -> Result | None:
@@ -364,8 +366,7 @@ def _in_background(fn: Callable, stop: threading.Event, timeout: float):
         except BaseException as e:  # noqa: BLE001 - handed to the caller
             box["error"] = e
 
-    t = threading.Thread(target=run, daemon=True)
-    t.start()
+    t = background(run, name="benchmark-call")
     deadline = time.monotonic() + timeout
     while t.is_alive():
         if time.monotonic() > deadline:

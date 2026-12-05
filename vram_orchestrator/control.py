@@ -28,12 +28,13 @@ import os
 import socket
 import socketserver
 import stat
-import threading
 import time
 from collections.abc import Callable
 from enum import Enum
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+
+from .background import background
 
 log = logging.getLogger(__name__)
 
@@ -73,7 +74,17 @@ def register(*classes: type) -> None:
 
 
 def _register_defaults() -> None:
-    from . import benchmark, completion, cuda_profiler, gguf, gpu, gpu_counters, processes, scheduler, timeline
+    from . import (
+        benchmark,
+        completion,
+        cuda_profiler,
+        gguf,
+        gpu,
+        gpu_counters,
+        processes,
+        scheduler,
+        timeline,
+    )
     from .config import Config, GlobalConfig, ServiceConfig
     from .orchestrator import Event
 
@@ -250,7 +261,7 @@ def serve(service: ControlService, path: Path | None = None) -> _UnixHTTPServer:
         os.umask(old)
     os.chmod(path, 0o600)
     server.path = path
-    threading.Thread(target=server.serve_forever, name="control-api", daemon=True).start()
+    background(server.serve_forever, name="control-api")
     log.info("Control API on %s", path)
     return server
 

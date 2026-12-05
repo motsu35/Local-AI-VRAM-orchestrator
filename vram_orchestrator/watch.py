@@ -24,6 +24,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .background import background
+
 log = logging.getLogger(__name__)
 
 IN_CLOSE_WRITE = 0x00000008
@@ -154,8 +156,7 @@ class Watcher:
             log.warning("Changes made outside the orchestrator are not noticed (no inotify: %s)", e)
             return False
         self.set_rules(self._rules)
-        self._thread = threading.Thread(target=self._run, name="file-watch", daemon=True)
-        self._thread.start()
+        self._thread = background(self._run, name="file-watch")
         return True
 
     def stop(self) -> None:

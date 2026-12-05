@@ -21,6 +21,7 @@ from pathlib import Path
 
 import psutil
 
+from .background import background
 from .perf import format_live
 
 log = logging.getLogger(__name__)
@@ -663,8 +664,7 @@ class TimelineRecorder:
     # ----- thread -----------------------------------------------------------------------
 
     def start(self) -> None:
-        self._thread = threading.Thread(target=self._run, name="timeline", daemon=True)
-        self._thread.start()
+        self._thread = background(self._run, name="timeline")
 
     def stop(self) -> None:
         self._stop.set()
