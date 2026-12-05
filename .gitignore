@@ -35,3 +35,6 @@ llama-presets.ini
 
 # --- Claude Code local settings ---
 .claude/settings.local.json
+
+# --- The plugin installer's answers (this machine's tool folders) ---
+plugins/.install.conf

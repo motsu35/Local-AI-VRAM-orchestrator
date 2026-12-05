@@ -155,8 +155,10 @@ Requirements:
   logs keep only start / stop, errors and gating-state changes. `vram_orch_client.acquire()`
   already logs the gating state when it changes.
 
-If the plugin is symlinked into the tool, add a `link` line to `plugins/install_plugins.sh`. If
-it is a launcher, as with PolyStrata, document the command to use instead.
+If the plugin is symlinked into the tool, add the tool to `plugins/install_plugins.sh`: its entry
+in `TOOLS`, `LABEL`, `NOTE`, `ASK` and `DEFAULT`, its plugin in `SOURCE` / `LINK_NAME`, and where
+the link goes in `target_dir` and what marks its folder in `check`. If it is a launcher, as with
+PolyStrata, document the command to use instead.
 
 ## 5. Tests
 

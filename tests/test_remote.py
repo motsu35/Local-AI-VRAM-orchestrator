@@ -87,8 +87,11 @@ def short_tmp():
 
 
 @pytest.fixture
-def server(short_tmp):
+def server(short_tmp, monkeypatch):
+    from vram_orchestrator import processes
     from vram_orchestrator.orchestrator import Orchestrator
+
+    monkeypatch.setattr(processes, "LOG_DIR", short_tmp / "logs")  # not this checkout's state/logs
 
     cfg = Config(general=GlobalConfig(api_port=0), services=[
         ServiceConfig(id="sleeper", name="Sleeper", kind="generic", command=f"{sys.executable} -c 'import time; time.sleep(60)'"),

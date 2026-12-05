@@ -37,14 +37,16 @@ Requirements: Linux with an NVIDIA GPU and driver, Python 3.12 or 3.13,
 
 ```bash
 uv sync --python 3.13          # install dependencies
-plugins/install_plugins.sh     # link the ComfyUI / InvokeAI / Forge plugins into their tools
+plugins/install_plugins.sh     # install the plugins into your tools (asks which and where)
 ./run_orchestrator.sh          # start the tray app
 ```
 
-1. Open **Settings…** from the tray menu and set up your services (command, folder, URL). The
+1. `install_plugins.sh` asks which tools you have (↑/↓ to move, Space to tick, Enter to go on),
+   then each one's folder (Tab completes). It links the ComfyUI, InvokeAI and Forge plugins into
+   them, and at the end prints the Open WebUI filter: paste it into Admin Panel → Functions →
+   Create, save, turn it on and set it to Global. It remembers your answers for the next run.
+2. Open **Settings…** from the tray menu and set up your services (command, folder, URL). The
    first start writes a `config.toml` with defaults; `config.example.toml` shows a full setup.
-2. Open WebUI: Admin Panel → Functions → import `plugins/openwebui/vram_orchestrator_filter.py`,
-   enable it and make it Global.
 3. PolyStrata: start it through `plugins/polystrata/launch.py` (see [PolyStrata](docs/POLYSTRATA.md)).
 
 4. Optional, for the GPU counters: `sudo helpers/install_gpu_counters_helper.sh` installs the
@@ -92,10 +94,8 @@ elsewhere is only picked up by its port, without any of that.
 
 Stability Matrix is not required. If you install and update the tools yourself, put them anywhere
 and change the paths in **Settings → Services** (or start from `config.example.toml`).
-`plugins/install_plugins.sh` also expects `sm/Data/Packages`; without it, link the plugins by hand:
-`plugins/comfyui/vram_orchestrator` into ComfyUI's `custom_nodes/`,
-`plugins/invokeai/vram_orchestrator` into InvokeAI's `invokeai-root/nodes/`, and
-`plugins/forge/vram-orchestrator` into Forge's `extensions/`.
+`plugins/install_plugins.sh` offers the Stability Matrix folders when it finds them; give it
+your own folders otherwise.
 
 ## Tab by tab
 
