@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+import shiboken6
 
 from vram_orchestrator import control
 from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig
@@ -333,6 +334,7 @@ def test_settings_gray_out_what_is_for_the_desktop(server, qapp):
         assert d.presets_tab.store.__class__.__name__ == "RemoteStore"
     finally:
         d.reject()
+        shiboken6.delete(d)  # as the tray does: left to exit, PySide deletes it out of order
 
 
 def test_tray_names_the_host_and_opens_pages_there(server, qapp):
@@ -370,3 +372,4 @@ def test_logs_tab_reads_a_remote_orchestrators_logs(server, qapp):
     orch.procs["sleeper"].log.write("===== stopped (exit code 0)")
     tab.refresh()
     assert tab.text.toPlainText().endswith("===== stopped (exit code 0)")
+    shiboken6.delete(tab)
