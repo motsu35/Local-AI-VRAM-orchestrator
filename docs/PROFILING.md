@@ -68,6 +68,15 @@ the way up, or that differs from the project's version.
   minutes, and cleans up when it exits. It is standard-library Python and refuses to run outside
   isolated mode (`python3 -I`).
 
-Which instructions inside a kernel take the time (Nsight Compute) is not available this way: the
-driver checks the profiled program's own permission, so it needs
-`options nvidia NVreg_RestrictProfilingToAdminUsers=0` in `/etc/modprobe.d/` and a reboot.
+## Instruction-level profiling (left out on purpose)
+
+Which instructions inside a kernel take the time (Nsight Compute) is not part of this project. The
+driver checks the permission of the program being profiled, not of the profiler, so it only works
+with `options nvidia NVreg_RestrictProfilingToAdminUsers=0` in `/etc/modprobe.d/` and a reboot. That
+lets every user on the machine read the GPU's performance counters again, which reopens a known
+side channel: [CVE-2018-6260](https://nvd.nist.gov/vuln/detail/CVE-2018-6260), through which a
+local user may read data another program processes on the GPU (see NVIDIA's
+[ERR_NVGPUCTRPERM](https://developer.nvidia.com/ERR_NVGPUCTRPERM)). It is a minor risk on a
+single-user machine, but not one this project asks anyone to take, so the feature was left out. You
+are welcome to add it in your own fork; please do not open pull requests that add it or issues that
+ask for it.

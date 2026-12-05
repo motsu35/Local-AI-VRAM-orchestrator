@@ -57,19 +57,28 @@ freeing the VRAM it holds.
 
 More in [GPU memory](docs/GPU.md).
 
-### Performance
+### Performance: live and recent requests
 
-![Performance timeline](docs/images/timeline.png)
+![Performance → Requests](docs/images/performance_requests.png)
 
-Watch each tool's speed, ETA and context live, and look back over the last 50 requests. If you
-think performance is being left on the table, the timeline shows what every tool was doing, moment
-by moment (loading from disk, moving weights into VRAM, reading the prompt, generating), against GPU
-compute, memory bandwidth, VRAM, PCIe, CPU, RAM, disk or power, and names the bottleneck as it
-happens. To get really nerdy with it, the optional CUDA profiler records a tool's kernels, copies
-and GPU idle gaps with Nsight Systems, and the GPU counters record the card's hardware counters a
-thousand times a second.
+See what each tool is running right now (model, VRAM, system RAM, context, speed and ETA), and look
+back over the last 50 requests, with their speed, time, tokens or steps and context. The speeds come
+from the tools' own output, so nothing in the tools has to change.
 
-More in [Performance](docs/PERFORMANCE.md) and [Profiling](docs/PROFILING.md).
+More in [Performance](docs/PERFORMANCE.md#requests).
+
+### Performance: the timeline
+
+![Performance → Timeline](docs/images/timeline.png)
+
+If you think performance is being left on the table, the timeline shows what every tool was doing,
+moment by moment (loading from disk, moving weights into VRAM, reading the prompt, generating),
+against GPU compute, memory bandwidth, VRAM, PCIe, CPU, RAM, disk or power, and names the bottleneck
+as it happens. To get really nerdy with it, the optional CUDA profiler records a tool's kernels,
+copies and GPU idle gaps with Nsight Systems, and the GPU counters record the card's hardware
+counters a thousand times a second.
+
+More in [Performance](docs/PERFORMANCE.md#timeline) and [Profiling](docs/PROFILING.md).
 
 ### Logs
 
@@ -84,7 +93,9 @@ More in [Logs](docs/LOGS.md).
 
 ## Getting started
 
-Linux with an NVIDIA GPU, Python 3.12 or 3.13 and [uv](https://docs.astral.sh/uv/):
+Linux with an NVIDIA GPU, Python 3.12 or 3.13 and [uv](https://docs.astral.sh/uv/).
+
+### On a desktop
 
 ```bash
 uv sync --python 3.13          # install dependencies
@@ -92,9 +103,24 @@ plugins/install_plugins.sh     # install the plugins into your tools (asks which
 ./run_orchestrator.sh          # start the tray app
 ```
 
-The first start writes a `config.toml` from `config.example.toml`; set up your services in the
-tray menu → **Settings…**. On a machine without a desktop, see [Headless](docs/HEADLESS.md).
-`./run_orchestrator.sh --uninstall` removes it again.
+There is no need to edit configs before your first start: the application will copy the example
+config automatically, and all the setup can be done inside of the application settings (tray icon →
+right click → **Settings…**).
+
+### On a headless server or VM
+
+```bash
+uv sync --python 3.13                     # on the server: install dependencies
+plugins/install_plugins.sh                # install the plugins into its tools
+helpers/install_headless_service.sh       # run it as a systemd user service
+./run_orchestrator.sh --remote you@server # on your desktop: a tray icon for it, over SSH
+```
+
+The desktop connects with your SSH key (no passwords), and the same settings window then edits the
+server's setup. More in [Headless](docs/HEADLESS.md).
+
+Tried it and don't like it? Run the guided uninstaller with `./run_orchestrator.sh --uninstall`, or
+`./run_orchestrator.sh --headless --uninstall` on a headless system.
 
 More in [Installing](docs/INSTALL.md).
 

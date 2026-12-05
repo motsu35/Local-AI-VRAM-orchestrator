@@ -2,6 +2,10 @@
 
     QT_QPA_PLATFORM=offscreen uv run python docs/make_screenshots.py
 
+The settings screenshots are rendered at 75% scale (QT_SCALE_FACTOR, so text is drawn at that size,
+not shrunk afterwards); the tray menu, drawn over a mock desktop and taskbar, at full size in a
+second pass (--tray).
+
 Nothing here reads your config, your models or your running services: a demo config with the
 usual tools is written to a temporary folder, and a stand-in for the orchestrator supplies a
 minute of made-up activity, a CUDA trace, a GPU counter recording and request history. Run it
@@ -22,6 +26,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+TRAY_ONLY = "--tray" in sys.argv
+os.environ["QT_SCALE_FACTOR"] = "1" if TRAY_ONLY else "0.75"  # before the QApplication exists
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -433,7 +439,94 @@ def shoot_tray() -> None:
 
     t.menu, t._submenus, t._speed_actions, t._settings, t._signature = QMenu(), [], {}, None, None
     t.rebuild_menu(status())
-    save(t.menu, "tray_menu.png")
+    settle()
+    menu = t.menu.grab()
+    pm = on_mock_desktop(menu, tray_mod.draw_icon(0.62, True, True).pixmap(64, 64))
+    OUT.mkdir(parents=True, exist_ok=True)
+    pm.save(str(OUT / "tray_menu.png"))
+    print("wrote", OUT / "tray_menu.png")
+
+
+def on_mock_desktop(menu: QPixmap, icon: QPixmap) -> QPixmap:
+    """The tray menu as it opens: above the orchestrator's icon in a taskbar, on a bit of desktop."""
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QBrush, QFont, QLinearGradient, QPen, QRadialGradient
+
+    bar_h, pad = 44, 18
+    mw, mh = menu.width(), menu.height()
+    w, h = max(mw + 300, 680), mh + bar_h + 70
+    pm = QPixmap(w, h)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    # wallpaper, and a window behind the menu
+    grad = QLinearGradient(0, 0, w, h)
+    grad.setColorAt(0, QColor("#1d2b44"))
+    grad.setColorAt(1, QColor("#2f5d62"))
+    p.fillRect(0, 0, w, h, grad)
+    glow = QRadialGradient(w * 0.25, h * 0.35, w * 0.45)
+    glow.setColorAt(0, QColor(120, 170, 220, 70))
+    glow.setColorAt(1, QColor(120, 170, 220, 0))
+    p.fillRect(0, 0, w, h, glow)
+    win = QRectF(28, 26, w * 0.52, h - bar_h - 70)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(0, 0, 0, 60))
+    p.drawRoundedRect(win.translated(4, 6), 8, 8)
+    p.setBrush(QColor("#f3f4f6"))
+    p.drawRoundedRect(win, 8, 8)
+    p.setBrush(QColor("#d9dde3"))
+    p.drawRoundedRect(QRectF(win.left(), win.top(), win.width(), 30), 8, 8)
+    p.drawRect(QRectF(win.left(), win.top() + 15, win.width(), 15))
+    for i, c in enumerate(("#ff6159", "#ffbd2e", "#28c941")):
+        p.setBrush(QColor(c))
+        p.drawEllipse(QRectF(win.right() - 70 + i * 20, win.top() + 9, 12, 12))
+    p.setBrush(QColor("#c9ced6"))
+    for i in range(7):
+        p.drawRoundedRect(QRectF(win.left() + 18, win.top() + 48 + i * 22, (win.width() - 36) * (0.9 - 0.08 * (i % 4)), 9), 4, 4)
+    # taskbar
+    bar = QRectF(0, h - bar_h, w, bar_h)
+    p.setBrush(QColor(22, 24, 29, 235))
+    p.drawRect(bar)
+    p.setBrush(QColor("#3daee9"))
+    p.drawEllipse(QRectF(12, bar.top() + 9, 26, 26))
+    for i, c in enumerate(("#e8a33d", "#5a8dee", "#8bc34a")):
+        p.setBrush(QColor(c))
+        p.drawRoundedRect(QRectF(52 + i * 40, bar.top() + 9, 26, 26), 6, 6)
+    p.setBrush(QColor(255, 255, 255, 40))
+    p.drawRoundedRect(QRectF(46, bar.top() + 4, 38, 36), 5, 5)
+    # system tray: the clock, a few generic icons, and ours (open, so highlighted)
+    font = QFont(p.font())
+    font.setPointSize(10)
+    p.setFont(font)
+    p.setPen(QColor("#e8eaed"))
+    clock = QRectF(w - 70, bar.top(), 60, bar_h)
+    p.drawText(clock, Qt.AlignCenter, "21:06\n12/04/26")
+    x = clock.left() - 34
+    p.setPen(QPen(QColor("#c8ccd2"), 2))
+    p.setBrush(Qt.NoBrush)
+    for kind in ("net", "vol"):
+        r = QRectF(x, bar.top() + 13, 18, 18)
+        if kind == "vol":
+            p.drawPolygon([QPointF(r.left(), r.top() + 6), QPointF(r.left() + 5, r.top() + 6),
+                           QPointF(r.left() + 10, r.top() + 1), QPointF(r.left() + 10, r.bottom() - 1),
+                           QPointF(r.left() + 5, r.bottom() - 6), QPointF(r.left(), r.bottom() - 6)])
+            p.drawArc(QRectF(r.left() + 6, r.top() + 4, 10, 10), -60 * 16, 120 * 16)
+        else:
+            for k in range(3):
+                p.drawRect(QRectF(r.left() + k * 6, r.bottom() - 4 - k * 5, 4, 4 + k * 5))
+        x -= 30
+    ours = QRectF(x - 4, bar.top() + 6, 32, 32)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(255, 255, 255, 55))
+    p.drawRoundedRect(ours, 5, 5)
+    p.drawPixmap(ours.adjusted(5, 5, -5, -5).toRect(), icon)
+    # the menu, opening upwards from our icon
+    mx = int(min(max(ours.center().x() - mw * 0.75, pad), w - mw - 6))
+    my = int(bar.top() - mh - 4)
+    p.setBrush(QColor(0, 0, 0, 90))
+    p.drawRoundedRect(QRectF(mx + 3, my + 5, mw, mh), 4, 4)
+    p.drawPixmap(mx, my, menu)
+    p.end()
+    return pm
 
 
 def shoot_settings() -> None:
@@ -499,7 +592,7 @@ def shoot_settings() -> None:
     tv.pause.setChecked(True)
     tv.graph.paused_at = NOW
     settle()
-    save(tv, "timeline.png")
+    save(dlg, "timeline.png")  # with the Settings and Performance tabs
 
     # Hover: ComfyUI loading from disk while llama.cpp idles
     from vram_orchestrator.timeline_tab import hover_html
@@ -559,6 +652,11 @@ def shoot_settings() -> None:
 
 
 if __name__ == "__main__":
-    shoot_tray()
-    shoot_settings()
+    if TRAY_ONLY:
+        shoot_tray()
+    else:
+        shoot_settings()
+        import subprocess
+
+        subprocess.run([sys.executable, __file__, "--tray"], check=True)  # the tray at full size
     print("demo files in", demo)
