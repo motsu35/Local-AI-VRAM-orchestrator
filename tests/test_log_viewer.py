@@ -5,6 +5,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+import shiboken6
 
 from vram_orchestrator import apps
 
@@ -79,6 +80,7 @@ def test_general_tab_log_viewer_choice(qapp, tmp_path, monkeypatch):
         assert d.config.general.log_viewer == "custom" and d.config.general.log_viewer_command == "/usr/bin/mousepad"
     finally:
         d.reject()
+        shiboken6.delete(d)  # as the tray does: left to exit, PySide deletes it out of order
 
 
 def test_a_chosen_app_that_went_away_is_kept(qapp, monkeypatch):
@@ -91,6 +93,7 @@ def test_a_chosen_app_that_went_away_is_kept(qapp, monkeypatch):
         assert d.log_viewer.currentText() == "gone.desktop (not found)"
     finally:
         d.reject()
+        shiboken6.delete(d)  # as the tray does: left to exit, PySide deletes it out of order
 
 
 def test_show_log_goes_where_the_setting_says(qapp, monkeypatch, tmp_path):
