@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import re
+import shlex
 
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -25,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import compositor, desktop
+from . import apps, compositor, desktop
 from .config import KINDS, Config, ServiceConfig
 from .gpu_tab import GpuProcessesTab
 from .logs_tab import LogsTab
@@ -62,13 +64,16 @@ class SettingsDialog(QDialog):
         self.presets_tab = LlamaPresetsTab(self.config, orch)
         tabs.addTab(self.presets_tab, "llama.cpp presets")
         self.strata_tab = None
+        self.logs_tab = None
         if any(s.kind == "polystrata" for s in self.config.services):
             self.strata_tab = StrataPresetsTab(self.config, orch)
             tabs.addTab(self.strata_tab, "Strata presets")
         if orch is not None:
             tabs.addTab(GpuProcessesTab(orch), "GPU processes")
             tabs.addTab(PerformanceTab(orch, self.speed_seconds.isChecked), "Performance")
-            tabs.addTab(LogsTab(orch), "Logs")
+            self.logs_tab = LogsTab(orch)
+            tabs.addTab(self.logs_tab, "Logs")
+        self.tabs = tabs
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._accept)
@@ -77,6 +82,14 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(tabs)
         layout.addWidget(buttons)
+
+    def show_logs(self, sid: str | None = None) -> None:
+        """Open on the Logs tab, showing `sid`'s log."""
+        if self.logs_tab is None:
+            return
+        self.tabs.setCurrentWidget(self.logs_tab)
+        if sid:
+            self.logs_tab.select_source(sid)
 
     def _benchmarking(self) -> list:
         return [t for t in (self.presets_tab, self.strata_tab) if t is not None and t.benchmark_running()]
@@ -177,7 +190,44 @@ class SettingsDialog(QDialog):
 
         self.gpu_index = _spin(0, 16, g.gpu_index, "")
         form.addRow("NVIDIA GPU index (restart to apply):", self.gpu_index)
+
+        # What the tray's Show log opens.
+        self.log_viewer = QComboBox()
+        self.log_viewer.addItem("VRAM Orchestrator log viewer", "")
+        for app in apps.text_editors():
+            self.log_viewer.addItem(app.name, app.id)
+        if g.log_viewer and g.log_viewer != CUSTOM and self.log_viewer.findData(g.log_viewer) < 0:
+            self.log_viewer.addItem(f"{g.log_viewer} (not found)", g.log_viewer)  # keep what was chosen
+        self.log_viewer.addItem("Custom", CUSTOM)
+        self.log_viewer.setCurrentIndex(max(0, self.log_viewer.findData(g.log_viewer)))
+        self.log_viewer.setToolTip(
+            "What Show log in the tray menu opens: the Logs tab here, or an application on this desktop "
+            "(a copy of the log, when the orchestrator runs on another machine)."
+        )
+        form.addRow("Log viewer:", self.log_viewer)
+        self.log_command = QLineEdit(g.log_viewer_command)
+        self.log_command.setPlaceholderText("/usr/bin/kate   (the log file is added at the end)")
+        self.log_command.setToolTip("The application that opens the log: its path, or a command with arguments.")
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(self._browse_viewer)
+        self.log_command_row = QWidget()
+        row = QHBoxLayout(self.log_command_row)
+        row.setContentsMargins(24, 0, 0, 0)  # indented under the dropdown
+        row.addWidget(QLabel("Application:"))
+        row.addWidget(self.log_command, 1)
+        row.addWidget(browse)
+        form.addRow(self.log_command_row)
+        self.log_viewer.currentIndexChanged.connect(self._viewer_changed)
+        self._viewer_changed()
         return w
+
+    def _viewer_changed(self) -> None:
+        self.log_command_row.setVisible(self.log_viewer.currentData() == CUSTOM)
+
+    def _browse_viewer(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Log viewer application", "/usr/bin")
+        if path:
+            self.log_command.setText(shlex.quote(path) if " " in path else path)
 
     # ----- services -------------------------------------------------------------------
 
@@ -395,6 +445,11 @@ class SettingsDialog(QDialog):
         g.compositor_discrete_on_exit = self.compositor_exit.isChecked()
         g.speed_as_seconds = self.speed_seconds.isChecked()
         g.full_tool_logs = self.full_logs.isChecked()
+        g.log_viewer = self.log_viewer.currentData() or ""
+        g.log_viewer_command = self.log_command.text().strip()
+        if g.log_viewer == CUSTOM and not g.log_viewer_command:
+            QMessageBox.warning(self, "Log viewer", "Give the application for the custom log viewer.")
+            return
         if self.presets_tab.has_changes() and not self.presets_tab.save():
             return
         if self.strata_tab is not None and self.strata_tab.has_changes() and not self.strata_tab.save():
@@ -405,6 +460,7 @@ class SettingsDialog(QDialog):
 
 
 DESKTOP_ONLY = "This feature is intended for desktop use only."
+CUSTOM = "custom"  # GlobalConfig.log_viewer: the command in log_viewer_command
 
 
 def desktop_only(widget: QWidget, why: str = "") -> None:

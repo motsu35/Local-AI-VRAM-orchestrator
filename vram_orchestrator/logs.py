@@ -60,6 +60,13 @@ def level_of(line: str, previous: str = "info") -> str:
     return "info"
 
 
+def without_time(line: str) -> str:
+    """The line without its time stamp: what tells a repeated line from a new one."""
+    for pattern in (_STAMP, _LOGGING_STAMP):
+        line = pattern.sub("", line, count=1)
+    return line
+
+
 def time_of(line: str) -> str | None:
     """"YYYY-MM-DD HH:MM:SS" when the line is stamped (they sort as text), else None."""
     for pattern in (_STAMP, _LOGGING_STAMP, _OLD_MARKER):

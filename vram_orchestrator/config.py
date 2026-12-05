@@ -120,6 +120,10 @@ class GlobalConfig:
     full_tool_logs: bool = False
     # Show generation speed as seconds per step / token ("3 sec/step") instead of per second.
     speed_as_seconds: bool = False
+    # What the tray's Show log opens: "" the Logs tab in Settings, "custom" log_viewer_command, or
+    # an application's .desktop id (apps.text_editors()).
+    log_viewer: str = ""
+    log_viewer_command: str = ""
 
 
 @dataclass

@@ -35,6 +35,8 @@ MAX_LINES = 20000  # kept per view; older ones drop off the top
 NAME_WIDTH = 18  # the service column in All logs
 LEVEL_COLORS = {"warning": "#d9822b", "error": "#e5484d", "critical": "#e5484d"}
 RAW_TIP = "By default, consolidated logs are shown. Check this to see the raw output from the tool."
+REPEAT_TIP = ("A line the same as the one above it (apart from its time) is shown once, followed by how many "
+              "times it repeated.")
 
 
 class LogsTab(QWidget):
@@ -53,6 +55,11 @@ class LogsTab(QWidget):
         self.raw = QCheckBox("Raw logs")
         self.raw.setToolTip(RAW_TIP)
         self.raw.toggled.connect(lambda _on: self.reload())
+        self.repeats = QCheckBox("Hide repeated lines")
+        self.repeats.setChecked(True)
+        self.repeats.setToolTip(REPEAT_TIP)
+        self.repeats.toggled.connect(lambda _on: self._render())
+        self._run: tuple[str, str, int] | None = None  # (line without its time, level, repeats hidden)
 
         self.text = QPlainTextEdit()
         self.text.setReadOnly(True)
@@ -90,6 +97,7 @@ class LogsTab(QWidget):
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
         top.addWidget(self.raw)
+        top.addWidget(self.repeats)
         top.addStretch(1)
         layout.addLayout(top)
         layout.addWidget(split, 1)
@@ -127,6 +135,15 @@ class LogsTab(QWidget):
         self.sources.setCurrentRow(keys.index(current) if current in keys else 0)
         self.sources.blockSignals(False)
 
+    def select_source(self, sid: str) -> None:
+        """Show `sid`'s log (the consolidated one, as Show log in the tray opens it)."""
+        self._fill_sources()
+        for i in range(self.sources.count()):
+            if self.sources.item(i).data(Qt.UserRole) == sid:
+                self.raw.setChecked(False)
+                self.sources.setCurrentRow(i)
+                return
+
     def _key(self) -> str | None:
         item = self.sources.currentItem()
         return item.data(Qt.UserRole) if item else None
@@ -144,6 +161,7 @@ class LogsTab(QWidget):
         self._offsets = {sid: None for sid in self._shown()}
         self._previous, self._times = {}, {}
         self._lines.clear()
+        self._run = None
         self.text.clear()
         self.refresh(scroll=True)
 
@@ -171,7 +189,7 @@ class LogsTab(QWidget):
             new.sort(key=lambda entry: entry[0])  # by time; lines of one log keep their order
         if new:
             self._lines.extend(new)
-            self._append([entry for entry in new if self._wanted(entry[1])], scroll)
+            self._append(self._visible(new), scroll)
 
     def _parse(self, sid: str, text: str, raw: bool, merged: bool) -> list[tuple[str, str, str]]:
         lines = logs.split_lines(text, raw)
@@ -207,9 +225,31 @@ class LogsTab(QWidget):
         return box is None or box.isChecked()
 
     def _render(self) -> None:
-        """Show the kept lines again, for other levels."""
+        """Show the kept lines again, for other levels (or with repeats shown or hidden)."""
         self.text.clear()
-        self._append([entry for entry in self._lines if self._wanted(entry[1])], True)
+        self._run = None
+        self._append(self._visible(list(self._lines)), True)
+
+    def _visible(self, entries: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+        """The entries to show: the levels ticked, and a line that repeats the one above shown once
+        (with how many times it came again, once a different line follows)."""
+        out = []
+        for entry in entries:
+            if not self._wanted(entry[1]):
+                continue
+            if not self.repeats.isChecked():
+                out.append(entry)
+                continue
+            key = logs.without_time(entry[2])
+            if self._run is not None and self._run[0] == key:
+                self._run = (key, entry[1], self._run[2] + 1)
+                continue
+            if self._run is not None and self._run[2]:
+                n = self._run[2]
+                out.append(("", "debug", f"    ↳ repeated {n} more time{'s' if n > 1 else ''}"))
+            self._run = (key, entry[1], 0)
+            out.append(entry)
+        return out
 
     def _append(self, entries: list[tuple[str, str, str]], scroll: bool) -> None:
         if not entries:

@@ -11,6 +11,7 @@ from PySide6.QtCore import QRectF, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from . import apps
 from .config import ROUTER_KINDS, Config
 from .orchestrator import Orchestrator
 from .perf import format_live
@@ -284,12 +285,19 @@ class Tray:
         return u.toString()
 
     def _show_log(self, sid: str) -> None:
+        """Settings → Logs on this service, or the log viewer chosen in Settings → General."""
+        g = self.config.general
+        if not g.log_viewer:
+            self.open_settings(logs=sid)
+            return
         try:
             path = self.orch.log_file(sid)  # a copy, when the log is on another machine
-        except Exception as e:  # noqa: BLE001 - a lost connection, a missing file
+            if g.log_viewer == "custom":
+                apps.open_with(path, command=g.log_viewer_command)
+            else:
+                apps.open_with(path, app_id=g.log_viewer)
+        except Exception as e:  # noqa: BLE001 - a lost connection, a missing file, a missing program
             self.icon.showMessage("VRAM Orchestrator", f"Could not open the log: {e}", QSystemTrayIcon.Warning, 8000)
-            return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def _compositor_menu(self, c: dict) -> QMenu:
         if c["switching"]:
@@ -336,12 +344,17 @@ class Tray:
 
     # ----- settings ---------------------------------------------------------------------
 
-    def open_settings(self) -> None:
+    def open_settings(self, logs: str | None = None) -> None:
+        """Settings; with `logs`, on the Logs tab showing that service's log."""
         if self._settings is not None:
+            if logs is not None:
+                self._settings.show_logs(logs)
             self._settings.raise_()
             self._settings.activateWindow()
             return
         dialog = self._settings = SettingsDialog(self.config, self.orch)
+        if logs is not None:
+            dialog.show_logs(logs)
         try:
             if dialog.exec():
                 self.config = dialog.config
