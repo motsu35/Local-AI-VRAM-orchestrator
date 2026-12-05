@@ -499,8 +499,8 @@ class RemoteOrchestrator:
     def log_sources(self) -> list[dict]:
         return self.client.call("log_sources", timeout=10)
 
-    def clear_logs(self, sids: list[str], raw: bool) -> list[str]:
-        return self.client.call("clear_logs", list(sids), bool(raw), timeout=30)
+    def clear_logs(self, sids: list[str]) -> list[str]:
+        return self.client.call("clear_logs", list(sids), timeout=30)
 
     def read_logs(self, requests: list) -> list[dict]:
         return self.client.call("read_logs", [list(r) for r in requests], timeout=30)

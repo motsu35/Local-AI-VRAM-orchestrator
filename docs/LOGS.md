@@ -18,9 +18,10 @@ each line. The view follows the logs while the tab is open, reading only what is
   critical. The level comes from the tool's own words (`INFO`, `[WARNING]`, loguru's `WARNI`,
   llama.cpp's `W` / `E`, Python errors and warnings), and a traceback's lines keep its error's level.
   Warnings are orange, errors red.
-- **Clear log** (right of the checkboxes) empties the log shown, on disk: the consolidated log, or
-  with **Raw logs** the console output. A running tool goes on writing to it. With **All logs** it
-  reads **Clear all logs**, empties every service's log and the orchestrator's own, and asks first.
+- **Clear log** (right of the checkboxes) empties the service's log files, the consolidated log and
+  the console output both. The files are emptied, never removed: a running tool writes its next
+  line into the empty file. With **All logs** it reads **Clear all logs**, empties every service's
+  logs and the orchestrator's own, and asks first.
 
 ## Show log
 

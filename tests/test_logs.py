@@ -103,7 +103,7 @@ def fake(tmp_path):
     orch = SimpleNamespace(procs=procs)
     orch.log_sources = lambda: logs.sources(orch)
     orch.read_logs = lambda reqs: logs.read_logs(orch, reqs, tmp_path)
-    orch.clear_logs = lambda sids, raw: logs.clear_logs(orch, sids, raw, tmp_path)
+    orch.clear_logs = lambda sids: logs.clear_logs(orch, sids, tmp_path)
     (tmp_path / "orchestrator.log").write_text("2026-12-04 10:00:00,000 INFO vram_orchestrator: started\n")
     (tmp_path / "logs" / "llama.log").write_text(
         "[2026-12-04 10:00:01] ===== starting: llama-server\n"
@@ -185,10 +185,10 @@ def test_clear_one_log_without_asking(qapp, fake, monkeypatch):
     tab.refresh()
     assert tab.text.toPlainText() == "[2026-12-04 11:00:00] after the clear"
 
-    tab.raw.setChecked(True)  # raw: the console output, not the consolidated log
-    select(tab, "ComfyUI")
+    select(tab, "ComfyUI")  # the consolidated log and the console output, whichever is shown
     tab.clear.click()
-    assert (root / "logs" / "raw" / "comfy.out").read_text() == "" and (root / "logs" / "comfy.log").read_text()
+    assert (root / "logs" / "raw" / "comfy.out").read_text() == "" and (root / "logs" / "comfy.log").read_text() == ""
+    assert (root / "logs" / "raw" / "comfy.out").exists() and (root / "logs" / "comfy.log").exists()
 
 
 def test_clear_all_logs_asks_first(qapp, fake, monkeypatch):
@@ -209,9 +209,43 @@ def test_clear_all_logs_asks_first(qapp, fake, monkeypatch):
     assert asked == ["Clear all logs"] and (root / "logs" / "llama.log").read_text()
     answer[0] = QMessageBox.Yes
     tab.clear.click()
-    for path in (root / "orchestrator.log", root / "logs" / "llama.log", root / "logs" / "comfy.log"):
-        assert path.read_text() == "", path
-    assert (root / "logs" / "raw" / "comfy.out").read_text()  # consolidated logs only
+    for path in (root / "orchestrator.log", root / "logs" / "llama.log", root / "logs" / "comfy.log",
+                 root / "logs" / "raw" / "comfy.out"):
+        assert path.exists() and path.read_text() == "", path  # emptied, never removed
+    assert not (root / "logs" / "raw" / "llama.out").exists()  # one that did not exist is not made
     assert tab.text.toPlainText() == ""
     select(tab, "llama.cpp")
     assert tab.clear.text() == "Clear log"
+
+
+def test_clearing_keeps_the_file_a_running_tool_writes_to(tmp_path):
+    """A running tool holds its log open for appending: the file is emptied in place (same inode),
+    and the tool's next line lands at its start."""
+    log = tmp_path / "logs" / "t.log"
+    raw = tmp_path / "logs" / "raw" / "t.out"
+    raw.parent.mkdir(parents=True)
+    log.write_text("old consolidated\n")
+    orch = SimpleNamespace(procs={"t": SimpleNamespace(cfg=SimpleNamespace(name="T"), log_path=log,
+                                                       log=SimpleNamespace(raw_path=raw))})
+    with open(raw, "ab", buffering=0) as tool:  # as processes.py opens it for the tool (O_APPEND)
+        tool.write(b"line 1\nline 2\n")
+        inode = raw.stat().st_ino
+        assert logs.clear_logs(orch, ["t"], tmp_path) == []
+        assert raw.exists() and raw.stat().st_ino == inode and raw.read_bytes() == b""
+        assert log.exists() and log.read_text() == ""
+        tool.write(b"line 3\n")
+    assert raw.read_bytes() == b"line 3\n"  # no hole of zeros where the old lines were
+
+
+def test_clearing_reports_what_it_could_not_empty(tmp_path):
+    log = tmp_path / "ro.log"
+    log.write_text("x\n")
+    log.chmod(0o444)
+    orch = SimpleNamespace(procs={"t": SimpleNamespace(cfg=SimpleNamespace(name="T"), log_path=log,
+                                                       log=SimpleNamespace(raw_path=tmp_path / "none.out"))})
+    try:
+        errors = logs.clear_logs(orch, ["t"], tmp_path)
+    finally:
+        log.chmod(0o644)
+    if os.geteuid() != 0:
+        assert len(errors) == 1 and str(log) in errors[0] and log.read_text() == "x\n"

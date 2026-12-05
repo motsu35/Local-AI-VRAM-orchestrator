@@ -538,12 +538,13 @@ class Orchestrator:
 
         return logs.read_logs(self, requests, STATE_DIR)
 
-    def clear_logs(self, sids: list[str], raw: bool) -> list[str]:
-        """For the Logs tab: empty these logs. Returns what could not be emptied."""
+    def clear_logs(self, sids: list[str]) -> list[str]:
+        """For the Logs tab: empty these services' logs (consolidated and raw). Returns what could
+        not be emptied."""
         from . import logs
         from .config import STATE_DIR
 
-        return logs.clear_logs(self, sids, raw, STATE_DIR)
+        return logs.clear_logs(self, sids, STATE_DIR)
 
     def gguf_header(self, path):
         from . import gguf

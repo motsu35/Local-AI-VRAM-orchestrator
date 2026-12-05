@@ -151,30 +151,28 @@ class LogsTab(QWidget):
 
     def _update_clear(self) -> None:
         all_logs = self._key() == ALL
-        kind = "raw console output" if self.raw.isChecked() else "consolidated log"
         self.clear.setText("Clear all logs" if all_logs else "Clear log")
         self.clear.setEnabled(self._key() is not None)
         self.clear.setToolTip(
-            f"Empty the {kind} of every service and the orchestrator's own log, on disk." if all_logs
-            else f"Empty this {kind} on disk."
+            "Empty every service's log files (consolidated and raw) and the orchestrator's own log." if all_logs
+            else "Empty this log's files, consolidated and raw. A running tool writes its next line into "
+                 "the empty file."
         )
 
     def _clear(self) -> None:
         shown = self._shown()
         if not shown:
             return
-        raw = self.raw.isChecked()
         if self._key() == ALL:
-            kind = "raw console output" if raw else "consolidated logs"
             answer = QMessageBox.question(
                 self, "Clear all logs",
-                f"Clear the {kind} of every service, and the orchestrator's own log?\n\n"
-                "They are emptied on disk; this cannot be undone.",
+                "Clear the logs of every service (consolidated and raw), and the orchestrator's own log?\n\n"
+                "The files are emptied; this cannot be undone.",
             )
             if answer != QMessageBox.Yes:
                 return
         try:
-            errors = self.orch.clear_logs(shown, raw)
+            errors = self.orch.clear_logs(shown)
         except Exception as e:  # noqa: BLE001 - a lost connection to a remote orchestrator
             errors = [str(e)]
         if errors:
