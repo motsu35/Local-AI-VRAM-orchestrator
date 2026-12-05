@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from vram_orchestrator import control
 from vram_orchestrator.client import InProcess, Store, View
 from vram_orchestrator.config import Config
+from vram_orchestrator.control import Feature
 from vram_orchestrator.timeline import Limits
 
 
@@ -52,7 +53,7 @@ def fake_view(**over) -> SimpleNamespace:
         gpu=SimpleNamespace(name="GPU", snapshot=lambda: None),
         perf=SimpleNamespace(calls=lambda: [], context=lambda sid: (None, None), current_model=lambda sid: ""),
         procs={}, proc_status={}, file_versions={},
-        supports=lambda feature: True, monotonic=time.monotonic,
+        supports=lambda feature: feature is not Feature.WORKER, monotonic=time.monotonic,  # a desktop's
         status=lambda: {"gpu": {"available": False, "total": 0, "free": 0, "name": ""}, "queue": [], "services": []},
         drain_events=lambda: [], service_configs=lambda: [], store=None, apply_config=lambda config: None,
         rss=lambda pids: 0, log_file=lambda sid: None,

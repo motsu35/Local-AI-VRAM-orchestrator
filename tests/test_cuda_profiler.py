@@ -145,7 +145,8 @@ def app(qapp):
 def test_rows_and_dots_select_each_other(tmp_path, app):
     from tests.test_timeline import fake_orch
     from vram_orchestrator.timeline import TimelineRecorder
-    from vram_orchestrator.timeline_tab import TimelineGraph, ProfilerPanel
+    from vram_orchestrator.profiler_panel import ProfilerPanel
+    from vram_orchestrator.timeline_graph import TimelineGraph
 
     cap = cp.analyze(make_capture(tmp_path / "c.sqlite"), "svc")
     # Move the capture to "a second ago" on this machine's clock.
@@ -276,7 +277,8 @@ def test_manual_stop_during_auto_recording_waits_for_the_next_request(monkeypatc
 def test_clear_empties_the_table_and_the_graph(tmp_path, app):
     from tests.test_timeline import fake_orch
     from vram_orchestrator.timeline import TimelineRecorder
-    from vram_orchestrator.timeline_tab import ProfilerPanel, TimelineGraph
+    from vram_orchestrator.profiler_panel import ProfilerPanel
+    from vram_orchestrator.timeline_graph import TimelineGraph
 
     cap = cp.analyze(make_capture(tmp_path / "c.sqlite"), "svc")
     orch = fake_orch()

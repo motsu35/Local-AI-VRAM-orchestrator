@@ -214,7 +214,8 @@ def test_timeline_draws_a_counter(tmp_path, qapp):
 
     from tests.test_timeline import _APP, fake_orch
     from vram_orchestrator.timeline import TimelineRecorder
-    from vram_orchestrator.timeline_tab import ALL_MEASURES, TimelineGraph
+    from vram_orchestrator.timeline_graph import TimelineGraph
+    from vram_orchestrator.timeline_text import ALL_MEASURES
 
     cap = gc.read_capture(make_capture(tmp_path / "c.sqlite"))
     shift = time.monotonic() - 3 - cap.start  # recorded three seconds ago
@@ -273,7 +274,7 @@ def test_counter_measures_listed_only_when_recorded(tmp_path, qapp):
 def test_brackets_mark_recorded_stretches(tmp_path, qapp):
     from tests.test_timeline import _APP, fake_orch
     from vram_orchestrator.timeline import TimelineRecorder
-    from vram_orchestrator.timeline_tab import COUNTER_COLOR, CUDA_COLOR, TimelineGraph
+    from vram_orchestrator.timeline_graph import COUNTER_COLOR, CUDA_COLOR, TimelineGraph
 
     cap = gc.read_capture(make_capture(tmp_path / "c.sqlite"))
     shift = time.monotonic() - 5 - cap.start

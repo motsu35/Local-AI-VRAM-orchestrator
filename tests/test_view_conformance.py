@@ -13,7 +13,7 @@ from vram_orchestrator.client import OrchestratorClient
 from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig
 
 PACKAGE = Path(__file__).resolve().parent.parent / "vram_orchestrator"
-GUI = ["tray", "settings_dialog", "timeline_tab", "perf_tab", "gpu_tab", "logs_tab", "presets_tab", "strata_tab"]
+GUI = ["tray", "settings_dialog", "timeline_tab", "timeline_graph", "profiler_panel", "perf_tab", "gpu_tab", "logs_tab", "presets_tab", "strata_tab"]
 
 
 def used_on_orch(module: str) -> dict[str, int]:
@@ -72,3 +72,14 @@ def test_features_follow_the_kind_of_orchestrator(client):
     assert Feature.WORKER not in client.features
     with pytest.raises(control.RpcError, match="does not offer worker"):
         client.call("restart_worker")
+
+
+def test_the_stand_in_offers_what_a_desktop_orchestrator_does(client):
+    """Its defaults are those of the real thing on a desktop (here, the client above)."""
+    from vram_orchestrator.control import Feature
+
+    fake = fake_view()
+    for feature in Feature:
+        if feature is not Feature.COMPOSITOR:  # depends on kwin-gpu being installed
+            assert fake.supports(feature) == client.supports(feature), feature
+    assert (fake.local, fake.headless) == (client.local, client.headless)

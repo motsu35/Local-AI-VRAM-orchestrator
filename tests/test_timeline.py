@@ -167,7 +167,7 @@ def test_waiting_service_without_process_is_recorded():
 def test_graph_paints_every_window_and_metric(qapp, window):
     """Draw off screen with recorded samples: no exceptions for any window or measure."""
     from vram_orchestrator.timeline import METRICS
-    from vram_orchestrator.timeline_tab import RIGHT, TimelineGraph
+    from vram_orchestrator.timeline_graph import RIGHT, TimelineGraph
 
     orch = fake_orch(busy=True, live={"svc": {"rate": 3.0, "phase": ""}})
     orch.timeline = TimelineRecorder(orch)
@@ -317,7 +317,7 @@ def test_wheel_zooms_and_pans(qapp):
 
 
 def test_grid_labels():
-    from vram_orchestrator.timeline_tab import _ago_label
+    from vram_orchestrator.timeline_graph import _ago_label
 
     assert _ago_label(0, 5) == "now"
     assert _ago_label(10, 5) == "-10 s"
@@ -329,7 +329,7 @@ def test_grid_labels():
 def test_hover_text_puts_each_reading_on_its_own_line(qapp):
     from PySide6.QtGui import QPalette
 
-    from vram_orchestrator.timeline_tab import hover_html
+    from vram_orchestrator.timeline_text import hover_html
 
     s = Sample(0.0, {"gpu": 90.0, "vram": 11 * 1024**3}, {
         "svc": ServiceSample("loading_disk", (), {"gpu": 5.0, "disk": 400 * MB, "vram": 2 * 1024**3, "pcie_rx": 0.0},
@@ -507,7 +507,9 @@ def test_graph_can_be_dragged_down_to_half_the_old_minimum(qapp):
     from PySide6.QtCore import QPoint, Qt
     from PySide6.QtTest import QTest
 
-    from vram_orchestrator.timeline_tab import GRAPH_MIN_H, TimelineView
+    from vram_orchestrator.timeline_graph import GRAPH_MIN_H
+
+    from vram_orchestrator.timeline_tab import TimelineView
 
     orch = fake_orch()
     orch.timeline = TimelineRecorder(orch)
@@ -536,7 +538,7 @@ def test_graph_can_be_dragged_down_to_half_the_old_minimum(qapp):
 def test_hover_shows_idle_services_as_one_line(qapp):
     from PySide6.QtGui import QPalette
 
-    from vram_orchestrator.timeline_tab import hover_html
+    from vram_orchestrator.timeline_text import hover_html
 
     def busy(phase):
         return ServiceSample(phase, (), {"gpu": 80.0, "vram": 6 * 1024**3, "cpu": 5.0, "disk": 0.0},
@@ -623,7 +625,9 @@ def test_bottleneck_shows_next_to_the_axis_and_reddens_the_measure(qapp):
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor
 
-    from vram_orchestrator.timeline_tab import BOTTLENECK_COLOR, TimelineView
+    from vram_orchestrator.timeline_tab import TimelineView
+
+    from vram_orchestrator.timeline_text import BOTTLENECK_COLOR
 
     orch = fake_orch()
     orch.timeline = TimelineRecorder(orch)
@@ -658,7 +662,8 @@ def test_bottleneck_shows_next_to_the_axis_and_reddens_the_measure(qapp):
 
     # Once the work is gone the measure is back to the normal colour at once; the label keeps it,
     # yellow turning green over LINGER seconds, then fading out over VANISH seconds, then hides.
-    from vram_orchestrator.timeline_tab import LINGER, LINGER_FROM, LINGER_TO, VANISH
+    from vram_orchestrator.timeline_graph import LINGER, VANISH
+    from vram_orchestrator.timeline_tab import LINGER_FROM, LINGER_TO
 
     clock = [1000.0]
     view._clock = lambda: clock[0]
@@ -683,7 +688,11 @@ def test_bottleneck_shows_next_to_the_axis_and_reddens_the_measure(qapp):
 def test_ended_bottleneck_lingers_beside_current_ones(qapp):
     import time as _time
 
-    from vram_orchestrator.timeline_tab import BOTTLENECK_COLOR, LINGER, LINGER_FROM, VANISH, TimelineView
+    from vram_orchestrator.timeline_graph import LINGER, VANISH
+
+    from vram_orchestrator.timeline_tab import LINGER_FROM, TimelineView
+
+    from vram_orchestrator.timeline_text import BOTTLENECK_COLOR
 
     orch = fake_orch()
     orch.timeline = TimelineRecorder(orch)
@@ -720,7 +729,8 @@ def test_ended_bottleneck_lingers_beside_current_ones(qapp):
 
 
 def test_fade_color_goes_yellow_to_green_then_transparent():
-    from vram_orchestrator.timeline_tab import LINGER, LINGER_FROM, LINGER_TO, VANISH, fade_color
+    from vram_orchestrator.timeline_graph import LINGER, VANISH
+    from vram_orchestrator.timeline_tab import LINGER_FROM, LINGER_TO, fade_color
 
     assert fade_color(0) == LINGER_FROM == "#d9c200"
     assert fade_color(LINGER / 2) not in (LINGER_FROM, LINGER_TO)
@@ -809,7 +819,7 @@ def test_disk_interfaces_from_sysfs(tmp_path):
 
 def test_gpu_clock_counter_tops_out_at_the_highest_clock(qapp):
     from vram_orchestrator.gpu_counters import COUNTER
-    from vram_orchestrator.timeline_tab import TimelineGraph
+    from vram_orchestrator.timeline_graph import TimelineGraph
 
     orch = fake_orch()
     orch.timeline = TimelineRecorder(orch)
