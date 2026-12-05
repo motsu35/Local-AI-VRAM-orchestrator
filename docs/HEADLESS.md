@@ -68,7 +68,7 @@ Everything that is about the VM: the tray's service menu (start, stop, restart, 
 Show log, which copies the log over), Settings → General / Services (saved to the VM's
 `config.toml` and applied at once), llama.cpp / Strata presets (with Model info, hover help,
 unknown-key marking and benchmarks, all run on the VM), GPU processes, Performance (requests,
-timeline, bottleneck, CUDA trace).
+timeline, bottleneck, CUDA trace), Logs (read from the VM a piece at a time).
 
 **Open in browser** opens the service's address with the VM's host name in place of 127.0.0.1;
 the service must listen on the VM's network address for that to load.

@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 from . import compositor, desktop
 from .config import KINDS, Config, ServiceConfig
 from .gpu_tab import GpuProcessesTab
+from .logs_tab import LogsTab
 from .perf_tab import PerformanceTab
 from .presets_tab import LlamaPresetsTab
 from .strata_tab import StrataPresetsTab
@@ -67,6 +68,7 @@ class SettingsDialog(QDialog):
         if orch is not None:
             tabs.addTab(GpuProcessesTab(orch), "GPU processes")
             tabs.addTab(PerformanceTab(orch, self.speed_seconds.isChecked), "Performance")
+            tabs.addTab(LogsTab(orch), "Logs")
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._accept)

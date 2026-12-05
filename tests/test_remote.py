@@ -159,6 +159,12 @@ def test_remote_orchestrator_sees_and_drives_the_server(server, tmp_path, monkey
         time.sleep(0.1)
         ro.poll()
 
+    # Logs: listed and read over the control API, for the Logs tab.
+    assert [src["id"] for src in ro.log_sources()] == ["orchestrator", "sleeper"]
+    [answer] = ro.read_logs([["sleeper", False, None]])
+    assert "starting:" in answer["text"] and answer["reset"]
+    assert ro.read_logs([["sleeper", False, answer["offset"]]])[0]["text"] == ""
+
     # The timeline arrives in pieces: each poll only what is new.
     orch.timeline.samples.append(Sample(time.monotonic(), {"gpu": 7.0}, {}))
     ro.poll()
@@ -347,3 +353,20 @@ def test_tray_names_the_host_and_opens_pages_there(server, qapp):
         assert tray.menu.actions()[0].text() == "On me@vm — not connected, retrying…"
     finally:
         tray.close()
+
+
+def test_logs_tab_reads_a_remote_orchestrators_logs(server, qapp):
+    from vram_orchestrator import remote
+    from vram_orchestrator.logs_tab import LogsTab
+
+    orch, _srv, path = server
+    orch.procs["sleeper"].log.write("===== starting: sleeper")
+    client = remote.ControlClient(path)
+    tab = LogsTab(remote.RemoteOrchestrator("me@vm", client, None, client.call("hello")))
+    names = [tab.sources.item(i).text() for i in range(tab.sources.count())]
+    assert names == ["VRAM Orchestrator", "Sleeper", "All logs"]
+    tab.sources.setCurrentRow(1)
+    assert tab.text.toPlainText().endswith("===== starting: sleeper")
+    orch.procs["sleeper"].log.write("===== stopped (exit code 0)")
+    tab.refresh()
+    assert tab.text.toPlainText().endswith("===== stopped (exit code 0)")

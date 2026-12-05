@@ -406,6 +406,14 @@ class ControlService:
         except FileNotFoundError:
             return ""
 
+    def log_sources(self) -> list[dict]:
+        return self.orch.log_sources()
+
+    def read_logs(self, requests: list) -> list[dict]:
+        if not isinstance(requests, list) or len(requests) > 64:
+            raise RpcError("expected a list of [service, raw, offset]")
+        return self.orch.read_logs(requests)
+
     def process_info(self, pids: list[int]) -> dict[int, tuple[str, str, str]]:
         from .gpu_tab import process_info
 

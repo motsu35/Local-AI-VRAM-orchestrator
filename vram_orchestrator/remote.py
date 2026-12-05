@@ -496,6 +496,12 @@ class RemoteOrchestrator:
     def gguf_header(self, path):
         return self.client.call("gguf_header", str(path), timeout=60)
 
+    def log_sources(self) -> list[dict]:
+        return self.client.call("log_sources", timeout=10)
+
+    def read_logs(self, requests: list) -> list[dict]:
+        return self.client.call("read_logs", [list(r) for r in requests], timeout=30)
+
     def store(self, kind: str) -> RemoteStore:
         return RemoteStore(self.client, kind)
 

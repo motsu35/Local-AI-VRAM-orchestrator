@@ -186,6 +186,16 @@ hardware counters through a small root helper:
 
 More in [Profiling](docs/PROFILING.md).
 
+### Logs
+
+Every log in one place: the orchestrator's own and each service's on the left, **All logs** at the
+bottom for all of them merged by time. By default each service shows its consolidated log (start
+and stop, errors with their tracebacks, gating changes); **Raw logs** shows the tool's whole console
+output instead. The checkboxes under the log show or hide each level (debug, info, warning, error,
+critical), read from the tool's own words: `INFO`, `[WARNING]`, llama.cpp's `W` / `E`, a traceback
+and the lines that belong to it. Warnings are orange, errors red. The view follows the logs while
+the tab is open.
+
 **In every table**, double-click a cell to select and copy its text, and right-click for **Copy
 value** or **Copy row as JSON**.
 

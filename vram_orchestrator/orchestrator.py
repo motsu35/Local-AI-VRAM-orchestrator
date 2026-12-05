@@ -526,6 +526,18 @@ class Orchestrator:
         """A local file with the service's log (Show log opens it)."""
         return self.procs[sid].log_path
 
+    def log_sources(self) -> list[dict]:
+        from . import logs
+
+        return logs.sources(self)
+
+    def read_logs(self, requests: list) -> list[dict]:
+        """For the Logs tab: [[sid, raw, offset], ...] -> what logs.read_chunk answers for each."""
+        from . import logs
+        from .config import STATE_DIR
+
+        return logs.read_logs(self, requests, STATE_DIR)
+
     def gguf_header(self, path):
         from . import gguf
 
