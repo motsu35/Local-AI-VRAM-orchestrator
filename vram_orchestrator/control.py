@@ -420,24 +420,24 @@ class ControlService:
         return self.orch.clear_logs(sids)
 
     def process_info(self, pids: list[int]) -> dict[int, tuple[str, str, str]]:
-        from .gpu_tab import process_info
-
-        return {pid: process_info(pid) for pid in pids}
+        return {int(pid): self.orch.process_info(int(pid)) for pid in pids}
 
     def rss(self, pids: list[int]) -> int:
-        from .perf_tab import rss
-
-        return rss(set(pids))
+        return self.orch.rss({int(pid) for pid in pids})
 
     def kill_pid(self, pid: int, force: bool) -> None:
-        """Signal a process that uses the GPU (GPU processes tab), as its user may."""
-        import signal
-
-        from .gpu_tab import may_kill
-
-        if not may_kill(self.orch, pid):
-            raise RpcError(f"process {pid} does not use the GPU, or is not yours")
-        os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
+        """Signal a process that holds GPU memory (the GPU processes tab), as this user may.
+        Any other process is refused: the API is not a general way to kill things."""
+        pid = int(pid)
+        snap = self.orch.gpu.snapshot()
+        if pid not in snap.per_pid and pid not in snap.kinds:
+            raise RpcError(f"process {pid} does not use the GPU")
+        try:
+            self.orch.kill_pid(pid, bool(force))
+        except ProcessLookupError:
+            pass  # already gone
+        except PermissionError:
+            raise RpcError(f"not allowed to end process {pid}; it belongs to another user") from None
 
     # --- profiler
 

@@ -378,3 +378,37 @@ def test_logs_tab_reads_a_remote_orchestrators_logs(server, qapp):
     assert orch.procs["sleeper"].log_path.read_text() == "" and tab.text.toPlainText() == ""
     assert orch.procs["sleeper"].log.raw_path.read_text() == ""
     shiboken6.delete(tab)
+
+
+def test_gpu_processes_tab_over_the_api(server, qapp, monkeypatch):
+    """The GPU processes tab's calls (process info, memory, ending a process) through a real server."""
+    import subprocess
+
+    from vram_orchestrator import remote
+    from vram_orchestrator.gpu import GpuSnapshot
+    from vram_orchestrator.gpu_tab import GpuProcessesTab
+
+    orch, _srv, path = server
+    victim = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        snap = GpuSnapshot(total=8 << 30, free=4 << 30, per_pid={victim.pid: 1 << 30}, kinds={victim.pid: "compute"})
+        monkeypatch.setattr(orch.gpu, "snapshot", lambda: snap)
+        client = remote.ControlClient(path)
+        ro = remote.RemoteOrchestrator("me@vm", client, None, client.call("hello"))
+
+        name, user, cmd = ro.process_info(victim.pid)
+        assert name.startswith("python") and "time.sleep(60)" in cmd and user
+        assert client.call("rss", [victim.pid]) > 0
+
+        tab = GpuProcessesTab(ro)
+        tab.refresh()
+        assert tab.table.topLevelItemCount() == 1 and "time.sleep" in tab.table.topLevelItem(0).text(6)
+        shiboken6.delete(tab)
+
+        with pytest.raises(PermissionError, match="does not use the GPU"):
+            ro.kill_pid(os.getpid(), False)  # not holding GPU memory: refused
+        ro.kill_pid(victim.pid, False)
+        assert victim.wait(5) == -15
+    finally:
+        if victim.poll() is None:
+            victim.kill()
