@@ -234,9 +234,11 @@ class Orchestrator:
         self.gpu_counters.stop_helper()
         self.proxy.shutdown()
         if self.config.general.stop_services_on_quit or self.headless:
+            # Only the services this orchestrator started: one started elsewhere (by hand, by
+            # another instance) is left alone, whatever listens on its port.
             flagged_up = any(p.cfg.switch_compositor and p.is_up() for p in self.procs.values())
-            for sid in list(self.procs):
-                self.stop_service(sid)
+            for proc in list(self.procs.values()):
+                proc.stop(own_only=True)
             g = self.config.general
             if flagged_up and g.auto_switch_compositor and g.compositor_discrete_on_exit and self.compositor_available:
                 self.switch_compositor(compositor.DISCRETE, "services stopped on quit")
@@ -413,7 +415,7 @@ class Orchestrator:
         _connections, last_traffic = stats
         if now - max(last_traffic, up_since) >= proc.cfg.idle_timeout:
             log.info("Stopping %s: no traffic for %ds", proc.cfg.name, proc.cfg.idle_timeout)
-            proc.stop()
+            proc.stop(own_only=True)
 
     def ensure_running(self, sid: str) -> bool:
         """Called by the proxy for each new connection: start the service if needed and

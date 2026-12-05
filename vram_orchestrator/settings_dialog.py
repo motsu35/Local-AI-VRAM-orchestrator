@@ -163,6 +163,9 @@ class SettingsDialog(QDialog):
         form.addRow(self.login)
 
         self.stop_on_quit = QCheckBox("Stop all services when quitting the orchestrator")
+        self.stop_on_quit.setToolTip(
+            "Only the services this orchestrator started. One that was already running when it started\n"
+            "(by hand, or by another program) is left running.")
         self.stop_on_quit.setChecked(g.stop_services_on_quit)
         form.addRow(self.stop_on_quit)
         if self.remote:

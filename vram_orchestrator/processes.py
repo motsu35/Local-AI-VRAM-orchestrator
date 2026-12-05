@@ -91,7 +91,9 @@ class ManagedProcess:
     def __init__(self, cfg: ServiceConfig):
         self.cfg = cfg
         self.proc: subprocess.Popen | None = None
-        self.external_pid: int | None = None
+        # A service started elsewhere, seen listening on the service's port: (pid, its start time).
+        # The start time tells it from a later process that reuses the pid.
+        self.adopted: tuple[int, float] | None = None
         self.stop_requested_at: float | None = None
         self.crashed: int | None = None  # exit code of an unexpected exit, until reported
         self.log_path = LOG_DIR / f"{cfg.id}.log"
@@ -142,14 +144,19 @@ class ManagedProcess:
             self._reap()
         # Not started by us: adopt whatever is listening on the service's port.
         if reachable:
-            pid = self.external_pid if self.external_pid and psutil.pid_exists(self.external_pid) else None
-            pid = pid or pid_listening_on(port)
-            self.external_pid = pid
+            if self.adopted is None or not _same_process(*self.adopted):
+                pid = pid_listening_on(port)
+                self.adopted = (pid, _created(pid)) if pid else None
+            pid = self.adopted[0] if self.adopted else None
             state = "stopping" if self.stop_requested_at is not None else "external"
             return ProcStatus(state, pid, tree(pid), True)
-        self.external_pid = None
+        self.adopted = None
         self.stop_requested_at = None
         return ProcStatus("stopped", None, set(), False)
+
+    @property
+    def external_pid(self) -> int | None:
+        return self.adopted[0] if self.adopted else None
 
     def _reap(self) -> None:
         code = self.proc.poll()
@@ -207,10 +214,10 @@ class ManagedProcess:
         self._was_up = True
         self.log.attach(from_start=True)
 
-    def stop(self) -> None:
-        """Normal shutdown: SIGTERM to the service's process group (or the adopted process)."""
-        self._signal(signal.SIGTERM)
-        if self.stop_requested_at is None:
+    def stop(self, own_only: bool = False) -> None:
+        """Normal shutdown: SIGTERM to the service's process group, or to the process it adopted
+        (a service started elsewhere) unless `own_only`."""
+        if self._signal(signal.SIGTERM, own_only) and self.stop_requested_at is None:
             self.stop_requested_at = time.monotonic()
 
     def kill(self) -> None:
@@ -219,16 +226,25 @@ class ManagedProcess:
     def stuck(self, timeout: float) -> bool:
         return self.stop_requested_at is not None and time.monotonic() - self.stop_requested_at > timeout
 
-    def _signal(self, sig: int) -> None:
+    def _signal(self, sig: int, own_only: bool = False) -> bool:
+        """Signal the service. Only ever a process this orchestrator started, or the one it adopted,
+        checked to be that same process and still listening on the service's port: never whatever
+        happens to listen on the port now. Returns whether anything was signalled."""
         if self._own_alive():
             try:
                 os.killpg(self.proc.pid, sig)
             except ProcessLookupError:
-                pass
-            return
-        pid = self.external_pid or pid_listening_on(self.cfg.port())
-        if not pid:
-            return
+                return False
+            return True
+        if own_only or self.adopted is None:
+            return False
+        pid, created = self.adopted
+        port = self.cfg.port()
+        if not _same_process(pid, created) or (port and pid_listening_on(port) not in tree(pid)):
+            log.warning("%s: not signalling pid %s: it is no longer the process that served the service",
+                        self.cfg.name, pid)
+            self.adopted = None
+            return False
         try:
             pgid = os.getpgid(pid)
             # Only signal the whole group if this process leads it; otherwise we might
@@ -241,7 +257,20 @@ class ManagedProcess:
             else:
                 os.kill(pid, sig)  # a normal shutdown lets the service stop its own children
         except ProcessLookupError:
-            pass
+            return False
+        return True
+
+
+def _created(pid: int) -> float:
+    try:
+        return psutil.Process(pid).create_time()
+    except psutil.Error:
+        return 0.0
+
+
+def _same_process(pid: int, created: float) -> bool:
+    """`pid` is still the process that had it when it was adopted (not a new one reusing it)."""
+    return bool(created) and _created(pid) == created
 
 
 def process_info(pid: int) -> tuple[str, str, str]:
