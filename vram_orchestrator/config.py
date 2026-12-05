@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import tomllib
 from dataclasses import asdict, dataclass, field, fields
@@ -40,6 +41,35 @@ os.environ.setdefault("VRAM_ORCH_ROOT", str(APP_DIR.parent.parent))
 def expand(value: str) -> str:
     """~ and $VARIABLES in a path from the config."""
     return os.path.expanduser(os.path.expandvars(value))
+
+
+class Expansion(StrEnum):
+    """How a service setting is expanded when the service starts (ServiceConfig)."""
+
+    PATH = "path"  # the whole value: the working directory (workdir)
+    COMMAND = "command"  # each word of the command (argv)
+    ENV = "env"  # the value of each KEY=value line (resolved_env)
+
+
+def expand_text(text: str, how: Expansion) -> str:
+    """A setting as the orchestrator uses it, keeping its layout, to show in Settings."""
+    if how is Expansion.PATH:
+        return expand(text)
+    if how is Expansion.COMMAND:
+        def word(m: re.Match) -> str:
+            w = m.group(0)
+            quote = w[0] if w[0] in "'\"" else ""  # shlex drops the quote before expanding
+            return quote + expand(w[len(quote):])
+
+        return re.sub(r"\S+", word, text)
+    lines = []
+    for line in text.splitlines():
+        key, eq, value = line.partition("=")
+        if eq and not line.lstrip().startswith("#"):
+            lead = value[: len(value) - len(value.lstrip())]
+            line = f"{key}={lead}{expand(value.strip())}"
+        lines.append(line)
+    return "\n".join(lines)
 
 class ServiceKind(StrEnum):
     """What a service is. Each kind has an adapter that knows how to query and unload that tool

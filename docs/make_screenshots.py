@@ -339,8 +339,17 @@ SNAPSHOT = GpuSnapshot(12 * GB, int(0.4 * GB),
 # The orchestrator as the GUI sees it (client.View), from the tests' stand-in so it offers all of it.
 from tests.fakes import fake_profiler, fake_view  # noqa: E402
 
+def _expand_for_docs(items):
+    """Expanded as a real orchestrator does, with a made-up home folder (not this machine's)."""
+    from vram_orchestrator.config import Expansion, expand_text
+
+    home = str(Path.home())
+    return [expand_text(t, Expansion(h)).replace(home, "/home/you") for h, t in items]
+
+
 ORCH = fake_view(
     config=CONFIG,
+    expand_texts=_expand_for_docs,
     status=status,
     service_configs=lambda: [s for s in SERVICES if s.enabled],
     procs={s.id: SimpleNamespace(is_up=lambda: True, proc=object(), external=False, cfg=s, running_session="x",

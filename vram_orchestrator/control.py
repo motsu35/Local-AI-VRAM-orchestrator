@@ -478,6 +478,19 @@ class ControlService:
         self.orch.apply_config(config)
         self._stores = None  # services (and so presets files) may have changed
 
+    @api(timeout=5.0)
+    def expand_texts(self, items: list) -> list[str]:
+        """[(how, text), ...] -> each text as this orchestrator expands it when a service starts
+        (config.Expansion): its ~, ${VRAM_ORCH_ROOT} and environment, not the GUI's machine's."""
+        from .config import Expansion, expand_text
+
+        if not isinstance(items, list) or len(items) > 64:
+            raise RpcError("expected a list of [how, text]")
+        try:
+            return [expand_text(str(text), Expansion(how)) for how, text in items]
+        except (ValueError, TypeError) as e:
+            raise RpcError(f"bad request: {e}") from None
+
     # --- the worker itself
 
     @api(timeout=10.0)

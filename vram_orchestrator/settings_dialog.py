@@ -31,8 +31,9 @@ from PySide6.QtWidgets import (
 
 from . import apps, compositor, desktop
 from .client import OrchestratorClient
-from .config import KINDS, Config, ServiceConfig, ServiceKind
+from .config import KINDS, Config, Expansion, ServiceConfig, ServiceKind, expand_text
 from .control import Feature
+from .expanded_edit import ExpandedView
 from .gpu_tab import GpuProcessesTab
 from .logs_tab import LogsTab
 from .perf_tab import PerformanceTab
@@ -107,6 +108,14 @@ class SettingsDialog(QDialog):
         bottom.addStretch(1)
         bottom.addWidget(buttons)
         layout.addLayout(bottom)
+
+    def _expand(self, how: Expansion, text: str) -> str:
+        """`text` as the orchestrator expands it (its variables, on its machine)."""
+        if "$" not in text and "~" not in text:
+            return text
+        if self.orch is None:
+            return expand_text(text, how)
+        return self.orch.expand_texts([[how, text]])[0]
 
     def _offers(self, feature: Feature) -> bool:
         if self.orch is not None:
@@ -378,6 +387,11 @@ class SettingsDialog(QDialog):
         if not self.desktop:
             desktop_only(self.f_compositor, "A headless orchestrator has no desktop to composite.")
 
+        # Shown expanded while not being edited, as this orchestrator expands them.
+        self.x_command = ExpandedView(self.f_command, lambda t: self._expand(Expansion.COMMAND, t))
+        self.x_cwd = ExpandedView(self.f_cwd, lambda t: self._expand(Expansion.PATH, t))
+        self.x_env = ExpandedView(self.f_env, lambda t: self._expand(Expansion.ENV, t))
+
         form.addRow(self.f_enabled)
         form.addRow("Name:", self.f_name)
         form.addRow("ID:", self.f_id)
@@ -450,9 +464,9 @@ class SettingsDialog(QDialog):
         svc.name = self.f_name.text().strip() or sid
         svc.id = sid
         svc.kind = self.f_kind.currentData()
-        svc.command = " ".join(line.strip() for line in self.f_command.toPlainText().splitlines() if line.strip())
-        svc.cwd = self.f_cwd.text().strip()
-        svc.env = _parse_env(self.f_env.toPlainText())
+        svc.command = " ".join(line.strip() for line in self.x_command.raw().splitlines() if line.strip())
+        svc.cwd = self.x_cwd.raw().strip()
+        svc.env = _parse_env(self.x_env.raw())
         svc.url = self.f_url.text().strip()
         svc.listen = listen
         svc.idle_timeout = self.f_idle.value()
@@ -478,9 +492,9 @@ class SettingsDialog(QDialog):
         self.f_name.setText(svc.name)
         self.f_id.setText(svc.id)
         self.f_kind.setCurrentIndex(max(0, self.f_kind.findData(svc.kind)))
-        self.f_command.setPlainText(svc.command)
-        self.f_cwd.setText(svc.cwd)
-        self.f_env.setPlainText("\n".join(f"{k}={v}" for k, v in svc.env.items()))
+        self.x_command.set_raw(svc.command)
+        self.x_cwd.set_raw(svc.cwd)
+        self.x_env.set_raw("\n".join(f"{k}={v}" for k, v in svc.env.items()))
         self.f_url.setText(svc.url)
         self.f_listen.setText(svc.listen)
         self.f_idle.setValue(svc.idle_timeout)

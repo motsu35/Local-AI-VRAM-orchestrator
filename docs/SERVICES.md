@@ -24,7 +24,7 @@ Each service has:
 |---|---|
 | Name, ID | The ID is what the plugins and the Open WebUI filter use |
 | Type | llama.cpp (router mode), PolyStrata, ComfyUI, InvokeAI, Forge / Forge Neo, or Generic (start, stop and logs only) |
-| Command, Working directory, Environment | How it starts. `~`, `${VARIABLES}` and `${PATH}`-style values are expanded (see [Installing](INSTALL.md#configuration-files)) |
+| Command, Working directory, Environment | How it starts. `~`, `${VARIABLES}` and `${PATH}`-style values are expanded (see [Installing](INSTALL.md#configuration-files)). While you are not editing them they show expanded, in italics, as the orchestrator will use them (a remote one with its own variables); click into one to edit it as written |
 | URL | Where its API answers; the orchestrator polls it |
 | Start on demand at | See below |
 | Idle timeout | Seconds without work before its model is unloaded (or, on demand, the service stopped) |
