@@ -12,7 +12,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QLabel, QMessageBox, QStyle, QToolTip, QWidget
 
+from . import benchmark as B
 from . import completion
+from .completing_edit import KeyInfo
 from . import strata_presets as S
 from .config import Config
 from .presets import DEFAULTS, Presets
@@ -106,6 +108,8 @@ class StrataPresetsTab(PresetsTab):
         self.svc = next((s for s in config.services if s.kind == "polystrata"), None)
         self.path = S.STRATA_PRESETS_PATH
         self.directory = S.profiles_dir(self.svc)
+        if not B.Runner._alive:
+            B.remove_stale(self.directory)  # test profiles a benchmark that never finished left
         self._profiles = S.profiles(self.directory)
         self.presets = S.load(self.path)
         for name, paths in self._profiles.items():
@@ -169,7 +173,51 @@ class StrataPresetsTab(PresetsTab):
             self._keys = documented + [e for e in in_use if e.name not in {d.name for d in documented}]
             covered = {e.name for e in self._keys}
             self._undocumented = completion.undocumented_keys(root, covered, S.HIDDEN_TOP)
+            # What tells a known key from a mistyped one: documented keys, keys setup writes, and
+            # (best effort) every key PolyStrata's code reads. Without a checkout, nothing is judged.
+            self._documented = {e.name: e for e in documented}
+            self._read_tops = (
+                set(completion.undocumented_keys(root, set())) | completion.setup_keys(root) | S.HIDDEN_TOP | S.PROTECTED
+                if root is not None else None
+            )
         return self._keys
+
+    def _engine_flags(self, name: str | None) -> dict[str, completion.Entry]:
+        paths = self._profiles.get(name, []) if name else [p for ps in self._profiles.values() for p in ps]
+        flags: dict[str, completion.Entry] = {}
+        for exe in dict.fromkeys(e for e in map(self._engine, paths) if e):
+            for k, v in completion.engine_flags(exe).items():
+                flags.setdefault(k, v)
+        return flags
+
+    def _key_info(self, name: str | None, key: str) -> KeyInfo:
+        if key.startswith("-"):
+            flags = self._engine_flags(name)
+            if not flags:  # no engine --help to go by
+                return KeyInfo(None, None)
+            if key in flags:
+                return KeyInfo(flags[key], None)
+            hint = completion.suggest(key, [k for k in flags if k.startswith("--")])
+            problem = f"The engine has no flag {key}." + (f" Did you mean {hint}?" if hint else "")
+            return KeyInfo(flags.get(hint) if hint else None, problem)
+        self._profile_keys()
+        if key in self._documented:
+            return KeyInfo(self._documented[key], None)
+        if self._read_tops is None:
+            return KeyInfo(None, None)
+        top = key.split(".", 1)[0]
+        # A block PolyStrata documents (sampling.*) only takes the keys it documents; other blocks
+        # (vision.*, env.*) are read as a whole.
+        documented_block = any(d.startswith(top + ".") for d in self._documented)
+        if top in self._read_tops and not (documented_block and "." in key):
+            return KeyInfo(None, None)
+        candidates = [*self._documented, *sorted(self._read_tops)]
+        hint = completion.suggest(key, candidates)
+        problem = (
+            f"PolyStrata does not document a key {key}, and its code does not seem to read one."
+            + (f" Did you mean {hint}?" if hint else "")
+        )
+        return KeyInfo(self._documented.get(hint) if hint else None, problem)
 
     def _completions(self, name: str | None) -> list[completion.Entry]:
         paths = self._profiles.get(name, []) if name else [p for ps in self._profiles.values() for p in ps]
@@ -216,11 +264,19 @@ class StrataPresetsTab(PresetsTab):
         # _write() already updated the profiles. Only a removed (not installed) section lands here.
         pass
 
-    def save(self) -> bool:
-        ok = super().save()
-        if ok:
-            self._reload_sections()
-        return ok
+    def _after_save(self) -> None:
+        ranges = {m: self.presets.sections[m] for m in self._ranges if m in self.presets.sections}
+        self._reload_sections()
+        for model, body in ranges.items():  # the ranges stay in the text until benchmarked
+            for key in self._ranges[model]:
+                if (text := B.value_of(body, key)) is not None:
+                    self._set_value(model, key, text)
+
+    def _bench_backend(self, model: str, defaults: str, own: str) -> B.Backend:
+        paths = self._profiles.get(model)
+        if self.svc is None or not paths:
+            raise B.BenchError("it has no PolyStrata profile")
+        return B.StrataBackend(self.orch, self.svc, paths[0], model, defaults, own)
 
     def _reload_sections(self) -> None:
         """Show the profiles as written (normalised lines, defaults no longer listed as own)."""

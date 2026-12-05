@@ -47,3 +47,16 @@ all, comma-separated, in `connection_prefix`.
 - **Tab** completes engine flags from the engine's `--help` and profile keys from PolyStrata's
   documented settings plus the keys in your profiles. The ⓘ lists keys PolyStrata reads that will
   not complete (a best guess from its source).
+- **Hover** over a setting for what it does. An engine flag that profile's engine does not have,
+  or a key PolyStrata neither documents, writes in setup, nor (as far as a scan of its source can
+  tell) reads, is red with a red squiggle, with the name it was probably meant to be. Blocks
+  PolyStrata documents key by key (`sampling.*`) only take those keys; others (`vision.*`,
+  `env.*`) are not checked inside.
+- **Benchmark value range…** (right click a setting) works as on the llama.cpp tab (see
+  [Benchmarking values](LLAMA_CPP.md#benchmarking-values)). PolyStrata reads a profile when it
+  switches to a model, so each test writes a copy of the profile, `strata-<name>~bench-a.json` or
+  `-b` (alternating, so every test is a switch), with the defaults, the profile's settings and the
+  values tested. Its launcher asks the orchestrator for VRAM before each switch. The warm-up and
+  the runs until the speed settles also fill the expert cache, so a test measures it warm. At the
+  end the copies are deleted and PolyStrata switches back to the model it had loaded, or is
+  restarted (unloaded) if none was.

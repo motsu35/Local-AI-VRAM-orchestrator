@@ -74,6 +74,22 @@ class SettingsDialog(QDialog):
         layout.addWidget(tabs)
         layout.addWidget(buttons)
 
+    def _benchmarking(self) -> list:
+        return [t for t in (self.presets_tab, self.strata_tab) if t is not None and t.benchmark_running()]
+
+    def done(self, result: int) -> None:
+        """Closing Settings ends a running benchmark (it puts its result in a tab that goes away)."""
+        if running := self._benchmarking():
+            answer = QMessageBox.question(
+                self, "Benchmark running",
+                f"A benchmark of {running[0]._runner.model} is running. Stop it and close Settings?",
+            )
+            if answer != QMessageBox.Yes:
+                return
+            for tab in running:
+                tab.stop_benchmark()
+        super().done(result)
+
     # ----- general --------------------------------------------------------------------
 
     def _general_tab(self) -> QWidget:

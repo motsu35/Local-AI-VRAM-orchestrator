@@ -15,6 +15,7 @@ Everything here fails soft: a help text or file that cannot be read gives no com
 from __future__ import annotations
 
 import ast
+import difflib
 import os
 import re
 import shutil
@@ -40,6 +41,7 @@ class _Option:
     hint: str
     description: list[str] = field(default_factory=list)
     values: list[str] = field(default_factory=list)
+    env: str = ""
 
 
 # ----- --help ---------------------------------------------------------------------------
@@ -48,6 +50,7 @@ class _Option:
 # space, then two or more spaces and the description (absent when the names column overflows).
 _OPTION = re.compile(r"^ {0,4}-[^\s]")
 _ALLOWED = re.compile(r"allowed values:\s*(.+)$", re.I)
+_ENV = re.compile(r"^\(env:\s*([A-Z0-9_]+)\)")
 
 
 def _split_option(line: str) -> tuple[list[str], str, str]:
@@ -96,6 +99,8 @@ def parse_help(text: str) -> list[_Option]:
         text_ = line.strip()
         if allowed := _ALLOWED.search(text_):
             current.values = [v.strip() for v in re.split(r"[,|]", allowed.group(1)) if v.strip()]
+        elif env := _ENV.match(text_):
+            current.env = env.group(1)
         elif not text_.startswith("(env:"):
             current.description.append(text_)
     return options
@@ -137,6 +142,68 @@ def llama_entries(binary) -> list[Entry]:
             if n.startswith("--") and n[2:] not in out:
                 out[n[2:]] = Entry(n[2:], desc, " = ", tuple(opt.values))
     return list(out.values())
+
+
+# Keys llama-server's preset loader takes that are not command-line options (common/arg.cpp,
+# common_params_add_preset_options), and the one key it skips.
+LLAMA_PRESET_ONLY = (
+    Entry("load-on-startup", "NAME  in server router mode, autoload this model on startup"),
+    Entry("stop-timeout", "SECONDS  in server router mode, force-kill model instance after this many seconds of "
+          "graceful shutdown"),
+    Entry("dedup-cache-models", "0|1  in server router mode, hide a cached model from the model list when this "
+          "preset resolves to the same model file", values=("0", "1")),
+    Entry("version", "the preset file format's version (reserved)"),
+)
+
+
+def llama_keys(binary) -> dict[str, Entry]:
+    """Every key llama-server's preset loader accepts (common/preset.cpp): each option name,
+    long or short, without its dashes (negations such as no-mmap included), each option's
+    LLAMA_ARG_* environment name, and the preset-only keys. Each maps to the option's entry
+    (named by its long name). Empty when the help cannot be read: then nothing can be judged."""
+    out: dict[str, Entry] = {}
+    options = parse_help(help_text(binary))
+    if not options:
+        return out
+    for opt in options:
+        long_names = [n[2:] for n in opt.names if n.startswith("--")]
+        entry = Entry(long_names[0] if long_names else opt.names[0].lstrip("-"), _description(opt), " = ",
+                      tuple(opt.values))
+        keys = [n.lstrip("-") for n in opt.names]
+        if opt.env:
+            keys.append(opt.env)
+            if any(n.startswith("--no-") for n in opt.names):
+                keys.append(opt.env.replace("LLAMA_ARG_", "LLAMA_ARG_NO_", 1))
+        for k in keys:
+            out.setdefault(k, entry)
+    for e in LLAMA_PRESET_ONLY:
+        out.setdefault(e.name, e)
+    return out
+
+
+def engine_flags(binary) -> dict[str, Entry]:
+    """Every flag of a PolyStrata engine (short ones too), with its dashes -> its entry."""
+    out: dict[str, Entry] = {}
+    for opt in parse_help(help_text(binary)):
+        long_names = [n for n in opt.names if n.startswith("--")]
+        entry = Entry(long_names[0] if long_names else opt.names[0], _description(opt),
+                      " = " if opt.hint else "", tuple(opt.values))
+        for n in opt.names:
+            out.setdefault(n, entry)
+    return out
+
+
+def suggest(key: str, known) -> str | None:
+    """The known key `key` was probably meant to be: the same with - and _ swapped or another
+    case, else the closest spelling."""
+    known = list(known)
+    if key in known:
+        return None
+    norm = {k.replace("_", "-").lower(): k for k in known}
+    if (k := norm.get(key.replace("_", "-").lower())) is not None and k != key:
+        return k
+    close = difflib.get_close_matches(key.replace("_", "-").lower(), list(norm), n=1, cutoff=0.8)
+    return norm[close[0]] if close else None
 
 
 def engine_entries(binary) -> list[Entry]:
@@ -199,6 +266,36 @@ def documented_keys(root: Path | None) -> list[Entry]:
         return list(_documented(str(path), path.stat().st_mtime))
     except OSError:
         return []
+
+
+@lru_cache(maxsize=4)
+def _setup_keys(path: str, mtime: float) -> frozenset[str]:
+    """SETUP_KEYS in PolyStrata's setup.py: the profile keys setup writes itself (port, gpu, ...)."""
+    try:
+        tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return frozenset()
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "SETUP_KEYS" for t in node.targets):
+            value = node.value
+            if isinstance(value, ast.Call) and value.args:  # frozenset({...})
+                value = value.args[0]
+            try:
+                keys = ast.literal_eval(value)
+            except ValueError:
+                return frozenset()
+            return frozenset(k for k in keys if isinstance(k, str))
+    return frozenset()
+
+
+def setup_keys(root: Path | None) -> frozenset[str]:
+    if root is None:
+        return frozenset()
+    path = root / "setup.py"
+    try:
+        return _setup_keys(str(path), path.stat().st_mtime)
+    except OSError:
+        return frozenset()
 
 
 def keys_in_use(settings: list[dict[str, str]]) -> list[Entry]:

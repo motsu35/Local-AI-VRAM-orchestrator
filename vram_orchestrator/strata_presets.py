@@ -138,12 +138,19 @@ def read(path: Path) -> dict | None:
     return cfg
 
 
+# A benchmark's temporary copies of a profile (benchmark.py) carry this in their file and model
+# names; they are not the user's profiles.
+BENCH_TAG = "~bench"
+
+
 def profiles(directory: Path | None) -> dict[str, list[Path]]:
     """model name -> its profile files (named as PolyStrata names them: model_name, else the file)."""
     out: dict[str, list[Path]] = {}
     if directory is None:
         return out
     for p in sorted(directory.glob("strata-*.json")):
+        if BENCH_TAG in p.name:
+            continue
         cfg = read(p)
         if cfg is None:
             continue
@@ -392,7 +399,6 @@ def apply(
     if directory is None:
         return []
     applied = _load_applied(applied_path)
-    d_opts = {k: v for k, v in options(defaults).items() if k not in PROTECTED}
     changed = []
     for name, paths in profiles(directory).items():
         for path in paths:
@@ -400,27 +406,7 @@ def apply(
             if cfg is None:
                 continue
             before = json.dumps(cfg)
-            record = applied.get(str(path), {})
-            inherited = _from_defaults(cfg, record)
-            own_now = {k: v for k, v in flatten(cfg).items() if not hidden(k, v) and k not in inherited}
-            if models is not None and name in models:
-                m_opts = {k: v for k, v in options(models[name]).items() if k not in PROTECTED}
-            else:
-                m_opts = own_now
-            new_record = {}
-            # Keys this run decides: the model's, the defaults', and what either set before.
-            # Hidden keys are only touched when a line names them.
-            for key in dict.fromkeys([*own_now, *sorted(inherited), *m_opts, *d_opts]):
-                if key in m_opts:
-                    target = wanted(key, m_opts[key])
-                elif key in d_opts:
-                    target = wanted(key, d_opts[key])
-                    if target[0]:
-                        new_record[key] = {"applied": target}
-                else:
-                    target = list(_MISSING)  # deleted from the model, and no default for it
-                if get(cfg, key) != target:
-                    put(cfg, key, target)
+            new_record = merge(cfg, applied.get(str(path), {}), defaults, models.get(name) if models else None)
             if new_record:
                 applied[str(path)] = new_record
             else:
@@ -431,6 +417,40 @@ def apply(
     applied_path.parent.mkdir(parents=True, exist_ok=True)
     applied_path.write_text(json.dumps(applied, indent=1, sort_keys=True))
     return changed
+
+
+def merge(cfg: dict, record: dict, defaults: str, model: str | None) -> dict:
+    """Make `cfg` (a profile, changed in place) its own settings plus the defaults for the keys
+    it does not set. model: the profile's own settings as preset lines, or None to keep what
+    the profile has. record: what the defaults wrote into it last time. Returns the new record."""
+    d_opts = {k: v for k, v in options(defaults).items() if k not in PROTECTED}
+    inherited = _from_defaults(cfg, record)
+    own_now = {k: v for k, v in flatten(cfg).items() if not hidden(k, v) and k not in inherited}
+    m_opts = own_now if model is None else {k: v for k, v in options(model).items() if k not in PROTECTED}
+    new_record = {}
+    # Keys this run decides: the model's, the defaults', and what either set before.
+    # Hidden keys are only touched when a line names them.
+    for key in dict.fromkeys([*own_now, *sorted(inherited), *m_opts, *d_opts]):
+        if key in m_opts:
+            target = wanted(key, m_opts[key])
+        elif key in d_opts:
+            target = wanted(key, d_opts[key])
+            if target[0]:
+                new_record[key] = {"applied": target}
+        else:
+            target = list(_MISSING)  # deleted from the model, and no default for it
+        if get(cfg, key) != target:
+            put(cfg, key, target)
+    return new_record
+
+
+def rendered(path: Path, defaults: str, model: str, applied_path: Path = APPLIED_PATH) -> dict | None:
+    """The profile at `path` as apply() would write it for these settings, without writing it."""
+    cfg = read(path)
+    if cfg is None:
+        return None
+    merge(cfg, _load_applied(applied_path).get(str(path), {}), defaults, model)
+    return cfg
 
 
 def _write(path: Path, cfg: dict) -> None:

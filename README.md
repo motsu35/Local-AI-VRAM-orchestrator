@@ -16,7 +16,8 @@ Forge Neo and Open WebUI, and runs any other command as a generic service.
 - **Measured VRAM**: usage per service from NVML, not estimates.
 - **Service manager**: start, stop, autostart and logs for every tool, with environment and working directory.
 - **Start on demand**: a service starts on its first connection and stops again when idle.
-- **Model presets editors**: llama.cpp presets and PolyStrata profiles, with Tab completion.
+- **Model presets editors**: llama.cpp presets and PolyStrata profiles, with Tab completion,
+  hover help, unknown settings marked, and value benchmarks that keep the fastest setting.
 - **GPU process viewer**: every process holding VRAM, with nice and force kill.
 - **Performance view**: live speed, ETA and context per tool, and the last 50 requests.
 - **Performance timeline**: what each tool is doing, drawn against GPU, VRAM, PCIe, CPU, RAM or disk.
@@ -123,8 +124,10 @@ with the orchestrator, an on-demand address, and whether it switches the composi
 ![llama.cpp presets](docs/images/presets_llama.png)
 
 Edits llama-server's `--models-preset` file: defaults for every model, and overrides for each model
-in `--models-dir` (bold = has overrides). Tab completes options from `llama-server --help`. Saving
-makes llama-server reload the file. More in [llama.cpp](docs/LLAMA_CPP.md).
+in `--models-dir` (bold = has overrides). Tab completes options from `llama-server --help`, hovering
+over a setting explains it, and a setting llama-server does not take is underlined in red. Saving
+makes llama-server reload the file. Right click a value → **Benchmark value range…** to try several
+values and keep the fastest at generating tokens. More in [llama.cpp](docs/LLAMA_CPP.md).
 
 ### Strata presets
 
