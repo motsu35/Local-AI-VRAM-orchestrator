@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable
+
+from .background import background
 
 log = logging.getLogger(__name__)
 
@@ -46,8 +47,7 @@ class ProxyManager:
         self._on_error = on_error
         self._listeners: dict[str, _Listener] = {}
         self._loop = asyncio.new_event_loop()
-        self._thread = threading.Thread(target=self._loop.run_forever, name="proxy", daemon=True)
-        self._thread.start()
+        self._thread = background(self._loop.run_forever, name="proxy")
 
     # ----- called from other threads ----------------------------------------------------
 

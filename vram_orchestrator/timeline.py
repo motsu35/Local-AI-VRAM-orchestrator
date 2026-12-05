@@ -21,6 +21,7 @@ from pathlib import Path
 
 import psutil
 
+from .background import background
 from .perf import format_live
 
 log = logging.getLogger(__name__)
@@ -627,31 +628,16 @@ class TimelineRecorder:
         self._nvml_seen = 0  # last timestamp (µs) of per-process GPU samples
         self._gpu_held: dict[int, tuple[float, int, int]] = {}  # pid -> (when, SM %, bandwidth %)
         self.limits.ram = float(psutil.virtual_memory().total)
-        gpu = self.orch.gpu
-        if gpu._handle is not None:
-            nv = gpu._nvml
-            try:
-                self.limits.vram = float(nv.nvmlDeviceGetMemoryInfo(gpu._handle).total)
-                self.limits.power = nv.nvmlDeviceGetEnforcedPowerLimit(gpu._handle) / 1000
-            except nv.NVMLError:
-                pass
-            try:
-                gen = nv.nvmlDeviceGetMaxPcieLinkGeneration(gpu._handle)
-                width = nv.nvmlDeviceGetMaxPcieLinkWidth(gpu._handle)
-                self.limits.pcie = PCIE_LANE.get(gen, 0.0) * width
-                if self.limits.pcie:
-                    note = f"the GPU's link, PCIe {gen}.0 ×{width}"
-                    self.limits.notes.update(pcie_rx=note, pcie_tx=note)
-            except nv.NVMLError:
-                pass
-            try:
-                self.limits.gpu_clock = float(nv.nvmlDeviceGetMaxClockInfo(gpu._handle, nv.NVML_CLOCK_GRAPHICS))
-            except nv.NVMLError:
-                pass
-            if self.limits.vram:
-                self.limits.notes["vram"] = "the card's memory"
-            if self.limits.power:
-                self.limits.notes["power"] = "the card's power limit"
+        card = self.orch.gpu.limits()
+        self.limits.vram, self.limits.power, self.limits.gpu_clock = card.vram, card.power, card.clock
+        self.limits.pcie = PCIE_LANE.get(card.pcie_gen, 0.0) * card.pcie_width
+        if self.limits.pcie:
+            note = f"the GPU's link, PCIe {card.pcie_gen}.0 ×{card.pcie_width}"
+            self.limits.notes.update(pcie_rx=note, pcie_tx=note)
+        if self.limits.vram:
+            self.limits.notes["vram"] = "the card's memory"
+        if self.limits.power:
+            self.limits.notes["power"] = "the card's power limit"
         self.limits.notes["ram"] = "this PC's memory"
         self.limits.disk, disk_note = disk_limit(self._disks)
         if self.limits.disk:
@@ -663,8 +649,7 @@ class TimelineRecorder:
     # ----- thread -----------------------------------------------------------------------
 
     def start(self) -> None:
-        self._thread = threading.Thread(target=self._run, name="timeline", daemon=True)
-        self._thread.start()
+        self._thread = background(self._run, name="timeline")
 
     def stop(self) -> None:
         self._stop.set()
@@ -714,7 +699,7 @@ class TimelineRecorder:
             unloading = {sid: s.unload_reason or "" for sid, s in sched.services.items() if s.unload}
             busy = {sid: s.busy for sid, s in sched.services.items()}
         live = orch.perf.live(now)
-        per_unit = bool(getattr(getattr(getattr(orch, "config", None), "general", None), "speed_as_seconds", False))
+        per_unit = orch.config.general.speed_as_seconds
         services: dict[str, ServiceSample] = {}
         alive: set[int] = set()
         for svc in orch.service_configs():
@@ -773,21 +758,7 @@ class TimelineRecorder:
             self.samples.append(Sample(now, system, services))
 
     def _system(self, dt: float | None) -> dict[str, float]:
-        out: dict[str, float] = {}
-        gpu = self.orch.gpu
-        if gpu._handle is not None:
-            nv, h = gpu._nvml, gpu._handle
-            try:
-                util = nv.nvmlDeviceGetUtilizationRates(h)
-                out["gpu"], out["gpu_bw"] = float(util.gpu), float(util.memory)
-                mem = nv.nvmlDeviceGetMemoryInfo(h)
-                out["vram"] = float(mem.total - mem.free)
-                out["power"] = nv.nvmlDeviceGetPowerUsage(h) / 1000
-                # KB/s, averaged over the last 20 ms
-                out["pcie_rx"] = nv.nvmlDeviceGetPcieThroughput(h, nv.NVML_PCIE_UTIL_RX_BYTES) * 1024.0
-                out["pcie_tx"] = nv.nvmlDeviceGetPcieThroughput(h, nv.NVML_PCIE_UTIL_TX_BYTES) * 1024.0
-            except nv.NVMLError as e:
-                log.debug("NVML: %s", e)
+        out: dict[str, float] = dict(self.orch.gpu.readings())
         out["cpu"] = psutil.cpu_percent(None)
         vm = psutil.virtual_memory()
         out["ram"] = float(vm.total - vm.available)
@@ -804,20 +775,12 @@ class TimelineRecorder:
     def _process_gpu(self, now: float) -> dict[int, tuple[int, int]]:
         """pid -> (SM %, memory bandwidth %). NVML adds a per-process sample only every few hundred
         ms, so the latest one is kept for up to GPU_HOLD seconds instead of reading as 0 between them."""
-        gpu = self.orch.gpu
-        if gpu._handle is None:
-            return {}
-        nv = gpu._nvml
-        try:
-            rows = nv.nvmlDeviceGetProcessUtilization(gpu._handle, self._nvml_seen)
-        except nv.NVMLError:
-            rows = []  # no samples since last time (idle), or not supported
         newest: dict[int, int] = {}
-        for r in rows:
-            if r.timeStamp >= newest.get(r.pid, -1):
-                newest[r.pid] = r.timeStamp
-                self._gpu_held[r.pid] = (now, r.smUtil, r.memUtil)
-            self._nvml_seen = max(self._nvml_seen, r.timeStamp)
+        for pid, stamp, sm, bw in self.orch.gpu.process_utilization(self._nvml_seen):
+            if stamp >= newest.get(pid, -1):
+                newest[pid] = stamp
+                self._gpu_held[pid] = (now, sm, bw)
+            self._nvml_seen = max(self._nvml_seen, stamp)
         for pid, (at, _, _) in list(self._gpu_held.items()):
             if now - at > GPU_HOLD:
                 del self._gpu_held[pid]

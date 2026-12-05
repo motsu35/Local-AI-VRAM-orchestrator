@@ -24,7 +24,7 @@ Each service has:
 |---|---|
 | Name, ID | The ID is what the plugins and the Open WebUI filter use |
 | Type | llama.cpp (router mode), PolyStrata, ComfyUI, InvokeAI, Forge / Forge Neo, or Generic (start, stop and logs only) |
-| Command, Working directory, Environment | How it starts. `~`, `${VARIABLES}` and `${PATH}`-style values are expanded (see [Installing](INSTALL.md#configuration-files)) |
+| Command, Working directory, Environment | How it starts. `~`, `${VARIABLES}` and `${PATH}`-style values are expanded (see [Installing](INSTALL.md#configuration-files)). While you are not editing them they show expanded, in italics, as the orchestrator will use them (a remote one with its own variables); click into one to edit it as written |
 | URL | Where its API answers; the orchestrator polls it |
 | Start on demand at | See below |
 | Idle timeout | Seconds without work before its model is unloaded (or, on demand, the service stopped) |
@@ -45,6 +45,12 @@ about a service that does not stop, the plugin API's port, the GPU, and the
 [log viewer](LOGS.md#show-log). Below the line, **Tray icon** picks how this orchestrator looks in
 the tray: a chip (the default), a cloud, a server, a monitor or a ring, each filling up as the GPU's
 memory does. Running a local and a [remote](HEADLESS.md) orchestrator, give each its own.
+
+A service that was already running when the orchestrator started (by hand, or by another
+program) shows as running, and the tray's **Stop** stops it. Quitting, and the idle stop of a
+service started on demand, only ever stop what the orchestrator started itself. A stop signals the
+process it saw serving the service, after checking that it still is: never just whatever listens
+on the port.
 
 Changes to `config.toml` made outside Settings (by hand, or by another program) apply by
 themselves, a second after the file is saved.

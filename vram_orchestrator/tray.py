@@ -3,19 +3,32 @@
 from __future__ import annotations
 
 import json
-import threading
+import logging
 
 import shiboken6
-
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPen, QPixmap, QTransform
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QDesktopServices,
+    QIcon,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QTransform,
+)
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import apps
-from .config import ROUTER_KINDS, Config
-from .orchestrator import Orchestrator
+from .client import OrchestratorClient
+from .config import ROUTER_KINDS
+from .control import RpcError
 from .perf import format_live
+from .processes import ProcState
 from .settings_dialog import SettingsDialog
+
+log = logging.getLogger(__name__)
 
 GB = 1024**3
 SHOW_VRAM_FROM = 50 * 1024**2  # below this a service shows no VRAM figure
@@ -25,12 +38,12 @@ SHOW_VRAM_FROM = 50 * 1024**2  # below this a service shows no VRAM figure
 SPEED_PREFIX = "\u2003\u2003↳ "
 
 STATE_LABELS = {
-    "running": "Running",
-    "external": "Running, started elsewhere",
-    "starting": "Starting…",
-    "stopping": "Stopping…",
-    "stopped": "Stopped",
-    "unknown": "…",
+    ProcState.RUNNING: "Running",
+    ProcState.EXTERNAL: "Running, started elsewhere",
+    ProcState.STARTING: "Starting…",
+    ProcState.STOPPING: "Stopping…",
+    ProcState.STOPPED: "Stopped",
+    ProcState.UNKNOWN: "…",
 }
 
 
@@ -45,10 +58,6 @@ def _vram_text(s: dict) -> str:
     if usage < SHOW_VRAM_FROM:
         return ""
     return _gb(usage) if s.get("loaded") else f"{_gb(usage)}, no model"
-
-
-def _in_background(fn, *args) -> None:
-    threading.Thread(target=fn, args=args, daemon=True).start()
 
 
 # Tray icon styles (Settings → General → Tray icon): each one fills as the card's VRAM does. A
@@ -168,11 +177,10 @@ def draw_icon(used_fraction: float, waiting: bool, loaded: bool, style: str = "c
 
 
 class Tray:
-    def __init__(self, app: QApplication, orch: Orchestrator, config: Config, on_config_saved):
+    def __init__(self, app: QApplication, orch: OrchestratorClient):
         self.app = app
         self.orch = orch
-        self.config = config
-        self.on_config_saved = on_config_saved
+        self.config = orch.config
         self.menu = QMenu()
         self.menu.aboutToShow.connect(self.rebuild_menu)
         # Submenus of the current menu. clear() removes only their actions, so each rebuild
@@ -201,7 +209,7 @@ class Tray:
         waiting = bool(status["queue"])
         loaded = any(s.get("loaded") for s in status["services"])
         if self._settings is None:  # follow the config (it may change on disk, or remotely)
-            self.config = getattr(self.orch, "config", self.config)
+            self.config = self.orch.config
         style = self.config.general.tray_icon
         self.icon.setIcon(draw_icon(used / gpu["total"] if gpu["total"] else 0, waiting, loaded, style))
         self.icon.setToolTip(self._tooltip(status))
@@ -306,10 +314,10 @@ class Tray:
         m.addAction(f"Quit ({remote['host']} keeps running)" if remote else "Quit", self.app.quit)
 
     def _service_menu(self, s: dict) -> QMenu:
-        up = s["state"] not in ("stopped", "unknown")
+        up = s["state"] not in (ProcState.STOPPED, ProcState.UNKNOWN)
         dot = "●" if up else "○"
         state = STATE_LABELS.get(s["state"], s["state"])
-        if s.get("on_demand") and s["state"] == "stopped":
+        if s.get("on_demand") and s["state"] == ProcState.STOPPED:
             state = "Asleep, starts on demand"
         if s.get("address"):
             state += f" ({s['address']})"
@@ -324,23 +332,23 @@ class Tray:
         if s["url"]:
             url = self._browser_url(s["url"])
             sub.addAction("Open in browser", lambda u=url: QDesktopServices.openUrl(QUrl(u))).setEnabled(up)
-        sub.addAction("Start", lambda: self._run(self.orch.start_service, sid)).setEnabled(not up)
-        sub.addAction("Restart", lambda: _in_background(self.orch.restart_service, sid)).setEnabled(
-            up and s["state"] != "stopping"
+        sub.addAction("Start", lambda: self.orch.in_background("start_service", sid)).setEnabled(not up)
+        sub.addAction("Restart", lambda: self.orch.in_background("restart_service", sid)).setEnabled(
+            up and s["state"] != ProcState.STOPPING
         )
-        sub.addAction("Stop", lambda: _in_background(self.orch.stop_service, sid)).setEnabled(
-            up and s["state"] != "stopping"
+        sub.addAction("Stop", lambda: self.orch.in_background("stop_service", sid)).setEnabled(
+            up and s["state"] != ProcState.STOPPING
         )
-        if s["state"] == "stopping" or s.get("stuck"):
-            sub.addAction("Force stop (kill)", lambda: _in_background(self.orch.kill_service, sid))
+        if s["state"] == ProcState.STOPPING or s.get("stuck"):
+            sub.addAction("Force stop (kill)", lambda: self.orch.in_background("kill_service", sid))
 
         if "loaded" in s:  # memory-managed service
             sub.addSeparator()
             loaded = s.get("loaded")
             sub.addAction(
-                "Unload model (after current job)", lambda: _in_background(self.orch.unload, sid, False)
+                "Unload model (after current job)", lambda: self.orch.in_background("unload", sid, False)
             ).setEnabled(up and loaded and s.get("unload") is None)
-            sub.addAction("Force unload now", lambda: _in_background(self.orch.unload, sid, True)).setEnabled(
+            sub.addAction("Force unload now", lambda: self.orch.in_background("unload", sid, True)).setEnabled(
                 up and loaded
             )
             if s["kind"] in ROUTER_KINDS:
@@ -349,7 +357,7 @@ class Tray:
                 current = set(s.get("detail", {}).get("loaded", []))
                 for model in models:
                     act = models_menu.addAction(
-                        model, lambda mdl=model: _in_background(self.orch.force_load, sid, mdl)
+                        model, lambda mdl=model: self.orch.in_background("force_load", sid, mdl)
                     )
                     act.setCheckable(True)
                     act.setChecked(model in current)
@@ -357,7 +365,7 @@ class Tray:
             else:
                 act = sub.addAction(
                     "Force load next request (jump the queue)",
-                    lambda: _in_background(self.orch.force_load, sid, None),
+                    lambda: self.orch.in_background("force_load", sid, None),
                 )
                 act.setEnabled(up)
                 act.setCheckable(True)
@@ -369,7 +377,7 @@ class Tray:
 
     def _browser_url(self, url: str) -> str:
         """A service on another machine: its loopback address means that machine, not this one."""
-        host = getattr(self.orch, "browser_host", "")
+        host = self.orch.browser_host
         if not host:
             return url
         u = QUrl(url)
@@ -405,7 +413,7 @@ class Tray:
         for g in c["gpus"]:
             # The plugin's own words for the two kinds; a PCI address only if it cannot tell them apart.
             target = ("integrated" if g["integrated"] else "discrete") if len(c["gpus"]) == 2 else g["pci"]
-            act = sub.addAction(g["label"], lambda t=target: _in_background(self.orch.switch_compositor, t))
+            act = sub.addAction(g["label"], lambda t=target: self.orch.in_background("switch_compositor", t))
             act.setCheckable(True)
             act.setChecked(g["pci"] == c["current"])
             act.setEnabled(not c["switching"] and g["pci"] != c["current"])
@@ -428,13 +436,6 @@ class Tray:
                 shiboken6.delete(obj)
         self._submenus = []
 
-    def _run(self, fn, *args) -> None:
-        try:
-            fn(*args)
-        except Exception as e:  # noqa: BLE001 - show any launch failure to the user
-            self.icon.showMessage("VRAM Orchestrator", str(e), QSystemTrayIcon.Critical, 8000)
-        self._signature = None
-
     # ----- settings ---------------------------------------------------------------------
 
     def open_settings(self, logs: str | None = None) -> None:
@@ -445,13 +446,23 @@ class Tray:
             self._settings.raise_()
             self._settings.activateWindow()
             return
-        dialog = self._settings = SettingsDialog(self.config, self.orch)
+        try:
+            dialog = self._settings = SettingsDialog(self.config, self.orch)
+        except Exception as e:  # noqa: BLE001 - say so, instead of a click that does nothing
+            log.exception("Settings could not open")
+            self.icon.showMessage("VRAM Orchestrator", f"Settings could not open: {e} (details in the log)",
+                                  QSystemTrayIcon.Critical, 8000)
+            return
         if logs is not None:
             dialog.show_logs(logs)
         try:
             if dialog.exec():
-                self.config = dialog.config
-                self.on_config_saved(self.config)
+                try:
+                    self.orch.apply_config(dialog.config)
+                    self.config = dialog.config
+                except (RpcError, ConnectionError, OSError) as e:
+                    self.icon.showMessage("VRAM Orchestrator", f"The settings were not saved: {e}",
+                                          QSystemTrayIcon.Critical, 8000)
                 self._signature = None
         finally:
             self._settings = None

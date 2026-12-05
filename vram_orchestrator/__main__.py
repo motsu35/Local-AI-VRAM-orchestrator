@@ -22,6 +22,7 @@ import sys
 import time
 from pathlib import Path
 
+from .background import background
 from .config import CONFIG_PATH, STATE_DIR, Config, ensure_files
 
 log = logging.getLogger("vram_orchestrator")
@@ -100,15 +101,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.headless:
         return main_headless()
 
-    for path in ensure_files():  # first start: this machine's files, from the examples
-        log.info("Wrote %s from its example", path)
-    config = Config.load(CONFIG_PATH)
-
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
-    from . import api, desktop
-    from .orchestrator import Orchestrator
+    from . import control, desktop
+    from .client import OrchestratorClient
     from .tray import Tray
 
     app = QApplication(sys.argv)
@@ -123,20 +120,17 @@ def main(argv: list[str] | None = None) -> int:
         QMessageBox.critical(None, "VRAM Orchestrator", "No system tray is available.")
         return 1
 
-    orch = Orchestrator(config)
-    orch.config_path = CONFIG_PATH
     try:
-        server = api.serve(orch, config.general.api_host, config.general.api_port)
+        orch, server = start_core(headless=False)
     except OSError as e:
-        QMessageBox.critical(None, "VRAM Orchestrator", f"Cannot listen on port {config.general.api_port}: {e}")
+        QMessageBox.critical(None, "VRAM Orchestrator", str(e))
         return 1
-
-    def on_config_saved(new_config: Config) -> None:
-        new_config.save(CONFIG_PATH)
-        orch.apply_config(new_config)
-
-    tray = Tray(app, orch, config, on_config_saved)
+    # The GUI talks to the orchestrator through the control API, in this process: the same way
+    # as to a headless one on another machine.
+    client = OrchestratorClient.in_process(control.ControlService(orch, headless=False))
+    tray = Tray(app, client)
     orch.start()
+    client.start()
 
     # Let Python handle SIGINT/SIGTERM promptly while Qt's loop runs.
     from PySide6.QtCore import QTimer
@@ -147,10 +141,28 @@ def main(argv: list[str] | None = None) -> int:
 
     code = app.exec()
     log.info("Shutting down")
+    client.shutdown()
     orch.shutdown()
     server.shutdown()
     teardown(app, tray, wake)
     return code
+
+
+def start_core(headless: bool):
+    """What both modes run: this machine's files (from the examples on a first start), the
+    orchestrator, and the plugin API. Raises OSError when the plugin API's port is taken."""
+    from . import api
+    from .orchestrator import Orchestrator
+
+    for path in ensure_files():
+        log.info("Wrote %s from its example", path)
+    config = Config.load(CONFIG_PATH)
+    orch = Orchestrator(config, headless=headless, config_path=CONFIG_PATH)
+    try:
+        server = api.serve(orch, config.general.api_host, config.general.api_port)
+    except OSError as e:
+        raise OSError(f"Cannot listen on port {config.general.api_port}: {e}") from None
+    return orch, server
 
 
 def main_headless() -> int:
@@ -158,18 +170,12 @@ def main_headless() -> int:
     SIGTERM / SIGINT; its services stop with it."""
     import threading
 
-    from . import api, control
-    from .orchestrator import Orchestrator
+    from . import control
 
-    for path in ensure_files():
-        log.info("Wrote %s from its example", path)
-    config = Config.load(CONFIG_PATH)
-    orch = Orchestrator(config, headless=True)
-    orch.config_path = CONFIG_PATH
     try:
-        server = api.serve(orch, config.general.api_host, config.general.api_port)
+        orch, server = start_core(headless=True)
     except OSError as e:
-        log.error("Cannot listen on port %s: %s", config.general.api_port, e)
+        log.error("%s", e)
         return 1
     stop = threading.Event()
     restart = threading.Event()
@@ -190,10 +196,10 @@ def main_headless() -> int:
                     restart.set()
                 stop.set()
 
-        threading.Thread(target=run, name="worker-action", daemon=True).start()
+        background(run, name="worker-action")
 
     try:
-        ctl = control.serve(control.ControlService(orch, CONFIG_PATH, headless=True, worker_action=worker_action))
+        ctl = control.serve(control.ControlService(orch, headless=True, worker_action=worker_action))
     except (OSError, RuntimeError) as e:
         log.error("Cannot open the control socket: %s", e)
         server.shutdown()
@@ -207,7 +213,7 @@ def main_headless() -> int:
     log.info("Shutting down")
     control.stop(ctl)
     orch.shutdown()  # stops the services (always, when headless)
-    orch.wait_stopped(config.general.stop_timeout)
+    orch.wait_stopped(orch.config.general.stop_timeout)
     server.shutdown()
     if restart.is_set():  # not under systemd: start again in this process's place
         log.info("Starting again")

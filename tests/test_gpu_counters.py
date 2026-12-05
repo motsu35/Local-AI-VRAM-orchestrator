@@ -210,16 +210,13 @@ def test_auto_record_follows_any_service():
 # ----- drawing --------------------------------------------------------------------------------
 
 
-def test_timeline_draws_a_counter(tmp_path):
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
+def test_timeline_draws_a_counter(tmp_path, qapp):
 
     from tests.test_timeline import _APP, fake_orch
     from vram_orchestrator.timeline import TimelineRecorder
-    from vram_orchestrator.timeline_tab import ALL_MEASURES, TimelineGraph
+    from vram_orchestrator.timeline_graph import TimelineGraph
+    from vram_orchestrator.timeline_text import ALL_MEASURES
 
-    if not _APP:
-        _APP.append(QApplication.instance() or QApplication([]))
     cap = gc.read_capture(make_capture(tmp_path / "c.sqlite"))
     shift = time.monotonic() - 3 - cap.start  # recorded three seconds ago
     cap.start += shift
@@ -246,16 +243,12 @@ def test_timeline_draws_a_counter(tmp_path):
     assert "GPU counters" in tip and "<b>SMs active</b>" in tip
 
 
-def test_counter_measures_listed_only_when_recorded(tmp_path):
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
+def test_counter_measures_listed_only_when_recorded(tmp_path, qapp):
 
     from tests.test_timeline import _APP, fake_orch
     from vram_orchestrator.timeline import TimelineRecorder
     from vram_orchestrator.timeline_tab import TimelineView
 
-    if not _APP:
-        _APP.append(QApplication.instance() or QApplication([]))
     orch = fake_orch()
     orch.timeline = TimelineRecorder(orch)
     orch.profiler = SimpleNamespace(available=False)
@@ -278,11 +271,10 @@ def test_counter_measures_listed_only_when_recorded(tmp_path):
     assert view.graph.measure.key == "gpu"  # back to GPU compute when the counter is gone
 
 
-def test_brackets_mark_recorded_stretches(tmp_path):
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+def test_brackets_mark_recorded_stretches(tmp_path, qapp):
     from tests.test_timeline import _APP, fake_orch
     from vram_orchestrator.timeline import TimelineRecorder
-    from vram_orchestrator.timeline_tab import COUNTER_COLOR, CUDA_COLOR, TimelineGraph
+    from vram_orchestrator.timeline_graph import COUNTER_COLOR, CUDA_COLOR, TimelineGraph
 
     cap = gc.read_capture(make_capture(tmp_path / "c.sqlite"))
     shift = time.monotonic() - 5 - cap.start

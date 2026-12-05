@@ -6,6 +6,7 @@ Only headers are read (gguf.header); tensor data is never touched."""
 from __future__ import annotations
 
 import html
+import logging
 import os
 from pathlib import Path
 
@@ -25,6 +26,8 @@ from PySide6.QtWidgets import (
 )
 
 from . import gguf
+
+log = logging.getLogger(__name__)
 
 FULL_TEXT = Qt.UserRole + 1  # the whole value, shown below the tree when the row is selected
 GiB, MiB, KiB = 1024**3, 1024**2, 1024
@@ -277,7 +280,13 @@ class ModelInfoView(QWidget):
         self.message.setVisible(len(self._files) == 1)
         self.message.setText(f"<b>{html.escape(path.name)}</b>")
         self.message.setToolTip(str(path))
-        self._fill(h)
+        try:
+            self._fill(h)
+        except Exception as e:  # noqa: BLE001 - say what went wrong instead of an empty tab
+            log.exception("Showing the header of %s", path)
+            self.tree.clear()
+            self.message.setText(html.escape(f"Could not show {path.name}: {type(e).__name__}: {e}"))
+            self.message.setVisible(True)
 
     def _group(self, title: str, value: str = "", expanded: bool = False) -> QTreeWidgetItem:
         item = QTreeWidgetItem(self.tree, [title, value])

@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 
 import pytest
@@ -88,12 +87,6 @@ def test_keys_in_use():
 # ----- the editor -----------------------------------------------------------------------
 
 
-@pytest.fixture(scope="module")
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
 
 
 def _spin(ms=30):

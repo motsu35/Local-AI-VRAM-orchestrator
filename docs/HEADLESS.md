@@ -6,6 +6,10 @@ instance manages the desktop's GPU and tools, a headless one the VM's. Requests 
 machine: Open WebUI on the VM talks to llama.cpp on the VM, Open WebUI on the desktop to llama.cpp
 on the desktop. (A tool on one machine gated by the orchestrator of another is not supported.)
 
+The tray app for the VM is the same one as for the desktop: it always talks to its orchestrator
+through the [control API](HOW_IT_WORKS.md#control-api), in the same process on a desktop and over
+SSH here.
+
 ```
  desktop                                         VM (its own GPU)
  ┌──────────────────────────────┐   ssh -L      ┌───────────────────────────────────┐
@@ -100,5 +104,5 @@ These are grayed out, with a tooltip saying why:
 ## Running both on one machine, and tests
 
 `VRAM_ORCH_CONFIG`, `VRAM_ORCH_STATE` and `VRAM_ORCH_SOCKET` point an instance at another
-`config.toml`, `state/` folder and control socket. A headless instance and a desktop one on the
+`config.toml` (with the presets files next to it), `state/` folder and control socket. A headless instance and a desktop one on the
 same machine would manage the same GPU and fight over it; keep them on separate machines.

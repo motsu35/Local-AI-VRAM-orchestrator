@@ -4,14 +4,12 @@ process_info did once)."""
 
 import ast
 import importlib
-import os
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent.parent / "vram_orchestrator"
 
 
 def test_relative_imports_resolve():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     missing = []
     for path in sorted(PACKAGE.glob("*.py")):
         for node in ast.walk(ast.parse(path.read_text())):

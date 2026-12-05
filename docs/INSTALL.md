@@ -44,8 +44,8 @@ Your copies stay out of git.
 Paths in `config.toml` may use `~`, any environment variable, and two the orchestrator sets from
 where it sits: `${VRAM_ORCH_APP}` (this project's folder) and `${VRAM_ORCH_ROOT}` (the folder two
 above it). Set either in your environment to point it elsewhere. `VRAM_ORCH_CONFIG`,
-`VRAM_ORCH_STATE` and `VRAM_ORCH_SOCKET` move `config.toml`, the `state/` folder and the control
-socket.
+`VRAM_ORCH_STATE` and `VRAM_ORCH_SOCKET` move `config.toml` (and the presets files, which sit next
+to it), the `state/` folder and the control socket.
 
 ### Default folder layout
 

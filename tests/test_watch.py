@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 import shiboken6
 
-from vram_orchestrator import presets as P
+from tests.fakes import view_for
 from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig
 from vram_orchestrator.watch import Rule, Watcher, exactly, models
 
@@ -150,14 +150,6 @@ def test_rules_follow_the_services(orch, folder):
 
 
 @pytest.fixture
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
-@pytest.fixture
 def tab(qapp, folder):
     from vram_orchestrator.presets_tab import LlamaPresetsTab
 
@@ -166,8 +158,9 @@ def tab(qapp, folder):
     ini = folder / "p.ini"
     ini.write_text("version = 1\n\n[*]\nctx-size = 4096\n\n[A]\ntemp = 0.7\n")
     svc = ServiceConfig("l", "l", "llamacpp", f"llama-server --models-dir {folder / 'models'} --models-preset {ini}")
-    orch = SimpleNamespace(adapters={}, file_versions={})
-    t = LlamaPresetsTab(Config(services=[svc]), orch)
+    cfg = Config(services=[svc])
+    orch = view_for(cfg)
+    t = LlamaPresetsTab(cfg, orch)
     t.models.setCurrentRow(0)
     t.ini, t.fake = ini, orch
     yield t
@@ -206,7 +199,7 @@ def test_tab_keeps_unsaved_edits_and_says_so(tab):
 
 
 def test_tab_ignores_changes_while_benchmarking(tab):
-    tab._bench = {"model": "A", "finished": False, "stopping": False}
+    tab.benchmark.state = {"model": "A", "finished": False, "stopping": False}
     tab.ini.write_text("version = 1\n\n[*]\nctx-size = 1\n")
     changed(tab)
     assert tab.defaults.toPlainText() == "ctx-size = 4096"

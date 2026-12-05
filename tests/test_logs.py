@@ -1,7 +1,6 @@
 """The Logs tab: levels and times of lines, reading logs a piece at a time, and the tab itself."""
 
 import os
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -83,14 +82,6 @@ def test_read_chunk_starts_over_after_emptying_or_a_flood(tmp_path):
     path.write_text("x\n" * 100)
     assert logs.read_chunk(path, 2, initial=10, most=20)["reset"]
     assert logs.read_chunk(tmp_path / "missing.log", None)["text"] == ""
-
-
-@pytest.fixture
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
 
 
 @pytest.fixture

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import threading
 import time
 import urllib.error
 import urllib.parse
@@ -16,7 +15,8 @@ from pathlib import Path
 import psutil
 
 from . import gguf
-from .config import STATE_DIR, ServiceConfig
+from .background import background
+from .config import STATE_DIR, ServiceConfig, ServiceKind
 
 log = logging.getLogger(__name__)
 
@@ -147,7 +147,7 @@ class InvokeAdapter(Adapter):
                 except AdapterError as e:
                     log.warning("InvokeAI second cache sweep failed: %s", e)
 
-            threading.Thread(target=retry, daemon=True).start()
+            background(retry, name="invokeai-sweep")
 
 
 class ForgeAdapter(Adapter):
@@ -400,6 +400,12 @@ class PolyStrataAdapter(RouterAdapter):
         self._names: dict[str, str] = {}  # lower-case id / alias / config name -> id
         self._configs: dict[str, tuple[float, dict]] = {}  # config path -> (mtime, parsed)
 
+    def current_entry(self) -> dict | None:
+        """The model PolyStrata has now (loaded or, with --lazy, not yet), asked afresh: its
+        /api/models entry (id, config file, ...). Raises AdapterError when it does not answer."""
+        self._refresh()
+        return next((e for e in self._models.values() if e.get("current")), None)
+
     def _refresh(self) -> None:
         data = http_json("GET", self.url("/api/models"), timeout=10)
         if not isinstance(data, dict):
@@ -556,12 +562,12 @@ class PolyStrataAdapter(RouterAdapter):
 
 
 ADAPTERS = {
-    "llamacpp": LlamaAdapter,
-    "polystrata": PolyStrataAdapter,
-    "comfyui": ComfyAdapter,
-    "invokeai": InvokeAdapter,
-    "forge": ForgeAdapter,
-    "generic": GenericAdapter,
+    ServiceKind.LLAMACPP: LlamaAdapter,
+    ServiceKind.POLYSTRATA: PolyStrataAdapter,
+    ServiceKind.COMFYUI: ComfyAdapter,
+    ServiceKind.INVOKEAI: InvokeAdapter,
+    ServiceKind.FORGE: ForgeAdapter,
+    ServiceKind.GENERIC: GenericAdapter,
 }
 
 

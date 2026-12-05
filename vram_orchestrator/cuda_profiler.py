@@ -24,6 +24,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .background import background
 from .config import STATE_DIR
 from .timeline import KEEP, request_span
 
@@ -312,6 +313,11 @@ class CudaProfiler:
         self._auto_thread: threading.Thread | None = None
 
     @property
+    def auto_started(self) -> bool:
+        """The current recording was started by auto record (it stops when the request is done)."""
+        return self._auto_started
+
+    @property
     def available(self) -> bool:
         return self.nsys is not None
 
@@ -343,7 +349,7 @@ class CudaProfiler:
             if self.state != "idle":
                 return
             self.state, self.recording, self.message = "starting", sid, ""
-        threading.Thread(target=self._start, args=(sid,), daemon=True).start()
+        background(self._start, sid, name="profiler-start")
 
     def _start(self, sid: str) -> None:
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
@@ -365,7 +371,7 @@ class CudaProfiler:
                 # Stopped by hand during an automatic recording: do not start again for this request.
                 self._auto_forget = time.monotonic()
             self._auto_started = False
-        threading.Thread(target=self._stop, args=(sid,), daemon=True).start()
+        background(self._stop, sid, name="profiler-stop")
 
     def clear(self, sid: str) -> None:
         """Forget the capture of `sid` (the table and the graph's CUDA lane empty)."""
@@ -385,8 +391,7 @@ class CudaProfiler:
             self._auto_armed = time.monotonic()
             self._auto_forget = float("-inf")
             if sid is not None and (self._auto_thread is None or not self._auto_thread.is_alive()):
-                self._auto_thread = threading.Thread(target=self._auto_loop, name="auto-record", daemon=True)
-                self._auto_thread.start()
+                self._auto_thread = background(self._auto_loop, name="auto-record")
 
     def _auto_loop(self) -> None:
         while self.auto is not None:

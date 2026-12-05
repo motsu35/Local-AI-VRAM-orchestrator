@@ -4,7 +4,6 @@ profile it read at its start or last switch, even through an unload and reload o
 import json
 import socket
 import time
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -35,14 +34,13 @@ def setup(tmp_path, monkeypatch, listening):
                                                             "model_name": name}))
     svc = ServiceConfig("poly", "PolyStrata", "polystrata", f"python launch.py --config {d / 'strata-a.json'}",
                         url=f"http://127.0.0.1:{listening}")
-    adapter = SimpleNamespace(_models={}, _refresh=lambda: None)
+    adapter = SimpleNamespace(current_entry=lambda: None)
     restarts = []
     orch = SimpleNamespace(adapters={"poly": adapter},
                            restart_when_idle=lambda sid, reason: restarts.append((sid, reason)))
 
-    def current(name):
-        adapter._models = {n: {"id": n, "config": str(d / f"strata-{n}.json"), "current": n == name}
-                           for n in ("a", "b")}
+    def current(name):  # PolyStrata has `name` now
+        adapter.current_entry = lambda: {"id": name, "config": str(d / f"strata-{name}.json"), "current": True}
 
     store = StrataStore(Config(services=[svc]), orch)
     return store, current, restarts, svc
@@ -111,13 +109,7 @@ def test_restart_waits_until_idle_and_happens_once(tmp_path, monkeypatch):
         o.shutdown()
 
 
-def test_save_says_what_else_happens(tmp_path, monkeypatch):
-    import os
-
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    QApplication.instance() or QApplication([])
+def test_save_says_what_else_happens(tmp_path, monkeypatch, qapp):
     import shiboken6
 
     from vram_orchestrator.presets_tab import LlamaPresetsTab

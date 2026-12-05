@@ -3,9 +3,10 @@ the llama.cpp and the Strata presets tab, whether or not the tool is running and
 Config / Model info tabs is showing."""
 
 import json
-import os
 
 import pytest
+
+from tests.fakes import view_for
 
 from vram_orchestrator import presets as P
 from vram_orchestrator import strata_presets as S
@@ -30,14 +31,6 @@ model = {elsewhere}
 
 
 @pytest.fixture
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
-@pytest.fixture
 def no_dialogs(monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 
@@ -49,16 +42,6 @@ def no_dialogs(monkeypatch):
 
 def _entry(source, args):
     return {"id": "x", "source": source, "status": {"value": "unloaded", "args": ["llama-server", *args]}}
-
-
-class FakeOrch:
-    """What the llama tab asks a running orchestrator: the router's model list."""
-
-    def __init__(self, adapter):
-        self.adapters = {adapter.cfg.id: adapter}
-
-    def models(self, sid):
-        return self.adapters[sid].models()
 
 
 @pytest.fixture
@@ -103,7 +86,11 @@ def test_llama_config_without_model_is_removed(llama, qapp, no_dialogs, running,
     from vram_orchestrator.presets_tab import INSTALLED, LlamaPresetsTab
 
     svc, ini, adapter = llama
-    tab = LlamaPresetsTab(Config(general=GlobalConfig(), services=[svc]), FakeOrch(adapter) if running else None)
+    cfg = Config(general=GlobalConfig(), services=[svc])
+    orch = None
+    if running:
+        orch = view_for(cfg, adapters={adapter.cfg.id: adapter}, view_kw={"models": lambda sid: adapter.models()})
+    tab = LlamaPresetsTab(cfg, orch)
     tab.right_tabs.setCurrentIndex(1 if page == "Model info" else 0)
     items = _items(tab)
 

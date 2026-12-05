@@ -1,6 +1,4 @@
-import os
 
-import pytest
 
 from vram_orchestrator import presets as P
 from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig
@@ -57,14 +55,6 @@ def test_paths_come_from_the_llama_command(tmp_path):
                         command="llama-server --models-dir models --models-preset /etc/p.ini")
     assert P.models_dir(svc) == tmp_path / "models"
     assert str(P.preset_path(svc)) == "/etc/p.ini"
-
-
-@pytest.fixture
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
 
 
 def test_tab_preview_and_save(tmp_path, qapp):
@@ -138,7 +128,7 @@ def test_preview_is_a_toggle_that_keyboard_selection_keeps(tmp_path, qapp):
     QTest.keyClick(tab.override, Qt.Key_Tab)
     assert tab.preview.isChecked() and tab.override.toPlainText() == composite
     assert tab.override.textCursor().selectedText().replace(" ", "\n") == composite
-    assert P.Presets.parse(tab.presets.dumps()).sections["Big-Model"] == "ctx-size = 8192"
+    assert tab.doc.to_save().sections["Big-Model"] == "ctx-size = 8192"
 
     # Clicking again turns it off.
     tab.preview.click()

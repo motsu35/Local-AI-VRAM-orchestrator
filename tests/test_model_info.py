@@ -1,20 +1,12 @@
 import json
-import os
 
 import pytest
+
 from test_gguf import str_array, string, u32, write_gguf_tensors
 
 from vram_orchestrator import presets as P
 from vram_orchestrator import strata_presets as S
 from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig
-
-
-@pytest.fixture
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
 
 
 def test_llama_model_files(tmp_path):
@@ -42,7 +34,10 @@ def test_strata_gguf_files(tmp_path):
     assert S.gguf_files(profile) == [model, draft, mmproj]
 
 
-def test_tab_shows_model_info(tmp_path, qapp):
+@pytest.mark.parametrize("through", ["files", "client"])
+def test_tab_shows_model_info(tmp_path, qapp, through):
+    """Read from the files directly (a tab with no orchestrator), and as in the app: through the
+    client and the control API (a Path then arrives as a Path)."""
     from PySide6.QtCore import Qt
 
     from vram_orchestrator.presets_tab import LlamaPresetsTab
@@ -60,7 +55,17 @@ def test_tab_shows_model_info(tmp_path, qapp):
     ini = tmp_path / "presets.ini"
     svc = ServiceConfig(id="llama", name="llama", kind="llamacpp",
                         command=f"llama-server --models-dir {models} --models-preset {ini}")
-    tab = LlamaPresetsTab(Config(general=GlobalConfig(), services=[svc]))
+    cfg = Config(general=GlobalConfig(api_port=0), services=[svc])
+    orch = client = None
+    if through == "client":
+        from vram_orchestrator import control
+        from vram_orchestrator.client import OrchestratorClient
+        from vram_orchestrator.orchestrator import Orchestrator
+
+        svc.url = "http://127.0.0.1:1"  # nothing listens there
+        orch = Orchestrator(cfg)
+        client = OrchestratorClient.in_process(control.ControlService(orch, headless=False))
+    tab = LlamaPresetsTab(cfg, client)
     assert tab.right_tabs.currentIndex() == 0  # Config first
 
     names = [tab.models.item(i).data(Qt.UserRole) for i in range(tab.models.count())]
@@ -78,3 +83,5 @@ def test_tab_shows_model_info(tmp_path, qapp):
 
     tab.models.setCurrentRow(names.index("Broken"))
     assert "Could not read" in tab.info.message.text() and tab.info.tree.topLevelItemCount() == 0
+    if orch is not None:
+        orch.shutdown()

@@ -336,11 +336,24 @@ SNAPSHOT = GpuSnapshot(12 * GB, int(0.4 * GB),
                        kinds={4101: "compute", 4203: "compute", 4301: "compute", 1500: "compute+graphics",
                               1610: "graphics", 2044: "graphics"})
 
-ORCH = SimpleNamespace(
+# The orchestrator as the GUI sees it (client.View), from the tests' stand-in so it offers all of it.
+from tests.fakes import fake_profiler, fake_view  # noqa: E402
+from vram_orchestrator.client import ProcView  # noqa: E402
+
+def _expand_for_docs(items):
+    """Expanded as a real orchestrator does, with a made-up home folder (not this machine's)."""
+    from vram_orchestrator.config import Expansion, expand_text
+
+    home = str(Path.home())
+    return [expand_text(t, Expansion(h)).replace(home, "/home/you") for h, t in items]
+
+
+ORCH = fake_view(
+    config=CONFIG,
+    expand_texts=_expand_for_docs,
     status=status,
     service_configs=lambda: [s for s in SERVICES if s.enabled],
-    procs={s.id: SimpleNamespace(is_up=lambda: True, proc=object(), cfg=s, running_session="x",
-                                 profile_session="x") for s in SERVICES},
+    procs={s.id: ProcView(s, up=True, external=False) for s in SERVICES},
     proc_status={sid: SimpleNamespace(pids=pids, state="running") for sid, pids in PIDS.items()},
     gpu=SimpleNamespace(snapshot=lambda: SNAPSHOT, name="NVIDIA GeForce RTX 3080 Ti"),
     perf=SimpleNamespace(calls=lambda: CALLS, current_model=lambda sid: "", context=lambda sid: (12100, 65536)),
@@ -351,9 +364,9 @@ ORCH = SimpleNamespace(
     process_info=lambda pid: PROCESS_INFO.get(pid, ("?", "you", "?")),
     rss=lambda pids: sum(RSS.get(p, 0) for p in pids),
 )
-ORCH.profiler = SimpleNamespace(
-    available=True, state="idle", recording=None, message="", version=1, captures={"llama": TRACE},
-    attached=lambda sid: True, wanted=lambda sid: sid == "llama", auto="llama", _auto_started=False,
+ORCH.profiler = fake_profiler(
+    available=True, version=1, captures={"llama": TRACE},
+    attached=lambda sid: True, wanted=lambda sid: sid == "llama", auto="llama",
 )
 # Logs: made-up consolidated logs, for the Logs tab
 from vram_orchestrator import logs as logs_mod  # noqa: E402
@@ -434,7 +447,7 @@ def shoot_tray() -> None:
     from vram_orchestrator import tray as tray_mod
 
     t = tray_mod.Tray.__new__(tray_mod.Tray)  # the menu only, no tray icon or timers
-    t.app, t.orch, t.config, t.on_config_saved = app, ORCH, CONFIG, lambda c: None
+    t.app, t.orch, t.config = app, ORCH, CONFIG
     from PySide6.QtWidgets import QMenu
 
     t.menu, t._submenus, t._speed_actions, t._settings, t._signature = QMenu(), [], {}, None, None
@@ -595,7 +608,7 @@ def shoot_settings() -> None:
     save(dlg, "timeline.png")  # with the Settings and Performance tabs
 
     # Hover: ComfyUI loading from disk while llama.cpp idles
-    from vram_orchestrator.timeline_tab import hover_html
+    from vram_orchestrator.timeline_text import hover_html
 
     g = tv.graph
     ago = 35.5

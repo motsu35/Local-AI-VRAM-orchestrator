@@ -1,7 +1,6 @@
 """CUDA profiler (vram_orchestrator.cuda_profiler): capture analysis, the nsys launch hook, and the
 table <-> timeline links. The SQLite file mimics the tables `nsys export --type=sqlite` writes."""
 
-import os
 import sqlite3
 import time
 from pathlib import Path
@@ -9,8 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from vram_orchestrator import cuda_profiler as cp
+from vram_orchestrator.client import ProcView
 from vram_orchestrator.config import ServiceConfig
+
+from vram_orchestrator import cuda_profiler as cp
 
 MB = 1024**2
 BASE = 1_000_000_000_000  # session start on CLOCK_MONOTONIC, ns
@@ -136,20 +137,17 @@ def test_process_starts_under_the_hook_and_forgets_it_after_exit(tmp_path, monke
 
 
 @pytest.fixture
-def app():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+def app(qapp):
     from tests.test_timeline import _APP
-    from PySide6.QtWidgets import QApplication
 
-    if not _APP:
-        _APP.append(QApplication.instance() or QApplication([]))
-    return _APP
+    return _APP  # widgets kept alive until the session ends
 
 
 def test_rows_and_dots_select_each_other(tmp_path, app):
     from tests.test_timeline import fake_orch
     from vram_orchestrator.timeline import TimelineRecorder
-    from vram_orchestrator.timeline_tab import TimelineGraph, ProfilerPanel
+    from vram_orchestrator.profiler_panel import ProfilerPanel
+    from vram_orchestrator.timeline_graph import TimelineGraph
 
     cap = cp.analyze(make_capture(tmp_path / "c.sqlite"), "svc")
     # Move the capture to "a second ago" on this machine's clock.
@@ -160,8 +158,7 @@ def test_rows_and_dots_select_each_other(tmp_path, app):
         ev.t += shift
     orch = fake_orch()
     orch.timeline = TimelineRecorder(orch)
-    proc = SimpleNamespace(is_up=lambda: True, proc=object(), cfg=SimpleNamespace(name="Service"))
-    orch.procs = {"svc": proc}
+    orch.procs = {"svc": ProcView(ServiceConfig("svc", "Service"), up=True, external=False)}
     orch.profiler = SimpleNamespace(
         available=True, state="idle", recording=None, message="", version=1, captures={"svc": cap},
         attached=lambda sid: True, wanted=lambda sid: True, auto=None, _auto_started=False,
@@ -280,12 +277,13 @@ def test_manual_stop_during_auto_recording_waits_for_the_next_request(monkeypatc
 def test_clear_empties_the_table_and_the_graph(tmp_path, app):
     from tests.test_timeline import fake_orch
     from vram_orchestrator.timeline import TimelineRecorder
-    from vram_orchestrator.timeline_tab import ProfilerPanel, TimelineGraph
+    from vram_orchestrator.profiler_panel import ProfilerPanel
+    from vram_orchestrator.timeline_graph import TimelineGraph
 
     cap = cp.analyze(make_capture(tmp_path / "c.sqlite"), "svc")
     orch = fake_orch()
     orch.timeline = TimelineRecorder(orch)
-    orch.procs = {"svc": SimpleNamespace(is_up=lambda: True, proc=object(), cfg=SimpleNamespace(name="Service"))}
+    orch.procs = {"svc": ProcView(ServiceConfig("svc", "Service"), up=True, external=False)}
     orch.profiler = SimpleNamespace(
         available=True, state="idle", recording=None, message=cap.summary(), version=1, captures={"svc": cap},
         attached=lambda sid: True, wanted=lambda sid: True, auto=None, _auto_started=False,

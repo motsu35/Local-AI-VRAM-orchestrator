@@ -7,19 +7,28 @@ import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import compositor
 from .adapters import Adapter, AdapterError, PollResult, RouterAdapter, make_adapter
-from .config import Config, ServiceConfig
+from .background import background
+from .config import Config, ServiceConfig, ServiceKind
 from .cuda_profiler import CudaProfiler
-from .gpu_counters import GpuCounters
 from .gpu import Gpu
+from .gpu_counters import GpuCounters
 from .perf import PerfMonitor
-from .processes import ManagedProcess, ProcStatus, describe_addresses, listening_sockets, port_open
+from .processes import (
+    ManagedProcess,
+    ProcState,
+    ProcStatus,
+    describe_addresses,
+    listening_sockets,
+    port_open,
+)
 from .proxy import ProxyManager, parse_listen
-from .scheduler import RESERVATION_TTL, MiB, Decision, Load, Scheduler, Unload
+from .scheduler import RESERVATION_TTL, Decision, Load, MiB, Scheduler, Unload
 from .timeline import TimelineRecorder
-from .watch import Watcher
+from .watch import Changed, Watcher
 
 log = logging.getLogger(__name__)
 
@@ -44,9 +53,10 @@ class Orchestrator:
     remote = False
     host = ""
 
-    def __init__(self, config: Config, headless: bool = False):
+    def __init__(self, config: Config, headless: bool = False, config_path: Path | None = None):
         self.lock = threading.RLock()
         self.config = config
+        self.config_path = config_path  # the config.toml to follow (None: changes are not followed)
         # Headless (a daemon, no desktop): no compositor switching, and its services stop with it.
         self.headless = headless
         self.gpu = Gpu(config.general.gpu_index)
@@ -85,9 +95,8 @@ class Orchestrator:
         # Whole-GPU hardware counters through the root helper, started by the user.
         self.gpu_counters = GpuCounters(self)
         # Files changed outside the orchestrator: config.toml, the presets, models (watch.py).
-        # file_versions counts changes per kind ("config", "llama", "strata") for the GUI.
+        # file_versions counts changes per kind (watch.Changed) for the GUI.
         self.file_versions: dict[str, int] = defaultdict(int)
-        self.config_path = None  # set by the entry point: the config.toml to follow
         self.watcher = Watcher(self._files_changed)
         self._watching = False
         self._restarts_pending: set[str] = set()
@@ -150,33 +159,33 @@ class Orchestrator:
 
         rules = []
         if self.config_path is not None:
-            rules.append(Rule(self.config_path.parent, "config", exactly(self.config_path.name)))
+            rules.append(Rule(self.config_path.parent, Changed.CONFIG, exactly(self.config_path.name)))
         for svc in self.service_configs():
-            if svc.kind == "llamacpp":
+            if svc.kind == ServiceKind.LLAMACPP:
                 preset = P.preset_path(svc)
-                rules.append(Rule(preset.parent, "llama", exactly(preset.name)))
+                rules.append(Rule(preset.parent, Changed.LLAMA, exactly(preset.name)))
                 if (folder := P.models_dir(svc)) is not None:
-                    rules.append(Rule(folder, "llama", models, subfolders=True))
-            elif svc.kind == "polystrata":
-                rules.append(Rule(STRATA_PRESETS_PATH.parent, "strata", exactly(STRATA_PRESETS_PATH.name)))
+                    rules.append(Rule(folder, Changed.LLAMA, models, subfolders=True))
+            elif svc.kind == ServiceKind.POLYSTRATA:
+                rules.append(Rule(STRATA_PRESETS_PATH.parent, Changed.STRATA, exactly(STRATA_PRESETS_PATH.name)))
                 folder = S.profiles_dir(svc)
                 if folder is None:
                     continue
-                rules.append(Rule(folder, "strata", lambda n, d: n.startswith("strata-") and n.endswith(".json")
+                rules.append(Rule(folder, Changed.STRATA, lambda n, d: n.startswith("strata-") and n.endswith(".json")
                                   and S.BENCH_TAG not in n))
                 model_folders = {p.parent for paths in S.profiles(folder).values() for path in paths
                                  for p in S.model_files(path)}
-                rules += [Rule(f, "strata", models) for f in sorted(model_folders)]
+                rules += [Rule(f, Changed.STRATA, models) for f in sorted(model_folders)]
         return rules
 
     def _files_changed(self, kinds: set[str]) -> None:
         """On the watcher's thread: follow what changed on disk."""
         log.info("Changed on disk: %s", ", ".join(sorted(kinds)))
-        if "config" in kinds and self.config_path is not None:
+        if Changed.CONFIG in kinds and self.config_path is not None:
             self._reload_config()
-        if "llama" in kinds:
+        if Changed.LLAMA in kinds:
             for svc in self.service_configs():
-                if svc.kind == "llamacpp":
+                if svc.kind == ServiceKind.LLAMACPP:
                     self._reload_llama(svc)
         with self.lock:
             for kind in kinds:
@@ -219,8 +228,7 @@ class Orchestrator:
                     self.start_service(svc.id)
                 except Exception as e:  # noqa: BLE001 - report any launch failure to the user
                     self.notify("error", f"Could not start {svc.name}: {e}")
-        self._thread = threading.Thread(target=self._loop, name="orchestrator", daemon=True)
-        self._thread.start()
+        self._thread = background(self._loop, name="orchestrator")
         self.timeline.start()
         self.watcher.set_rules(self.watch_rules())
         self._watching = self.watcher.start()
@@ -234,9 +242,11 @@ class Orchestrator:
         self.gpu_counters.stop_helper()
         self.proxy.shutdown()
         if self.config.general.stop_services_on_quit or self.headless:
+            # Only the services this orchestrator started: one started elsewhere (by hand, by
+            # another instance) is left alone, whatever listens on its port.
             flagged_up = any(p.cfg.switch_compositor and p.is_up() for p in self.procs.values())
-            for sid in list(self.procs):
-                self.stop_service(sid)
+            for proc in list(self.procs.values()):
+                proc.stop(own_only=True)
             g = self.config.general
             if flagged_up and g.auto_switch_compositor and g.compositor_discrete_on_exit and self.compositor_available:
                 self.switch_compositor(compositor.DISCRETE, "services stopped on quit")
@@ -283,7 +293,7 @@ class Orchestrator:
                 proc.stop_requested_at = time.monotonic()  # re-arm instead of repeating every tick
             if proc.cfg.on_demand:
                 self._stop_if_idle(proc, st, now)
-            if proc.cfg.switch_compositor and st.state != "stopped":
+            if proc.cfg.switch_compositor and st.state != ProcState.STOPPED:
                 flagged_running.append(proc.cfg.name)
             if not proc.cfg.manages_memory:
                 continue
@@ -295,7 +305,7 @@ class Orchestrator:
                 except AdapterError as e:
                     log.debug("poll %s: %s", sid, e)
             self.poll_results[sid] = result
-            observed.append((sid, st.state != "stopped", usage, result.busy))
+            observed.append((sid, st.state != ProcState.STOPPED, usage, result.busy))
             try:
                 model = self.adapters[sid].model_name(self.perf.requested_model(sid), result)
             except AdapterError:
@@ -325,7 +335,8 @@ class Orchestrator:
                         self.scheduler.confirm_loaded(sid)
             actions = self.scheduler.tick(now)
         for action in actions:
-            threading.Thread(target=self._execute, args=(action,), daemon=True).start()
+            background(self._execute, action, name=f"action-{action.service}",
+                       on_error=lambda e, a=action: self.notify("error", f"{a.service}: {e}"))
         self._compositor_tick(flagged_running, now)
 
     # ----- gating state in the service logs ---------------------------------------------
@@ -356,10 +367,11 @@ class Orchestrator:
         target = self._auto_switch.update(self.config.general.auto_switch_compositor, bool(flagged_running))
         if target is not None:
             reason = f"{', '.join(flagged_running)} started" if flagged_running else "flagged services stopped"
-            threading.Thread(target=self.switch_compositor, args=(target, reason), daemon=True).start()
+            background(self.switch_compositor, target, reason, name="compositor-switch",
+                       on_error=lambda e: self.notify("error", f"Compositor switch failed: {e}"))
         elif now - self._compositor_read_at >= COMPOSITOR_REFRESH and self.compositor_switching is None:
             self._compositor_read_at = now
-            threading.Thread(target=self.read_compositor, daemon=True).start()
+            background(self.read_compositor, name="compositor-read")
 
     def read_compositor(self) -> None:
         try:
@@ -395,7 +407,7 @@ class Orchestrator:
                 return describe_addresses([parse_listen(cfg.listen)])
             except ValueError:
                 return ""
-        if st.state == "stopped":
+        if st.state == ProcState.STOPPED:
             return ""
         port = cfg.port()
         found = {a for pid in st.pids for a in sockets.get(pid, ()) if a[1] == port}
@@ -403,7 +415,7 @@ class Orchestrator:
 
     def _stop_if_idle(self, proc: ManagedProcess, st: ProcStatus, now: float) -> None:
         sid = proc.cfg.id
-        if st.state not in ("running", "external"):
+        if st.state not in (ProcState.RUNNING, ProcState.EXTERNAL):
             self._up_since.pop(sid, None)
             return
         up_since = self._up_since.setdefault(sid, now)
@@ -413,7 +425,7 @@ class Orchestrator:
         _connections, last_traffic = stats
         if now - max(last_traffic, up_since) >= proc.cfg.idle_timeout:
             log.info("Stopping %s: no traffic for %ds", proc.cfg.name, proc.cfg.idle_timeout)
-            proc.stop()
+            proc.stop(own_only=True)
 
     def ensure_running(self, sid: str) -> bool:
         """Called by the proxy for each new connection: start the service if needed and
@@ -425,7 +437,7 @@ class Orchestrator:
         deadline = time.monotonic() + ON_DEMAND_START_TIMEOUT
         with self._start_locks[sid]:
             # An idle stop may be in progress; let it finish before starting again.
-            while proc.status().state == "stopping" and time.monotonic() < deadline:
+            while proc.status().state == ProcState.STOPPING and time.monotonic() < deadline:
                 time.sleep(0.2)
             if port_open(port):
                 return True
@@ -520,7 +532,7 @@ class Orchestrator:
     # ----- user actions (tray) ---------------------------------------------------------
 
     def _before_start(self, cfg: ServiceConfig) -> None:
-        if cfg.kind != "polystrata":
+        if cfg.kind != ServiceKind.POLYSTRATA:
             return
         from . import strata_presets
 
@@ -591,7 +603,7 @@ class Orchestrator:
                 with self.lock:
                     self._restarts_pending.discard(sid)
 
-        threading.Thread(target=run, name=f"restart-{sid}", daemon=True).start()
+        background(run, name=f"restart-{sid}", on_error=lambda e: self.notify("error", f"Restarting {name} failed: {e}"))
 
     def unload(self, sid: str, force: bool) -> None:
         with self.lock:
@@ -608,7 +620,7 @@ class Orchestrator:
         self.tick_soon()
 
     def tick_soon(self) -> None:
-        threading.Thread(target=self.tick, daemon=True).start()
+        background(self.tick, name="tick")
 
     # ----- for the GUI (remote.RemoteOrchestrator answers the same over the control API) ------
 

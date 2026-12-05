@@ -1,7 +1,7 @@
 """What the presets tabs read and write, apart from the widgets: the files, the tools' --help,
-the running services, benchmarks. A store runs where the files are: in the GUI's process on a
-desktop, in the headless orchestrator otherwise (the GUI then calls it over the control API, so
-every call takes and returns plain data).
+the running services, benchmarks. A store runs in the orchestrator, where the files are; the GUI
+calls it over the control API (client.Store), on a desktop as for a headless orchestrator on
+another machine, so every call takes and returns plain data.
 
 - LlamaStore: llama-server's --models-preset file and --models-dir.
 - StrataStore: strata-presets.ini (the defaults) and PolyStrata's strata-*.json profiles.
@@ -12,17 +12,27 @@ from __future__ import annotations
 import html
 import logging
 import os
-import threading
+from enum import StrEnum
 from pathlib import Path
 
 from . import benchmark as B
 from . import completion
 from . import presets as P
 from . import strata_presets as S
+from .background import background
+from .config import ServiceKind
 from .control import RpcError
 
 log = logging.getLogger(__name__)
 
+
+
+class PresetsKind(StrEnum):
+    """Which presets a store (and its Settings tab) edits; also the name in its API calls
+    (store.<kind>.<method>)."""
+
+    LLAMA = "llama"  # llama-server's --models-preset file
+    STRATA = "strata"  # PolyStrata's profiles and strata-presets.ini
 
 class StoreError(RpcError):
     """A refusal to show the user (over the control API it arrives as its message)."""
@@ -112,8 +122,8 @@ class Store:
 
 
 class LlamaStore(Store):
-    kind = "llama"
-    SERVICE_KIND = "llamacpp"
+    kind = PresetsKind.LLAMA
+    SERVICE_KIND = ServiceKind.LLAMACPP
 
     def __init__(self, config, orch=None):
         super().__init__(config, orch)
@@ -130,7 +140,7 @@ class LlamaStore(Store):
     def _adapter(self):
         if self.orch is None or self.svc is None:
             return None
-        return getattr(self.orch, "adapters", {}).get(self.svc.id)
+        return self.orch.adapters.get(self.svc.id)
 
     def installed(self) -> list[str]:
         """Models in --models-dir, plus what the running router can load from disk (models a
@@ -221,7 +231,7 @@ class LlamaStore(Store):
             except AdapterError as e:
                 log.warning("llama.cpp did not reload presets: %s", e)
 
-        threading.Thread(target=run, daemon=True).start()
+        background(run, name="llama-reload-presets")
 
     def backend(self, model: str, defaults: str, own: str) -> B.Backend:
         if self.svc is None:
@@ -245,8 +255,8 @@ def judge_llama(data: dict, key: str) -> tuple[completion.Entry | None, str | No
 
 
 class StrataStore(Store):
-    kind = "strata"
-    SERVICE_KIND = "polystrata"
+    kind = PresetsKind.STRATA
+    SERVICE_KIND = ServiceKind.POLYSTRATA
 
     def __init__(self, config, orch=None):
         super().__init__(config, orch)
@@ -298,15 +308,14 @@ class StrataStore(Store):
         from .adapters import AdapterError
         from .processes import port_open
 
-        adapter = getattr(self.orch, "adapters", {}).get(self.svc.id)
+        adapter = self.orch.adapters.get(self.svc.id)
         if adapter is None or not port_open(self.svc.port()):
             return None  # not running: its next start reads the profiles as they are now
         try:
-            adapter._refresh()
+            current = adapter.current_entry()
         except AdapterError as e:
             log.warning("Could not ask PolyStrata which model it has: %s", e)
             return None
-        current = next((e for e in adapter._models.values() if e.get("current")), None)
         if current is None or Path(str(current.get("config") or "")).name not in changed:
             return None
         self.orch.restart_when_idle(self.svc.id, f"the settings of {current['id']} changed")
@@ -429,7 +438,7 @@ def judge_strata(data: dict, key: str) -> tuple[completion.Entry | None, str | N
     return (documented.get(hint) if hint else None), problem
 
 
-STORES = {"llama": LlamaStore, "strata": StrataStore}
+STORES = {PresetsKind.LLAMA: LlamaStore, PresetsKind.STRATA: StrataStore}
 
 
 def make_stores(config, orch) -> dict[str, Store]:
@@ -437,7 +446,6 @@ def make_stores(config, orch) -> dict[str, Store]:
 
 
 def store_for(kind: str, config, orch):
-    """The store a tab uses: the remote orchestrator's (over the control API) or a local one."""
-    if orch is not None and getattr(orch, "remote", False):
-        return orch.store(kind)
-    return STORES[kind](config, orch)
+    """The store a tab uses: the orchestrator's, over the control API (client.Store); with no
+    orchestrator (tests of the tab alone), one on the files directly."""
+    return orch.store(kind) if orch is not None else STORES[kind](config, None)

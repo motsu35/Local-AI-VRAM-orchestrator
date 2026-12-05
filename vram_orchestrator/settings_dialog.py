@@ -14,8 +14,8 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFileDialog,
-    QFrame,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -30,7 +30,10 @@ from PySide6.QtWidgets import (
 )
 
 from . import apps, compositor, desktop
-from .config import KINDS, Config, ServiceConfig
+from .client import OrchestratorClient
+from .config import KINDS, Config, Expansion, ServiceConfig, ServiceKind, expand_text
+from .control import Feature
+from .expanded_edit import ExpandedView
 from .gpu_tab import GpuProcessesTab
 from .logs_tab import LogsTab
 from .perf_tab import PerformanceTab
@@ -38,22 +41,26 @@ from .presets_tab import LlamaPresetsTab
 from .strata_tab import StrataPresetsTab
 
 KIND_LABELS = {
-    "llamacpp": "llama.cpp (router mode)",
-    "polystrata": "PolyStrata (--switch-on-request --lazy)",
-    "comfyui": "ComfyUI",
-    "invokeai": "InvokeAI",
-    "forge": "Forge / Forge Neo",
-    "generic": "Generic (start/stop only)",
+    ServiceKind.LLAMACPP: "llama.cpp (router mode)",
+    ServiceKind.POLYSTRATA: "PolyStrata (--switch-on-request --lazy)",
+    ServiceKind.COMFYUI: "ComfyUI",
+    ServiceKind.INVOKEAI: "InvokeAI",
+    ServiceKind.FORGE: "Forge / Forge Neo",
+    ServiceKind.GENERIC: "Generic (start/stop only)",
 }
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, config: Config, orch=None, parent=None):
+    def __init__(self, config: Config, orch: OrchestratorClient | None = None, parent=None):
+        """`orch`: the orchestrator these settings are for; None (tests) edits the files alone."""
         super().__init__(parent)
         self.orch = orch
-        self.remote = bool(orch is not None and getattr(orch, "remote", False))
+        # The orchestrator runs on this machine (start at login is this machine's), and has a
+        # desktop (a headless one has none: no compositor, it always stops its services).
+        self.local = orch is None or orch.local
+        self.desktop = orch is None or not orch.headless
         title = "VRAM Orchestrator settings"
-        self.setWindowTitle(f"{title} — {orch.host}" if self.remote else title)
+        self.setWindowTitle(title if self.local else f"{title} — {orch.host}")
         # Large enough for the Performance timeline to be readable; never larger than the screen.
         screen = QGuiApplication.primaryScreen()
         avail = screen.availableGeometry() if screen else None
@@ -68,7 +75,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(self.presets_tab, "llama.cpp presets")
         self.strata_tab = None
         self.logs_tab = None
-        if any(s.kind == "polystrata" for s in self.config.services):
+        if any(s.kind == ServiceKind.POLYSTRATA for s in self.config.services):
             self.strata_tab = StrataPresetsTab(self.config, orch)
             tabs.addTab(self.strata_tab, "Strata presets")
         if orch is not None:
@@ -86,7 +93,7 @@ class SettingsDialog(QDialog):
         layout.addWidget(tabs)
         bottom = QHBoxLayout()
         self.worker_restart = self.worker_stop = None
-        if self.remote:  # the headless worker on the other machine
+        if self._offers(Feature.WORKER):  # a headless worker on another machine
             self.worker_restart = QPushButton("Reload worker process")
             self.worker_restart.setToolTip(
                 f"Restart the orchestrator on {orch.host}: its services stop and start again as set "
@@ -101,6 +108,19 @@ class SettingsDialog(QDialog):
         bottom.addStretch(1)
         bottom.addWidget(buttons)
         layout.addLayout(bottom)
+
+    def _expand(self, how: Expansion, text: str) -> str:
+        """`text` as the orchestrator expands it (its variables, on its machine)."""
+        if "$" not in text and "~" not in text:
+            return text
+        if self.orch is None:
+            return expand_text(text, how)
+        return self.orch.expand_texts([[how, text]])[0]
+
+    def _offers(self, feature: Feature) -> bool:
+        if self.orch is not None:
+            return self.orch.supports(feature)
+        return feature is Feature.COMPOSITOR and compositor.available()
 
     def _restart_worker(self) -> None:
         try:
@@ -159,15 +179,19 @@ class SettingsDialog(QDialog):
         form = QFormLayout(w)
 
         self.login = QCheckBox("Start VRAM Orchestrator when I log in")
-        self.login.setChecked(desktop.autostart_enabled() and not self.remote)
+        self.login.setChecked(desktop.autostart_enabled() and self.local)
         form.addRow(self.login)
 
         self.stop_on_quit = QCheckBox("Stop all services when quitting the orchestrator")
+        self.stop_on_quit.setToolTip(
+            "Only the services this orchestrator started. One that was already running when it started\n"
+            "(by hand, or by another program) is left running.")
         self.stop_on_quit.setChecked(g.stop_services_on_quit)
         form.addRow(self.stop_on_quit)
-        if self.remote:
+        if not self.local:
             desktop_only(self.login, "A headless orchestrator starts with its systemd user service instead "
                                      "(helpers/install_headless_service.sh).")
+        if not self._offers(Feature.STOP_ON_QUIT):
             desktop_only(self.stop_on_quit, "A headless orchestrator always stops its services when it stops: "
                                             "they run under its systemd service.")
 
@@ -192,10 +216,10 @@ class SettingsDialog(QDialog):
         form.addRow(indented)
         self.auto_compositor.toggled.connect(self.compositor_exit.setEnabled)
         self.compositor_exit.setEnabled(g.auto_switch_compositor)
-        if self.remote:
+        if not self.desktop:
             for box in (self.auto_compositor, self.compositor_exit):
                 desktop_only(box, "A headless orchestrator has no desktop to composite.")
-        elif not compositor.available():
+        elif not self._offers(Feature.COMPOSITOR):
             for box in (self.auto_compositor, self.compositor_exit):
                 box.setEnabled(False)
                 box.setToolTip("kwin-gpu (kwin-gpuswitch) is not installed.")
@@ -359,9 +383,14 @@ class SettingsDialog(QDialog):
             "Once every service with this setting has stopped, it goes back to the discrete GPU.\n"
             "Needs \"Auto switch compositing GPU\" on the General tab."
         )
-        self.f_compositor.setEnabled(compositor.available() and not self.remote)
-        if self.remote:
+        self.f_compositor.setEnabled(self._offers(Feature.COMPOSITOR))
+        if not self.desktop:
             desktop_only(self.f_compositor, "A headless orchestrator has no desktop to composite.")
+
+        # Shown expanded while not being edited, as this orchestrator expands them.
+        self.x_command = ExpandedView(self.f_command, lambda t: self._expand(Expansion.COMMAND, t))
+        self.x_cwd = ExpandedView(self.f_cwd, lambda t: self._expand(Expansion.PATH, t))
+        self.x_env = ExpandedView(self.f_env, lambda t: self._expand(Expansion.ENV, t))
 
         form.addRow(self.f_enabled)
         form.addRow("Name:", self.f_name)
@@ -435,9 +464,9 @@ class SettingsDialog(QDialog):
         svc.name = self.f_name.text().strip() or sid
         svc.id = sid
         svc.kind = self.f_kind.currentData()
-        svc.command = " ".join(line.strip() for line in self.f_command.toPlainText().splitlines() if line.strip())
-        svc.cwd = self.f_cwd.text().strip()
-        svc.env = _parse_env(self.f_env.toPlainText())
+        svc.command = " ".join(line.strip() for line in self.x_command.raw().splitlines() if line.strip())
+        svc.cwd = self.x_cwd.raw().strip()
+        svc.env = _parse_env(self.x_env.raw())
         svc.url = self.f_url.text().strip()
         svc.listen = listen
         svc.idle_timeout = self.f_idle.value()
@@ -463,9 +492,9 @@ class SettingsDialog(QDialog):
         self.f_name.setText(svc.name)
         self.f_id.setText(svc.id)
         self.f_kind.setCurrentIndex(max(0, self.f_kind.findData(svc.kind)))
-        self.f_command.setPlainText(svc.command)
-        self.f_cwd.setText(svc.cwd)
-        self.f_env.setPlainText("\n".join(f"{k}={v}" for k, v in svc.env.items()))
+        self.x_command.set_raw(svc.command)
+        self.x_cwd.set_raw(svc.cwd)
+        self.x_env.set_raw("\n".join(f"{k}={v}" for k, v in svc.env.items()))
         self.f_url.setText(svc.url)
         self.f_listen.setText(svc.listen)
         self.f_idle.setValue(svc.idle_timeout)
@@ -517,7 +546,7 @@ class SettingsDialog(QDialog):
             return
         if self.strata_tab is not None and self.strata_tab.has_changes() and not self.strata_tab.save():
             return
-        if not self.remote:
+        if self.local:
             desktop.set_autostart(self.login.isChecked())
         self.accept()
 

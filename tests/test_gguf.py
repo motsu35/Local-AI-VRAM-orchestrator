@@ -140,3 +140,14 @@ def test_read_header_joins_split_shards(tmp_path):
     h = gguf.read_header(str(first))
     assert len(h.paths) == 2 and [t.name for t in h.tensors] == ["a.weight", "b.weight"]
     assert h.metadata["general.architecture"] == "llama" and "split.no" not in h.metadata
+
+
+def test_header_paths_are_text_whatever_it_is_given(tmp_path):
+    from pathlib import Path
+
+    from vram_orchestrator import gguf
+
+    write_gguf(tmp_path / "m.gguf", [])
+    for given in (tmp_path / "m.gguf", str(tmp_path / "m.gguf")):
+        assert gguf.header(given).paths == [str(tmp_path / "m.gguf")]
+    assert isinstance(gguf.header(Path(tmp_path / "m.gguf")).paths[0], str)

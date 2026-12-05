@@ -1,8 +1,11 @@
-"""Control API: how a GUI on another machine sees and drives a headless orchestrator.
+"""Control API: the one way the GUI sees and drives an orchestrator.
 
-It is separate from the plugin API (api.py), which stays small and on loopback. This one is
-large (status, the timeline, services, config, presets, profiler, benchmarks), so it listens
-only on a Unix socket that only its user can open:
+The tray and Settings always go through it (client.py): in the same process on a desktop, where
+calls still pass through the codec below, and over SSH for a headless orchestrator on another
+machine. ControlService lists every call; only methods marked @api can be called.
+
+It is separate from the plugin API (api.py), which stays small and on loopback. For a headless
+orchestrator it listens only on a Unix socket that only its user can open:
 
 - $VRAM_ORCH_SOCKET, else $XDG_RUNTIME_DIR/vram-orchestrator.sock (systemd's per-user, 0700
   /run/user/<uid>), else /tmp/vram-orchestrator-<uid>/control.sock in a 0700 folder of its own.
@@ -25,11 +28,13 @@ import os
 import socket
 import socketserver
 import stat
-import threading
 import time
 from collections.abc import Callable
+from enum import StrEnum
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+
+from .background import background
 
 log = logging.getLogger(__name__)
 
@@ -69,7 +74,17 @@ def register(*classes: type) -> None:
 
 
 def _register_defaults() -> None:
-    from . import benchmark, completion, cuda_profiler, gguf, gpu, processes, scheduler, timeline
+    from . import (
+        benchmark,
+        completion,
+        cuda_profiler,
+        gguf,
+        gpu,
+        gpu_counters,
+        processes,
+        scheduler,
+        timeline,
+    )
     from .config import Config, GlobalConfig, ServiceConfig
     from .orchestrator import Event
 
@@ -80,6 +95,7 @@ def _register_defaults() -> None:
         cuda_profiler.Capture, cuda_profiler.KernelStat, cuda_profiler.CopyStat, cuda_profiler.ProfEvent,
         gguf.Header, gguf.TensorInfo, gguf.ArrayInfo,
         completion.Entry, benchmark.Result,
+        gpu_counters.CounterCapture, gpu_counters.Series,
     )
 
 
@@ -245,7 +261,7 @@ def serve(service: ControlService, path: Path | None = None) -> _UnixHTTPServer:
         os.umask(old)
     os.chmod(path, 0o600)
     server.path = path
-    threading.Thread(target=server.serve_forever, name="control-api", daemon=True).start()
+    background(server.serve_forever, name="control-api")
     log.info("Control API on %s", path)
     return server
 
@@ -261,13 +277,37 @@ def stop(server: _UnixHTTPServer) -> None:
 
 # ----- what the API offers ------------------------------------------------------------------------
 
+CALL_TIMEOUT = 15.0
+
+
+class Feature(StrEnum):
+    """What an orchestrator can do besides the calls every one answers: the GUI asks, and greys
+    out what is missing (a headless one has no desktop)."""
+
+    COMPOSITOR = "compositor"  # KWin compositing GPU switching
+    GPU_COUNTERS = "gpu_counters"  # the root helper, started through a polkit prompt on its desktop
+    NSIGHT_UI = "nsight_ui"  # opening a CUDA capture in nsys-ui on its desktop
+    STOP_ON_QUIT = "stop_on_quit"  # a choice; a headless one always stops its services
+    WORKER = "worker"  # it can restart or stop itself (a headless daemon)
+
+
+def api(timeout: float = CALL_TIMEOUT):
+    """Marks a ControlService method as a call clients can make; `timeout` is how long a client
+    waits for its answer."""
+
+    def mark(fn):
+        fn.api_timeout = timeout
+        return fn
+
+    return mark
+
 
 class ControlService:
-    """The orchestrator's side of the control API. Each public method is a call a client can make."""
+    """The orchestrator's side of the control API. Each @api method is a call a client can make
+    (CALLS); client.OrchestratorClient forwards them, so a new call is written once, here."""
 
-    def __init__(self, orch, config_path: Path, headless: bool = True, worker_action=None):
+    def __init__(self, orch, headless: bool = True, worker_action=None):
         self.orch = orch
-        self.config_path = config_path
         self.headless = headless
         self._worker_action = worker_action  # restart / stop this process (__main__.main_headless)
         self._stores = None
@@ -279,10 +319,9 @@ class ControlService:
             if store is None or name.startswith("_") or name not in type(store).REMOTE:
                 raise RpcError(f"no such call: {method}")
             return getattr(store, name)(*args)
-        fn = getattr(self, method, None) if not method.startswith("_") else None
-        if fn is None or method in ("dispatch", "stores") or not callable(fn):
+        if method not in CALLS:
             raise RpcError(f"no such call: {method}")
-        return fn(*args)
+        return getattr(self, method)(*args)
 
     def stores(self) -> dict:
         if self._stores is None:
@@ -291,19 +330,37 @@ class ControlService:
             self._stores = make_stores(self.orch.config, self.orch)
         return self._stores
 
+    def features(self) -> set[Feature]:
+        if self.headless:
+            return {Feature.WORKER} if self._worker_action is not None else set()
+        found = {Feature.GPU_COUNTERS, Feature.NSIGHT_UI, Feature.STOP_ON_QUIT}
+        if self.orch.compositor_available:
+            found.add(Feature.COMPOSITOR)
+        if self._worker_action is not None:
+            found.add(Feature.WORKER)
+        return found
+
+    def _require(self, feature: Feature) -> None:
+        if feature not in self.features():
+            raise RpcError(f"this orchestrator does not offer {feature.value}")
+
     # --- connecting
 
+    @api()
     def hello(self) -> dict:
         return {
             "protocol": PROTOCOL,
             "host": socket.gethostname(),
             "headless": self.headless,
+            "features": sorted(f.value for f in self.features()),
             "config": self.orch.config,
             "stores": sorted(self.stores()),
         }
 
-    def snapshot(self, since: float, profiler_version: int) -> dict:
-        """Everything the GUI shows, and the timeline samples after `since` (server clock)."""
+    @api()
+    def snapshot(self, since: float, profiler_version: int, counters_version: int = -1) -> dict:
+        """Everything the GUI shows, and the timeline samples after `since` (server clock).
+        Recordings (CUDA captures, GPU counters) come only when they changed."""
         orch = self.orch
         now = time.monotonic()
         samples = [s for s in orch.timeline.window(max(since, now - 300.0), now) if s.t > since]
@@ -316,7 +373,7 @@ class ControlService:
             "recording": prof.recording,
             "recording_since": prof.recording_since,
             "auto": prof.auto,
-            "auto_started": prof._auto_started,
+            "auto_started": prof.auto_started,
             "message": prof.message,
             "version": prof.version,
             "attached": {sid: prof.attached(sid) for sid in svc_ids},
@@ -324,6 +381,21 @@ class ControlService:
         }
         if prof.version != profiler_version:
             profiler["captures"] = dict(prof.captures)
+        gc = orch.gpu_counters
+        offered = Feature.GPU_COUNTERS in self.features()
+        counters = {
+            "available": offered and gc.available,
+            "missing": "" if offered else "desktop",
+            "state": gc.state,
+            "auto": gc.auto,
+            "recording_since": gc.recording_since,
+            "message": gc.message,
+            "version": gc.version,
+        }
+        if offered and not counters["available"]:
+            counters["missing"] = gc.missing()
+        if gc.version != counters_version:
+            counters["captures"] = list(gc.captures)
         return {
             "status": status,
             "events": orch.drain_events(),
@@ -339,39 +411,44 @@ class ControlService:
             "perf_context": {sid: orch.perf.context(sid) for sid in svc_ids},
             "perf_model": {sid: orch.perf.current_model(sid) for sid in svc_ids},
             "profiler": profiler,
+            "counters": counters,
             "config": orch.config,
             "file_versions": dict(orch.file_versions),
         }
 
-    # --- services (the slow ones run on their own thread, as the tray does)
+    # --- services (blocking: the GUI calls them from a background thread)
 
-    def _background(self, fn, *args) -> None:
-        threading.Thread(target=fn, args=args, daemon=True).start()
-
+    @api()
     def start_service(self, sid: str) -> None:
         self._known(sid)
         self.orch.start_service(sid)
 
+    @api()
     def stop_service(self, sid: str) -> None:
         self._known(sid)
         self.orch.stop_service(sid)
 
+    @api(timeout=600.0)
     def restart_service(self, sid: str) -> None:
         self._known(sid)
-        self._background(self.orch.restart_service, sid)
+        self.orch.restart_service(sid)
 
+    @api()
     def kill_service(self, sid: str) -> None:
         self._known(sid)
         self.orch.kill_service(sid)
 
+    @api(timeout=600.0)
     def unload(self, sid: str, force: bool) -> None:
         self._known(sid)
         self.orch.unload(sid, bool(force))
 
+    @api(timeout=600.0)
     def force_load(self, sid: str, model: str | None) -> None:
         self._known(sid)
         self.orch.force_load(sid, model)
 
+    @api(timeout=5.0)
     def models(self, sid: str) -> list[str]:
         return self.orch.models(sid)
 
@@ -379,69 +456,98 @@ class ControlService:
         if sid not in self.orch.procs:
             raise RpcError(f"no service {sid!r}")
 
+    @api()
     def set_hold(self, on: bool) -> None:
         self.orch.timeline.hold = bool(on)
 
+    @api(timeout=120.0)
+    def switch_compositor(self, target: str) -> None:
+        self._require(Feature.COMPOSITOR)
+        self.orch.switch_compositor(target)
+
     # --- configuration
 
+    @api()
     def set_config(self, config) -> None:
         from .config import Config
 
         if not isinstance(config, Config):
             raise RpcError("expected a Config")
-        config.save(self.config_path)
+        if self.orch.config_path is not None:
+            config.save(self.orch.config_path)
         self.orch.apply_config(config)
         self._stores = None  # services (and so presets files) may have changed
 
+    @api(timeout=5.0)
+    def expand_texts(self, items: list) -> list[str]:
+        """[(how, text), ...] -> each text as this orchestrator expands it when a service starts
+        (config.Expansion): its ~, ${VRAM_ORCH_ROOT} and environment, not the GUI's machine's."""
+        from .config import Expansion, expand_text
+
+        if not isinstance(items, list) or len(items) > 64:
+            raise RpcError("expected a list of [how, text]")
+        try:
+            return [expand_text(str(text), Expansion(how)) for how, text in items]
+        except (ValueError, TypeError) as e:
+            raise RpcError(f"bad request: {e}") from None
+
     # --- the worker itself
 
+    @api(timeout=10.0)
     def restart_worker(self) -> None:
         """Stop the services and the orchestrator, and start it again (they come back as set)."""
-        if self._worker_action is None:
-            raise RpcError("this orchestrator cannot restart itself")
+        self._require(Feature.WORKER)
         self._worker_action("restart")
 
+    @api(timeout=10.0)
     def stop_worker(self) -> None:
         """Stop the services and the orchestrator. Only a reboot, or systemctl --user start, starts
         it again."""
-        if self._worker_action is None:
-            raise RpcError("this orchestrator cannot stop itself")
+        self._require(Feature.WORKER)
         self._worker_action("stop")
 
     # --- logs and processes
 
+    @api()
+    def log_path(self, sid: str) -> Path:
+        """Where the service's log is on the orchestrator's machine."""
+        return self.orch.log_file(sid)
+
+    @api(timeout=30.0)
     def read_log(self, sid: str, max_bytes: int = 4 * 1024 * 1024) -> str:
-        proc = self.orch.procs.get(sid)
-        if proc is None:
-            raise RpcError(f"no service {sid!r}")
+        """The newest `max_bytes` of the service's log (to show a remote one here)."""
         try:
-            with open(proc.log_path, "rb") as f:
+            with open(self.orch.log_file(sid), "rb") as f:
                 f.seek(0, os.SEEK_END)
                 size = f.tell()
                 f.seek(max(0, size - max_bytes))
                 return f.read().decode("utf-8", "replace")
         except FileNotFoundError:
             return ""
+        except KeyError:
+            raise RpcError(f"no service {sid!r}") from None
 
+    @api(timeout=10.0)
     def log_sources(self) -> list[dict]:
         return self.orch.log_sources()
 
+    @api(timeout=30.0)
     def read_logs(self, requests: list) -> list[dict]:
         if not isinstance(requests, list) or len(requests) > 64:
             raise RpcError("expected a list of [service, raw, offset]")
         return self.orch.read_logs(requests)
 
+    @api(timeout=30.0)
     def clear_logs(self, sids: list) -> list[str]:
         if not isinstance(sids, list) or not all(isinstance(s, str) for s in sids):
             raise RpcError("expected a list of services")
         return self.orch.clear_logs(sids)
 
+    @api(timeout=5.0)
     def process_info(self, pids: list[int]) -> dict[int, tuple[str, str, str]]:
         return {int(pid): self.orch.process_info(int(pid)) for pid in pids}
 
-    def rss(self, pids: list[int]) -> int:
-        return self.orch.rss({int(pid) for pid in pids})
-
+    @api()
     def kill_pid(self, pid: int, force: bool) -> None:
         """Signal a process that holds GPU memory (the GPU processes tab), as this user may.
         Any other process is refused: the API is not a general way to kill things."""
@@ -456,27 +562,64 @@ class ControlService:
         except PermissionError:
             raise RpcError(f"not allowed to end process {pid}; it belongs to another user") from None
 
-    # --- profiler
+    # --- CUDA profiler
 
+    @api()
     def profiler_set_profiled(self, sid: str, on: bool) -> None:
         self._known(sid)
         self.orch.profiler.set_profiled(sid, bool(on))
 
+    @api()
     def profiler_start(self, sid: str) -> None:
         self.orch.profiler.start(sid)
 
+    @api()
     def profiler_stop(self) -> None:
         self.orch.profiler.stop()
 
+    @api()
     def profiler_set_auto(self, sid: str | None) -> None:
         self.orch.profiler.set_auto(sid)
 
+    @api()
     def profiler_clear(self, sid: str) -> None:
         self.orch.profiler.clear(sid)
 
+    # --- GPU counters (the root helper is started through polkit, on the orchestrator's desktop)
+
+    @api()
+    def counters_start_helper(self) -> None:
+        self._require(Feature.GPU_COUNTERS)
+        self.orch.gpu_counters.start_helper()
+
+    @api()
+    def counters_stop_helper(self) -> None:
+        self.orch.gpu_counters.stop_helper()
+
+    @api()
+    def counters_start(self) -> None:
+        self._require(Feature.GPU_COUNTERS)
+        self.orch.gpu_counters.start()
+
+    @api()
+    def counters_stop(self) -> None:
+        self.orch.gpu_counters.stop()
+
+    @api()
+    def counters_set_auto(self, on: bool) -> None:
+        self._require(Feature.GPU_COUNTERS)
+        self.orch.gpu_counters.set_auto(bool(on))
+
     # --- model files
 
+    @api(timeout=60.0)
     def gguf_header(self, path: str):
         from . import gguf
 
         return gguf.header(path)
+
+
+# Every call a client can make, and how long it waits for the answer.
+CALLS: dict[str, float] = {
+    name: fn.api_timeout for name, fn in vars(ControlService).items() if callable(fn) and hasattr(fn, "api_timeout")
+}

@@ -3,21 +3,24 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import tomllib
 from dataclasses import asdict, dataclass, field, fields
+from enum import StrEnum
 from pathlib import Path
 
 import tomli_w
 
 APP_DIR = Path(__file__).resolve().parent.parent
-# Environment overrides, read once at import: a second instance (tests, or a headless daemon kept
-# apart from a desktop install) can use its own config and state.
+# Every file this machine's install keeps, decided here once. Environment overrides, read at import:
+# a second instance (tests, or a headless daemon kept apart from a desktop install) can use its own
+# config and state. The presets files sit next to config.toml, so they move with it.
 CONFIG_PATH = Path(os.environ.get("VRAM_ORCH_CONFIG") or APP_DIR / "config.toml")
 STATE_DIR = Path(os.environ.get("VRAM_ORCH_STATE") or APP_DIR / "state")
 LOG_DIR = STATE_DIR / "logs"
-LLAMA_PRESETS_PATH = APP_DIR / "llama-presets.ini"
-STRATA_PRESETS_PATH = APP_DIR / "strata-presets.ini"
+LLAMA_PRESETS_PATH = CONFIG_PATH.parent / "llama-presets.ini"
+STRATA_PRESETS_PATH = CONFIG_PATH.parent / "strata-presets.ini"
 
 # This machine's files, and the examples a fresh install starts from (they are in git; the
 # files themselves are not).
@@ -39,17 +42,57 @@ def expand(value: str) -> str:
     """~ and $VARIABLES in a path from the config."""
     return os.path.expanduser(os.path.expandvars(value))
 
-# Service kinds. Each kind maps to an adapter that knows how to query/unload that tool.
-KINDS = ("llamacpp", "polystrata", "comfyui", "invokeai", "forge", "generic")
+
+class Expansion(StrEnum):
+    """How a service setting is expanded when the service starts (ServiceConfig)."""
+
+    PATH = "path"  # the whole value: the working directory (workdir)
+    COMMAND = "command"  # each word of the command (argv)
+    ENV = "env"  # the value of each KEY=value line (resolved_env)
+
+
+def expand_text(text: str, how: Expansion) -> str:
+    """A setting as the orchestrator uses it, keeping its layout, to show in Settings."""
+    if how is Expansion.PATH:
+        return expand(text)
+    if how is Expansion.COMMAND:
+        def word(m: re.Match) -> str:
+            w = m.group(0)
+            quote = w[0] if w[0] in "'\"" else ""  # shlex drops the quote before expanding
+            return quote + expand(w[len(quote):])
+
+        return re.sub(r"\S+", word, text)
+    lines = []
+    for line in text.splitlines():
+        key, eq, value = line.partition("=")
+        if eq and not line.lstrip().startswith("#"):
+            lead = value[: len(value) - len(value.lstrip())]
+            line = f"{key}={lead}{expand(value.strip())}"
+        lines.append(line)
+    return "\n".join(lines)
+
+class ServiceKind(StrEnum):
+    """What a service is. Each kind has an adapter that knows how to query and unload that tool
+    (adapters.ADAPTERS); config.toml stores the value."""
+
+    LLAMACPP = "llamacpp"
+    POLYSTRATA = "polystrata"
+    COMFYUI = "comfyui"
+    INVOKEAI = "invokeai"
+    FORGE = "forge"
+    GENERIC = "generic"
+
+
+KINDS = tuple(ServiceKind)
 # Kinds that serve several models by name; the tray offers to load a specific one.
-ROUTER_KINDS = ("llamacpp", "polystrata")
+ROUTER_KINDS = (ServiceKind.LLAMACPP, ServiceKind.POLYSTRATA)
 
 
 @dataclass
 class ServiceConfig:
     id: str
     name: str
-    kind: str = "generic"
+    kind: str = ServiceKind.GENERIC
     command: str = ""
     cwd: str = ""
     env: dict[str, str] = field(default_factory=dict)
@@ -70,7 +113,7 @@ class ServiceConfig:
 
     @property
     def manages_memory(self) -> bool:
-        return self.kind != "generic"
+        return self.kind != ServiceKind.GENERIC
 
     @property
     def on_demand(self) -> bool:

@@ -1,6 +1,5 @@
 """Show log in the tray: the Logs tab, or a text editor chosen in Settings → General."""
 
-import os
 import time
 from types import SimpleNamespace
 
@@ -53,14 +52,6 @@ def test_open_with_a_command(tmp_path):
         apps.open_with("x", command="  ")
     with pytest.raises(ValueError, match="no longer installed"):
         apps.open_with("x", app_id="gone.desktop")
-
-
-@pytest.fixture
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
 
 
 def test_general_tab_log_viewer_choice(qapp, tmp_path, monkeypatch):
