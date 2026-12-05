@@ -4,7 +4,6 @@ profile it read at its start or last switch, even through an unload and reload o
 import json
 import socket
 import time
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest

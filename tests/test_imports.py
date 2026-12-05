@@ -4,7 +4,6 @@ process_info did once)."""
 
 import ast
 import importlib
-import os
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent.parent / "vram_orchestrator"

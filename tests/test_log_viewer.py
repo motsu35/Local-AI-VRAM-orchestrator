@@ -1,6 +1,5 @@
 """Show log in the tray: the Logs tab, or a text editor chosen in Settings → General."""
 
-import os
 import time
 from types import SimpleNamespace
 

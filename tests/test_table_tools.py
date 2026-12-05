@@ -1,7 +1,6 @@
 """Read-only cell viewer and copying for tables (vram_orchestrator.table_tools)."""
 
 import json
-import os
 
 import pytest
 

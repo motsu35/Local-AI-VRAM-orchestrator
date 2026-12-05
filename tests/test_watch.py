@@ -12,7 +12,6 @@ import pytest
 import shiboken6
 
 from tests.fakes import view_for
-from vram_orchestrator import presets as P
 from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig
 from vram_orchestrator.watch import Rule, Watcher, exactly, models
 

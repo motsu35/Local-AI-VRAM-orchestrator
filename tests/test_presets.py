@@ -1,6 +1,4 @@
-import os
 
-import pytest
 
 from vram_orchestrator import presets as P
 from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig

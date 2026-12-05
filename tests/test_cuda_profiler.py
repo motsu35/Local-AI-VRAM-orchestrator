@@ -1,7 +1,6 @@
 """CUDA profiler (vram_orchestrator.cuda_profiler): capture analysis, the nsys launch hook, and the
 table <-> timeline links. The SQLite file mimics the tables `nsys export --type=sqlite` writes."""
 
-import os
 import sqlite3
 import time
 from pathlib import Path

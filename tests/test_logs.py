@@ -1,7 +1,6 @@
 """The Logs tab: levels and times of lines, reading logs a piece at a time, and the tab itself."""
 
 import os
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest

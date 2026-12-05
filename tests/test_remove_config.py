@@ -3,7 +3,6 @@ the llama.cpp and the Strata presets tab, whether or not the tool is running and
 Config / Model info tabs is showing."""
 
 import json
-import os
 
 import pytest
 

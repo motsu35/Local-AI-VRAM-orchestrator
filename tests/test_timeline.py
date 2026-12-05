@@ -93,13 +93,24 @@ def test_format_value():
 
 
 class FakeGpu:
-    _handle = None
+    """A machine without NVML readings, whose VRAM the test sets."""
 
     def __init__(self):
         self.vram = 0
 
     def snapshot(self):
         return GpuSnapshot(total=0, free=0, per_pid={os.getpid(): self.vram})
+
+    def limits(self):
+        from vram_orchestrator.gpu import GpuLimits
+
+        return GpuLimits()
+
+    def readings(self):
+        return {}
+
+    def process_utilization(self, since):
+        return []
 
 
 def fake_orch(**sched):
