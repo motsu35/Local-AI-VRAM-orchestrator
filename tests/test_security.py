@@ -14,7 +14,6 @@ from types import SimpleNamespace
 import pytest
 
 from vram_orchestrator import api, gpu_counters
-from vram_orchestrator.config import default_config
 from vram_orchestrator.proxy import parse_listen
 from vram_orchestrator.scheduler import Decision
 
@@ -135,10 +134,6 @@ def test_orchestrator_runs_only_the_installed_root_owned_helper(tmp_path):
 def test_defaults_stay_on_this_machine():
     assert parse_listen("8931") == ("127.0.0.1", 8931)
     assert parse_listen("0.0.0.0:3000") == ("0.0.0.0", 3000)  # only when asked for
-    for svc in default_config().services:
-        assert "0.0.0.0" not in svc.command and "0.0.0.0" not in svc.listen, svc.id
-        assert "@latest" not in svc.command, svc.id
-        assert "--allowed-hosts '*'" not in svc.command, svc.id
 
 
 def test_example_config_loads_and_stays_on_this_machine():
@@ -150,3 +145,4 @@ def test_example_config_loads_and_stays_on_this_machine():
     for svc in cfg.services:
         assert "0.0.0.0" not in svc.command and "0.0.0.0" not in svc.listen, svc.id
         assert "@latest" not in svc.command, svc.id
+        assert "--allowed-hosts '*'" not in svc.command, svc.id

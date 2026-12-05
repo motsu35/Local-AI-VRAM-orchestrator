@@ -188,7 +188,7 @@ class ManagedProcess:
         self._log_file = self.log.open_raw()
         env = self.cfg.resolved_env()
         env["VRAM_ORCH_SERVICE"] = self.cfg.id
-        cwd = os.path.expanduser(self.cfg.cwd) if self.cfg.cwd else None
+        cwd = self.cfg.workdir()
         if self.profile_argv is not None:
             argv = self.profile_argv(argv)
             self.log.note(f"started under the CUDA profiler (nsys session {self.profile_session})")

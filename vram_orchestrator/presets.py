@@ -90,7 +90,7 @@ def _arg(argv: list[str], flag: str) -> str | None:
 def _resolve(svc: ServiceConfig, value: str) -> Path:
     p = Path(os.path.expanduser(value))
     if not p.is_absolute() and svc.cwd:
-        p = Path(os.path.expanduser(svc.cwd)) / p
+        p = Path(svc.workdir()) / p
     return p
 
 

@@ -33,7 +33,7 @@ lingering so it starts at boot and keeps running when you log out (if that needs
 `sudo loginctl enable-linger $USER`). `--remove` takes it out again.
 
 - Logs: `journalctl --user -u vram-orchestrator -f` and `state/orchestrator.log`.
-- The first start writes `config.toml` with defaults; edit it from the desktop (below) or by hand
+- The first start copies `config.example.toml` to `config.toml`; edit it from the desktop (below) or by hand
   (`systemctl --user restart vram-orchestrator` after a hand edit).
 - Its services stop when it stops: they run under its systemd service. "Stop all services when
   quitting" does not apply.

@@ -14,11 +14,10 @@ import argparse
 import fcntl
 import logging
 import logging.handlers
-import shutil
 import signal
 import sys
 
-from .config import APP_DIR, CONFIG_PATH, LLAMA_PRESETS_PATH, STATE_DIR, Config
+from .config import CONFIG_PATH, STATE_DIR, Config, ensure_files
 
 log = logging.getLogger("vram_orchestrator")
 
@@ -83,8 +82,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.headless:
         return main_headless()
 
-    if not LLAMA_PRESETS_PATH.exists():
-        shutil.copy(APP_DIR / "llama-presets.example.ini", LLAMA_PRESETS_PATH)
+    for path in ensure_files():  # first start: this machine's files, from the examples
+        log.info("Wrote %s from its example", path)
     config = Config.load(CONFIG_PATH)
 
     from PySide6.QtGui import QIcon
@@ -143,8 +142,8 @@ def main_headless() -> int:
     from . import api, control
     from .orchestrator import Orchestrator
 
-    if not LLAMA_PRESETS_PATH.exists():
-        shutil.copy(APP_DIR / "llama-presets.example.ini", LLAMA_PRESETS_PATH)
+    for path in ensure_files():
+        log.info("Wrote %s from its example", path)
     config = Config.load(CONFIG_PATH)
     orch = Orchestrator(config, headless=True)
     try:

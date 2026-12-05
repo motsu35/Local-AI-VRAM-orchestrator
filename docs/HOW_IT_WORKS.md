@@ -85,10 +85,10 @@ starts and once it passes 16 MB. **Write the full console output of services to 
 | Path | What |
 |---|---|
 | `run_orchestrator.sh` | Launcher (also used by the start-menu entry) |
-| `config.toml` | This machine's settings and services, written on first start; edit via **Settings…** (not in git) |
-| `config.example.toml` | A full example setup |
+| `config.toml` | This machine's settings and services, copied from `config.example.toml` on first start; edit via **Settings…** (not in git) |
+| `config.example.toml` | The example setup, for the folder layout in the README (paths use `${VRAM_ORCH_ROOT}` / `${VRAM_ORCH_APP}`) |
 | `llama-presets.ini` | llama-server model presets, copied from `llama-presets.example.ini` on first start; edit in Settings → llama.cpp presets (not in git) |
-| `strata-presets.ini` | Defaults for PolyStrata's profiles; edit in Settings → Strata presets |
+| `strata-presets.ini` | Defaults for PolyStrata's profiles, copied from `strata-presets.example.ini` on first start; edit in Settings → Strata presets (not in git) |
 | `state/` | Logs, raw console output, measured model sizes, profiler captures; readable only by you (not in git) |
 | `plugins/` | Tool plugins, the PolyStrata launcher, the Open WebUI filter, `install_plugins.sh` |
 | `vram_orchestrator/` | The tray app: scheduler, GPU monitor, process manager, adapters, API, GUI |

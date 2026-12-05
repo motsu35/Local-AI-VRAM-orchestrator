@@ -42,8 +42,8 @@ In `vram_orchestrator/config.py`:
 - Add the kind id (lower case, no spaces) to `KINDS`, before `"generic"`.
 - If the tool serves several models by name, also add the id to `ROUTER_KINDS`. That gives it a
   model picker under Force load in the tray menu.
-- Only add an entry to `default_config()` if the user asks for one. That function builds the
-  first-run config for this machine's layout.
+- Only add an entry to `config.example.toml` if the user asks for one. A fresh install copies
+  it to `config.toml`; its paths use `${VRAM_ORCH_ROOT}` / `${VRAM_ORCH_APP}`.
 
 In `vram_orchestrator/settings_dialog.py`, add a human-readable label to `KIND_LABELS`. Every
 kind in `KINDS` must have one, or the Settings dialog raises `KeyError`.

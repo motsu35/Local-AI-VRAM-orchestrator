@@ -46,7 +46,8 @@ plugins/install_plugins.sh     # install the plugins into your tools (asks which
    them, and at the end prints the Open WebUI filter: paste it into Admin Panel → Functions →
    Create, save, turn it on and set it to Global. It remembers your answers for the next run.
 2. Open **Settings…** from the tray menu and set up your services (command, folder, URL). The
-   first start writes a `config.toml` with defaults; `config.example.toml` shows a full setup.
+   first start copies `config.example.toml` to `config.toml` (and the presets examples to
+   `llama-presets.ini` and `strata-presets.ini`); your own copies stay out of git.
 3. PolyStrata: start it through `plugins/polystrata/launch.py` (see [PolyStrata](docs/POLYSTRATA.md)).
 
 4. Optional, for the GPU counters: `sudo helpers/install_gpu_counters_helper.sh` installs the
@@ -61,8 +62,10 @@ runs the orchestrator headless as a systemd user service; on your desktop,
 
 ### Default folder layout
 
-On first start the orchestrator writes a `config.toml` whose paths assume this layout, worked out
-from where the project itself sits (the top folder can have any name and live anywhere):
+The `config.toml` copied from `config.example.toml` on first start assumes this layout. Its paths
+use `${VRAM_ORCH_ROOT}` (the folder two above this project) and `${VRAM_ORCH_APP}` (this project),
+which the orchestrator sets from where it sits, so the top folder can have any name and live
+anywhere:
 
 ```
 ai_tools/
