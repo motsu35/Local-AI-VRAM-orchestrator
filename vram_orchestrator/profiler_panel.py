@@ -222,7 +222,7 @@ class ProfilerPanel(QWidget):
         attached = prof.attached(sid) if sid else False
         wanted = prof.wanted(sid) if sid else False
         busy = prof.state != "idle"
-        external = bool(proc and up and proc.proc is None)
+        external = bool(proc and up and proc.external)
 
         self.launch.setText("Restart without profiler" if wanted else ("Restart under profiler" if up else "Start under profiler"))
         self.launch.setEnabled(bool(sid) and not busy and not external)

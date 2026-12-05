@@ -323,7 +323,7 @@ class PresetsTab(QWidget):
         name = item.data(Qt.UserRole)
         try:
             files = self._model_files(name)
-        except OSError as e:
+        except (StoreError, OSError) as e:
             self.info.clear(f"Could not look for the files of {name}: {e}")
             return
         self.info.show_files(files, f"No .gguf file found for {name}.")

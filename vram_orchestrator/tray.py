@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 import shiboken6
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl
@@ -26,6 +27,8 @@ from .control import RpcError
 from .perf import format_live
 from .processes import ProcState
 from .settings_dialog import SettingsDialog
+
+log = logging.getLogger(__name__)
 
 GB = 1024**3
 SHOW_VRAM_FROM = 50 * 1024**2  # below this a service shows no VRAM figure
@@ -443,7 +446,13 @@ class Tray:
             self._settings.raise_()
             self._settings.activateWindow()
             return
-        dialog = self._settings = SettingsDialog(self.config, self.orch)
+        try:
+            dialog = self._settings = SettingsDialog(self.config, self.orch)
+        except Exception as e:  # noqa: BLE001 - say so, instead of a click that does nothing
+            log.exception("Settings could not open")
+            self.icon.showMessage("VRAM Orchestrator", f"Settings could not open: {e} (details in the log)",
+                                  QSystemTrayIcon.Critical, 8000)
+            return
         if logs is not None:
             dialog.show_logs(logs)
         try:

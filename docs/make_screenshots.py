@@ -338,6 +338,7 @@ SNAPSHOT = GpuSnapshot(12 * GB, int(0.4 * GB),
 
 # The orchestrator as the GUI sees it (client.View), from the tests' stand-in so it offers all of it.
 from tests.fakes import fake_profiler, fake_view  # noqa: E402
+from vram_orchestrator.client import ProcView  # noqa: E402
 
 def _expand_for_docs(items):
     """Expanded as a real orchestrator does, with a made-up home folder (not this machine's)."""
@@ -352,8 +353,7 @@ ORCH = fake_view(
     expand_texts=_expand_for_docs,
     status=status,
     service_configs=lambda: [s for s in SERVICES if s.enabled],
-    procs={s.id: SimpleNamespace(is_up=lambda: True, proc=object(), external=False, cfg=s, running_session="x",
-                                 profile_session="x") for s in SERVICES},
+    procs={s.id: ProcView(s, up=True, external=False) for s in SERVICES},
     proc_status={sid: SimpleNamespace(pids=pids, state="running") for sid, pids in PIDS.items()},
     gpu=SimpleNamespace(snapshot=lambda: SNAPSHOT, name="NVIDIA GeForce RTX 3080 Ti"),
     perf=SimpleNamespace(calls=lambda: CALLS, current_model=lambda sid: "", context=lambda sid: (12100, 65536)),

@@ -8,8 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from vram_orchestrator import cuda_profiler as cp
+from vram_orchestrator.client import ProcView
 from vram_orchestrator.config import ServiceConfig
+
+from vram_orchestrator import cuda_profiler as cp
 
 MB = 1024**2
 BASE = 1_000_000_000_000  # session start on CLOCK_MONOTONIC, ns
@@ -156,8 +158,7 @@ def test_rows_and_dots_select_each_other(tmp_path, app):
         ev.t += shift
     orch = fake_orch()
     orch.timeline = TimelineRecorder(orch)
-    proc = SimpleNamespace(is_up=lambda: True, proc=object(), cfg=SimpleNamespace(name="Service"))
-    orch.procs = {"svc": proc}
+    orch.procs = {"svc": ProcView(ServiceConfig("svc", "Service"), up=True, external=False)}
     orch.profiler = SimpleNamespace(
         available=True, state="idle", recording=None, message="", version=1, captures={"svc": cap},
         attached=lambda sid: True, wanted=lambda sid: True, auto=None, _auto_started=False,
@@ -282,7 +283,7 @@ def test_clear_empties_the_table_and_the_graph(tmp_path, app):
     cap = cp.analyze(make_capture(tmp_path / "c.sqlite"), "svc")
     orch = fake_orch()
     orch.timeline = TimelineRecorder(orch)
-    orch.procs = {"svc": SimpleNamespace(is_up=lambda: True, proc=object(), cfg=SimpleNamespace(name="Service"))}
+    orch.procs = {"svc": ProcView(ServiceConfig("svc", "Service"), up=True, external=False)}
     orch.profiler = SimpleNamespace(
         available=True, state="idle", recording=None, message=cap.summary(), version=1, captures={"svc": cap},
         attached=lambda sid: True, wanted=lambda sid: True, auto=None, _auto_started=False,

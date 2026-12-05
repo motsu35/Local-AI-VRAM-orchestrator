@@ -221,8 +221,10 @@ def _cached_header(path: str, mtime: float) -> Header:
     return read_header(path)
 
 
-def header(path: str) -> Header:
-    """read_header, remembered until the file changes."""
+def header(path: str | os.PathLike) -> Header:
+    """read_header, remembered until the file changes. Its paths are always str, whatever `path`
+    is (a Path arrives as a Path over the control API)."""
+    path = os.fspath(path)
     return _cached_header(path, os.path.getmtime(path))
 
 
