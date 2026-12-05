@@ -103,6 +103,7 @@ def fake(tmp_path):
     orch = SimpleNamespace(procs=procs)
     orch.log_sources = lambda: logs.sources(orch)
     orch.read_logs = lambda reqs: logs.read_logs(orch, reqs, tmp_path)
+    orch.clear_logs = lambda sids, raw: logs.clear_logs(orch, sids, raw, tmp_path)
     (tmp_path / "orchestrator.log").write_text("2026-12-04 10:00:00,000 INFO vram_orchestrator: started\n")
     (tmp_path / "logs" / "llama.log").write_text(
         "[2026-12-04 10:00:01] ===== starting: llama-server\n"
@@ -160,3 +161,57 @@ def test_tab_shows_follows_filters_and_merges(qapp, fake):
     (root / "logs" / "raw" / "comfy.out").write_text("restarted\n")  # emptied when the service starts again
     tab.refresh()
     assert tab.text.toPlainText() == "restarted"
+
+
+def test_clear_one_log_without_asking(qapp, fake, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: pytest.fail(f"warning: {a[2]}"))  # never block
+
+    from vram_orchestrator.logs_tab import LogsTab
+
+    orch, root = fake
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a) or QMessageBox.Yes)
+    tab = LogsTab(orch)
+    select(tab, "llama.cpp")
+    assert tab.clear.text() == "Clear log" and tab.text.toPlainText()
+    tab.clear.click()
+    assert not asked and tab.text.toPlainText() == ""
+    assert (root / "logs" / "llama.log").read_text() == ""
+    assert (root / "logs" / "comfy.log").read_text()  # the others are left alone
+    with open(root / "logs" / "llama.log", "a") as f:  # the tool goes on writing
+        f.write("[2026-12-04 11:00:00] after the clear\n")
+    tab.refresh()
+    assert tab.text.toPlainText() == "[2026-12-04 11:00:00] after the clear"
+
+    tab.raw.setChecked(True)  # raw: the console output, not the consolidated log
+    select(tab, "ComfyUI")
+    tab.clear.click()
+    assert (root / "logs" / "raw" / "comfy.out").read_text() == "" and (root / "logs" / "comfy.log").read_text()
+
+
+def test_clear_all_logs_asks_first(qapp, fake, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: pytest.fail(f"warning: {a[2]}"))  # never block
+
+    from vram_orchestrator.logs_tab import LogsTab
+
+    orch, root = fake
+    answer = [QMessageBox.No]
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[1]) or answer[0])
+    tab = LogsTab(orch)
+    select(tab, "All logs")
+    assert tab.clear.text() == "Clear all logs"
+    tab.clear.click()
+    assert asked == ["Clear all logs"] and (root / "logs" / "llama.log").read_text()
+    answer[0] = QMessageBox.Yes
+    tab.clear.click()
+    for path in (root / "orchestrator.log", root / "logs" / "llama.log", root / "logs" / "comfy.log"):
+        assert path.read_text() == "", path
+    assert (root / "logs" / "raw" / "comfy.out").read_text()  # consolidated logs only
+    assert tab.text.toPlainText() == ""
+    select(tab, "llama.cpp")
+    assert tab.clear.text() == "Clear log"

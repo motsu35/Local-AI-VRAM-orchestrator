@@ -414,6 +414,11 @@ class ControlService:
             raise RpcError("expected a list of [service, raw, offset]")
         return self.orch.read_logs(requests)
 
+    def clear_logs(self, sids: list, raw: bool) -> list[str]:
+        if not isinstance(sids, list) or not all(isinstance(s, str) for s in sids):
+            raise RpcError("expected a list of services")
+        return self.orch.clear_logs(sids, bool(raw))
+
     def process_info(self, pids: list[int]) -> dict[int, tuple[str, str, str]]:
         from .gpu_tab import process_info
 

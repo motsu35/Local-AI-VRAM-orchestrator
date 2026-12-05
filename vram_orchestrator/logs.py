@@ -10,6 +10,7 @@ at each start). The orchestrator's own log (state/orchestrator.log) is a source 
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -124,6 +125,21 @@ def path_of(orch, sid: str, raw: bool, state_dir: Path) -> Path | None:
     if proc is None:
         return None
     return proc.log.raw_path if raw else proc.log_path
+
+
+def clear_logs(orch, sids: list[str], raw: bool, state_dir: Path) -> list[str]:
+    """Empty these logs on disk (the raw console output with `raw`). A tool appending to its file
+    goes on writing at the start. Returns what could not be emptied."""
+    errors = []
+    for sid in sids:
+        path = path_of(orch, sid, raw, state_dir)
+        if path is None or not path.exists():
+            continue
+        try:
+            os.truncate(path, 0)
+        except OSError as e:
+            errors.append(f"{path}: {e}")
+    return errors
 
 
 def read_logs(orch, requests: list, state_dir: Path) -> list[dict]:

@@ -372,4 +372,6 @@ def test_logs_tab_reads_a_remote_orchestrators_logs(server, qapp):
     orch.procs["sleeper"].log.write("===== stopped (exit code 0)")
     tab.refresh()
     assert tab.text.toPlainText().endswith("===== stopped (exit code 0)")
+    tab.clear.click()  # one service's log: no question, emptied on the server
+    assert orch.procs["sleeper"].log_path.read_text() == "" and tab.text.toPlainText() == ""
     shiboken6.delete(tab)

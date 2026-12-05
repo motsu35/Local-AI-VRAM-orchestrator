@@ -19,7 +19,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPlainTextEdit,
+    QPushButton,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -80,6 +82,9 @@ class LogsTab(QWidget):
         level_row.addStretch(1)
         self.status = QLabel()
         level_row.addWidget(self.status)
+        self.clear = QPushButton("Clear log")
+        self.clear.clicked.connect(self._clear)
+        level_row.addWidget(self.clear)
 
         right = QWidget()
         rl = QVBoxLayout(right)
@@ -144,6 +149,38 @@ class LogsTab(QWidget):
                 self.sources.setCurrentRow(i)
                 return
 
+    def _update_clear(self) -> None:
+        all_logs = self._key() == ALL
+        kind = "raw console output" if self.raw.isChecked() else "consolidated log"
+        self.clear.setText("Clear all logs" if all_logs else "Clear log")
+        self.clear.setEnabled(self._key() is not None)
+        self.clear.setToolTip(
+            f"Empty the {kind} of every service and the orchestrator's own log, on disk." if all_logs
+            else f"Empty this {kind} on disk."
+        )
+
+    def _clear(self) -> None:
+        shown = self._shown()
+        if not shown:
+            return
+        raw = self.raw.isChecked()
+        if self._key() == ALL:
+            kind = "raw console output" if raw else "consolidated logs"
+            answer = QMessageBox.question(
+                self, "Clear all logs",
+                f"Clear the {kind} of every service, and the orchestrator's own log?\n\n"
+                "They are emptied on disk; this cannot be undone.",
+            )
+            if answer != QMessageBox.Yes:
+                return
+        try:
+            errors = self.orch.clear_logs(shown, raw)
+        except Exception as e:  # noqa: BLE001 - a lost connection to a remote orchestrator
+            errors = [str(e)]
+        if errors:
+            QMessageBox.warning(self, "Clear log", "Could not clear:\n\n" + "\n".join(errors))
+        self.reload()
+
     def _key(self) -> str | None:
         item = self.sources.currentItem()
         return item.data(Qt.UserRole) if item else None
@@ -158,6 +195,7 @@ class LogsTab(QWidget):
 
     def reload(self) -> None:
         """Start the view over: another log, or raw / consolidated."""
+        self._update_clear()
         self._offsets = {sid: None for sid in self._shown()}
         self._previous, self._times = {}, {}
         self._lines.clear()
