@@ -1,9 +1,15 @@
 """Settings tabs for model presets: shared defaults plus per-model overrides.
 
-PresetsTab holds the layout and editing; LlamaPresetsTab (llama-server --models-preset) and
-strata_tab.StrataPresetsTab (PolyStrata profiles) differ in wording and in how a line is read.
-Files, the tools' --help and benchmarks are a store's (presets_store.py), which runs where the
-files are: here, or in a headless orchestrator on another machine."""
+PresetsTab holds the layout, the model list, the editors and their preview, following changes on
+disk, and saving. LlamaPresetsTab (llama-server --models-preset) and strata_tab.StrataPresetsTab
+(PolyStrata profiles) differ in wording and in how a line is read. The text being edited is a
+PresetsDocument's (presets_doc.py), benchmarks are BenchmarkControls' (presets_bench.py), and the
+files, the tools' --help and running benchmarks are a store's (presets_store.py), in the
+orchestrator.
+
+The override editor writes its text into the document only for the model it is editing
+(self._editing): None while a model is being switched to or previewed, so neither the preview's
+gray text nor a model's text being loaded is ever taken for an edit."""
 
 from __future__ import annotations
 
@@ -13,11 +19,9 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPalette, QTextCharFormat, QTextCursor
-from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -29,22 +33,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import benchmark as B
 from . import completion
 from . import presets as P
 from .completing_edit import CompletingEdit, KeyInfo, line_key, value_span
 from .config import Config
 from .model_info import ModelInfoView
+from .presets_bench import SAVED_COLOR, BenchmarkControls
+from .presets_doc import PresetsDocument
 from .presets_store import StoreError, judge_llama, store_for
 
 log = logging.getLogger(__name__)
 
 INSTALLED = Qt.UserRole + 1
-SAVED_COLOR = "#3aa655"
 SAVED_MS = 3000  # how long the confirmation replaces the hint under the editors
-FAILED_COLOR = "#e5484d"
-BENCH_DONE_MS = 15000  # how long a benchmark's outcome stays in the hint
-BENCH_POLL_MS = 300
+BENCH_DONE_MS = 15000  # how long a benchmark's outcome (or a note on saving) stays in the hint
 DISK_CHECK_MS = 1000
 CHANGED_COLOR = "#d9822b"
 
@@ -90,7 +92,8 @@ class PresetsTab(QWidget):
         """More gray lines for the preview, after the inherited defaults."""
         return self.store.preview_extra(name, sorted(shown))
 
-    def _problems(self) -> list[str]:
+    def _problems(self, written: P.Presets) -> list[str]:
+        """Why `written` cannot be saved (nothing: it can)."""
         return []
 
     def _completions(self, name: str | None) -> list[completion.Entry]:
@@ -115,14 +118,14 @@ class PresetsTab(QWidget):
 
     def _model_files(self, name: str) -> list[Path]:
         """The .gguf files behind `name` that are on disk: the model first, then companions."""
-        return [Path(p) for p in self.store.model_files(name, self.presets.sections.get(name, ""))]
+        return [Path(p) for p in self.store.model_files(name, self.doc.section(name))]
 
     def _after_save(self) -> None:
         """A save went through."""
 
-    def _write(self) -> str | None:
-        """Store self.presets (StoreError on failure). Returns a note about what else happens."""
-        return self.store.write(self.presets.header, self.presets.sections)
+    def _write(self, written: P.Presets) -> str | None:
+        """Store `written` (StoreError on failure). Returns a note about what else happens."""
+        return self.store.write(written.header, written.sections)
 
     def __init__(self, config: Config, orch=None, parent=None):
         super().__init__(parent)
@@ -132,22 +135,16 @@ class PresetsTab(QWidget):
         self._key_cache: dict[str | None, dict] = {}
         data = self.store.load()
         self.path = data["path"]
-        self.presets = P.Presets(data["header"], dict(data["sections"]))
-        self.presets.sections.setdefault(P.DEFAULTS, "")
-        self._saved = self.presets.dumps()
-        self._model: str | None = None  # model whose overrides are in the editor
-        self._previewing = False
-        # Benchmark ranges typed into a model's settings: model -> {key: the value it had}. The
-        # range is in the text (and shaded); saving writes the value it had instead.
-        self._ranges: dict[str, dict[str, str]] = {}
-        self._bench: dict | None = None  # the store's benchmark, as last polled
-        self._bench_timer = QTimer(self)
-        self._bench_timer.setInterval(BENCH_POLL_MS)
-        self._bench_timer.timeout.connect(self._poll_bench)
+        self.doc = PresetsDocument(data["header"], data["sections"])
+        self._model: str | None = None  # the model selected
+        self._editing: str | None = None  # the model whose text the override editor holds, to edit
+        self._previewing = False  # the override editor shows the preview (read-only)
+        self.benchmark = BenchmarkControls(self)
 
         # Defaults
         self.defaults = _editor()
-        self.defaults.setPlainText(self.presets.sections[P.DEFAULTS])
+        self.defaults.setPlainText(self.doc.defaults)
+        self.defaults.textChanged.connect(self._defaults_edited)
         self.defaults.setPlaceholderText(self.DEFAULTS_PLACEHOLDER)
         self.defaults.set_describer(lambda key: self._key_info(None, key))
         defaults_box = QGroupBox(self.DEFAULTS_TITLE)
@@ -160,11 +157,9 @@ class PresetsTab(QWidget):
         self.override = _editor()
         self.override.setEnabled(False)
         self.override.setPlaceholderText(self.PLACEHOLDER)
-        self.override.textChanged.connect(self._mark_overrides)
+        self.override.textChanged.connect(self._override_edited)
         self.override.menu_hook = self._editor_menu
-        self.bench = QPushButton("Start benchmark")
-        self.bench.setVisible(False)
-        self.bench.clicked.connect(self._toggle_bench)
+        self.bench = self.benchmark.button
         self.preview = QPushButton("Preview override")
         self.preview.setToolTip(
             "Show the defaults this model inherits, in gray, below its own settings (read-only; select and "
@@ -192,12 +187,12 @@ class PresetsTab(QWidget):
         rl.addLayout(prow)
 
         self.info = ModelInfoView()
-        if orch is not None and hasattr(orch, "gguf_header"):
+        if orch is not None:
             self.info.reader = orch.gguf_header  # the file is where the orchestrator runs
         right = QTabWidget()
         right.addTab(config_page, "Config")
         right.addTab(self.info, "Model info")
-        right.currentChanged.connect(lambda _i: self._hide_preview())
+        right.currentChanged.connect(lambda _i: self.hide_preview())
         right.currentChanged.connect(self._refresh_info)
         self.right_tabs = right
 
@@ -235,7 +230,7 @@ class PresetsTab(QWidget):
 
         self._fill_models()
         self.defaults.set_entries(self._completions(None))
-        self._poll_bench()  # a benchmark still running in the store (a headless orchestrator's)
+        self.benchmark.poll()  # a benchmark still running in the store (started by an earlier Settings)
         # Files changed outside the orchestrator (watch.py): follow the orchestrator's count of them.
         self._disk_version = self._file_version()
         self._disk_timer = QTimer(self)
@@ -247,7 +242,7 @@ class PresetsTab(QWidget):
 
     def _fill_models(self, installed: set[str] | None = None) -> None:
         installed = self._installed() if installed is None else installed
-        self._listed = (installed, {n for n in self.presets.sections if n != P.DEFAULTS})
+        self._listed = (installed, self.doc.models())
         configured = self._listed[1]
         for name in sorted(installed | configured, key=str.lower):
             item = QListWidgetItem(name)
@@ -261,41 +256,59 @@ class PresetsTab(QWidget):
 
     def _style_item(self, item: QListWidgetItem) -> None:
         """Bold = the model has overrides."""
-        body = self.presets.sections.get(item.data(Qt.UserRole), "")
         font = item.font()
-        font.setBold(bool(self._options(body)))
+        font.setBold(bool(self._options(self.doc.section(item.data(Qt.UserRole)))))
         item.setFont(font)
 
-    def _mark_overrides(self) -> None:
-        if self._model is None or self._previewing:
+    def style_model(self, model: str) -> None:
+        for i in range(self.models.count()):
+            if self.models.item(i).data(Qt.UserRole) == model:
+                self._style_item(self.models.item(i))
+
+    def _defaults_edited(self) -> None:
+        self.doc.defaults = self.defaults.toPlainText()
+
+    def _override_edited(self) -> None:
+        if self._editing is None:  # loading a model's text, or the preview: not an edit
             return
-        self.presets.sections[self._model] = self.override.toPlainText()
+        self.doc.set_section(self._editing, self.override.toPlainText())
         if item := self.models.currentItem():
             self._style_item(item)
 
+    def _edit(self, model: str | None) -> None:
+        """Put `model`'s text in the override editor, to edit (None: empty, nothing to edit)."""
+        self._editing = None
+        self.override.setPlainText(self.doc.section(model) if model else "")
+        self._editing = model
+
+    def current_model(self) -> str | None:
+        return self._model
+
+    def previewing(self) -> bool:
+        return self._previewing
+
     def _select(self, current: QListWidgetItem | None, _previous) -> None:
-        self._hide_preview()
-        self._model = None  # don't let setPlainText below write into the old model
+        self.hide_preview()
+        self._model = current.data(Qt.UserRole) if current is not None else None
         if current is None:
-            self.override.clear()
+            self._edit(None)
             self.override.setEnabled(False)
             self.preview.setEnabled(False)
             self.remove.setVisible(False)
             self.override_label.setText("Select a model to override its settings.")
-            self._update_bench()
+            self.benchmark.update()
             self._refresh_info()
             return
-        name = current.data(Qt.UserRole)
+        name = self._model
         self.remove.setVisible(not current.data(INSTALLED))
         self.override_label.setText(self.OVERRIDE_LABEL.format(name=name))
         self.override.setEnabled(True)
         self.preview.setEnabled(True)
-        self.override.setPlainText(self.presets.sections.get(name, ""))
+        self._edit(name)
         self.override.set_entries(self._completions(name))
-        self._model = name
         self.override.set_describer(self._override_info)  # judge its keys as this model's
-        self._shade()
-        self._update_bench()
+        self.shade()
+        self.benchmark.update()
         self._refresh_info()
 
     def _refresh_info(self) -> None:
@@ -317,20 +330,6 @@ class PresetsTab(QWidget):
     def _remove_question(self, name: str) -> str:
         return self.store.remove_question(name)
 
-    def _remove_from_disk(self, name: str) -> str | None:
-        """Delete a not-installed model's config from disk. Returns what is now saved (the
-        text has_changes() compares with), or None when nothing was removed (already warned)."""
-        try:
-            saved = self.store.remove(name)
-        except StoreError as e:
-            QMessageBox.warning(self, "Remove model config", str(e))
-            return None
-        if saved is None:  # the store wrote nothing else: what was saved, without this model
-            before = P.Presets.parse(self._saved)
-            before.sections.pop(name, None)
-            saved = before.dumps()
-        return saved
-
     def _remove_config(self) -> None:
         """Delete a not-installed model's config from disk right away.
 
@@ -342,15 +341,15 @@ class PresetsTab(QWidget):
         answer = QMessageBox.question(self, "Remove model config", self._remove_question(name))
         if answer != QMessageBox.Yes:
             return
-        saved = self._remove_from_disk(name)
-        if saved is None:
+        try:
+            saved = self.store.remove(name)  # what is saved now (None: the same, without this model)
+        except StoreError as e:
+            QMessageBox.warning(self, "Remove model config", str(e))
             return
-        self._hide_preview()
-        self._model = None
-        self.presets.sections.pop(name, None)
-        self._ranges.pop(name, None)
+        self.hide_preview()
+        self._model = self._editing = None
         # What is on disk now, with this tab's other unsaved edits still counted as changes.
-        self._saved = saved
+        self.doc.remove_model(name, saved)
         self.models.takeItem(self.models.row(item))
 
     # ----- preview ----------------------------------------------------------------------
@@ -359,15 +358,16 @@ class PresetsTab(QWidget):
         if on:
             self._show_preview()
         else:
-            self._hide_preview()
+            self.hide_preview()
 
     def _show_preview(self) -> None:
-        if self._model is None or self._previewing:
+        if self._model is None or self._editing is None:
             return
-        own = self.presets.sections.get(self._model, "")
+        own = self.doc.section(self._model)
         own_opts = self._options(own)
-        inherited = {k: v for k, v in self._options(self.defaults.toPlainText()).items() if k not in own_opts}
+        inherited = {k: v for k, v in self._options(self.doc.defaults).items() if k not in own_opts}
         extra = self._preview_extra(self._model, set(own_opts) | set(inherited))
+        self._editing = None  # the gray text below is not an edit
         self._previewing = True
         self.override.setReadOnly(True)
         doc = self.override.document()
@@ -390,16 +390,15 @@ class PresetsTab(QWidget):
         self.preview.setText("Hide preview")
         self.preview.blockSignals(False)
 
-    def _hide_preview(self) -> None:
-        if not self._previewing:
+    def hide_preview(self) -> None:
+        if not self.previewing():
             return
-        # Drop the preview's gray so the overrides read in the normal colour (still _previewing:
-        # the text changing here must not be taken for an edit of the overrides).
+        # Drop the preview's gray so the overrides read in the normal colour.
         self.override.document().clear()
         self.override.setCurrentCharFormat(QTextCharFormat())
-        self._previewing = False
         self.override.setReadOnly(False)
-        self.override.setPlainText(self.presets.sections.get(self._model, "") if self._model else "")
+        self._previewing = False
+        self._edit(self._model)
         self.override.moveCursor(QTextCursor.End)
         self.preview.blockSignals(True)
         self.preview.setChecked(False)
@@ -408,7 +407,7 @@ class PresetsTab(QWidget):
 
     def hideEvent(self, event) -> None:
         # Another settings tab: come back to the editable overrides.
-        self._hide_preview()
+        self.hide_preview()
         super().hideEvent(event)
 
     # ----- changed on disk ---------------------------------------------------------------
@@ -419,7 +418,7 @@ class PresetsTab(QWidget):
 
     def _check_disk(self) -> None:
         version = self._file_version()
-        if version == self._disk_version or self._bench is not None:  # a benchmark writes its own files
+        if version == self._disk_version or self.benchmark.state is not None:  # it writes its own files
             return
         self._disk_version = version
         self._disk_changed()
@@ -433,10 +432,9 @@ class PresetsTab(QWidget):
         except (StoreError, OSError) as e:
             log.warning("Could not read the changed presets: %s", e)
             return
-        disk = P.Presets(data["header"], dict(data["sections"]))
-        disk.sections.setdefault(P.DEFAULTS, "")
-        if disk.dumps() != self._saved:
-            if self.has_changes() or self._ranges:
+        disk = PresetsDocument(data["header"], data["sections"])
+        if self.doc.differs_from_saved(disk):
+            if self.has_changes() or self.doc.ranges:
                 self.hint.setText(
                     f'<span style="color:{CHANGED_COLOR}"><b>{html.escape(Path(self.path).name)} changed on disk. '
                     "Saving overwrites that change with what is here; to see it instead, close Settings without "
@@ -444,19 +442,17 @@ class PresetsTab(QWidget):
                 )
                 self._hint_timer.stop()
             else:
-                self.presets = disk
-                self._saved = disk.dumps()
-                self.defaults.setPlainText(disk.sections[P.DEFAULTS])
+                self.doc.take(disk)
+                self.defaults.setPlainText(self.doc.defaults)
                 self._refill_models(installed)
-                self._flash(f"{Path(self.path).name} changed on disk: reloaded.", SAVED_COLOR)
+                self.flash(f"{Path(self.path).name} changed on disk: reloaded.", SAVED_COLOR)
                 return
-        configured = {n for n in self.presets.sections if n != P.DEFAULTS}
-        if (installed, configured) != getattr(self, "_listed", None):  # models came or went
+        if (installed, self.doc.models()) != self._listed:  # models came or went
             self._refill_models(installed)
 
     def _refill_models(self, installed: set[str]) -> None:
         current = self._model
-        self._hide_preview()
+        self.hide_preview()
         self.models.blockSignals(True)
         self.models.clear()
         self._fill_models(installed)
@@ -467,60 +463,14 @@ class PresetsTab(QWidget):
                 return
         self._select(None, None)
 
-    # ----- benchmark ranges ---------------------------------------------------------------
+    # ----- benchmark ranges (presets_bench.BenchmarkControls) ----------------------------------
 
     def _editor_menu(self, menu, cursor: QTextCursor) -> None:
-        """Right click in a model's settings: benchmark the value on that line (first in the menu)."""
-        line = cursor.block().text()
-        key = line_key(line)
-        ranges = self._ranges.get(self._model or "", {})
-        busy = self._bench is not None and self._bench["model"] == self._model
-        act = QAction("Benchmark value range…", menu)
-        act.setEnabled(bool(self._model and key and "=" in line and not self._previewing and not busy))
-        act.triggered.connect(lambda: self._ask_range(key))
-        first = menu.actions()[0] if menu.actions() else None
-        menu.insertAction(first, act)
-        if key in ranges:
-            undo = QAction(f"Remove benchmark range (back to {ranges[key] or 'empty'})", menu)
-            undo.setEnabled(not busy and not self._previewing)
-            undo.triggered.connect(lambda: self._remove_range(key))
-            menu.insertAction(first, undo)
-        menu.insertSeparator(first)
+        self.benchmark.add_menu_actions(menu, cursor)
 
-    def _ask_range(self, key: str) -> None:
-        model = self._model
-        if model is None:
-            return
-        current = B.value_of(self.presets.sections.get(model, ""), key) or ""
-        text, ok = QInputDialog.getText(
-            self, "Benchmark value range",
-            f"Values of {key} to try, separated by commas (for example 0.0,0.2,0.3,0.5).\n"
-            "Start benchmark runs the model with each and keeps the fastest at generating tokens.",
-            text=current,
-        )
-        values = B.parse_values(text) if ok else []
-        if not values:
-            return
-        ranges = self._ranges.setdefault(model, {})
-        ranges.setdefault(key, current)  # the value it had before the first range
-        self._set_value(model, key, ",".join(values))
-        self._shade()
-        self._update_bench()
-
-    def _remove_range(self, key: str) -> None:
-        model = self._model
-        original = self._ranges.get(model or "", {}).pop(key, None)
-        if model is None or original is None:
-            return
-        if not self._ranges[model]:
-            del self._ranges[model]
-        self._set_value(model, key, original)
-        self._shade()
-        self._update_bench()
-
-    def _set_value(self, model: str, key: str, value: str) -> None:
+    def set_value(self, model: str, key: str, value: str) -> None:
         """Set `key`'s value in `model`'s settings; in the editor (undoable) when it is showing."""
-        if model == self._model and not self._previewing:
+        if model == self._editing:
             doc = self.override.document()
             block = None
             for i in range(doc.blockCount()):
@@ -538,185 +488,36 @@ class PresetsTab(QWidget):
                     cursor.setPosition(block.position() + span[0])
                     cursor.setPosition(block.position() + span[1], QTextCursor.KeepAnchor)
                     cursor.insertText(value)
-                return
-        self.presets.sections[model] = B.with_values(self.presets.sections.get(model, ""), {key: value})
-        if model == self._model and not self._previewing:
-            self.override.setPlainText(self.presets.sections[model])
+                return  # the edit reaches the document through _override_edited
+        self.doc.set_value(model, key, value)
+        if model == self._editing:
+            self._edit(model)
 
-    def _shade(self) -> None:
-        ranges = self._ranges.get(self._model or "", {})
+    def shade(self) -> None:
         self.override.set_shaded({
             key: f"<b>Benchmark range of {html.escape(key)}</b><br>Start benchmark tries each value and keeps the "
                  f"fastest. Until then, saving writes the value it had: {html.escape(original or '(empty)')}."
-            for key, original in ranges.items()
+            for key, original in self.doc.ranges_of(self._model).items()
         })
 
-    def _without_ranges(self, sections: dict[str, str]) -> dict[str, str]:
-        """The sections as they are to be saved: each range back to the value it had."""
-        out = dict(sections)
-        for model, ranges in self._ranges.items():
-            if model in out:
-                present = {k: v for k, v in ranges.items() if B.value_of(out[model], k) is not None}
-                out[model] = B.with_values(out[model], present)
-        return out
-
-    # ----- running a benchmark --------------------------------------------------------------
-
     def benchmark_running(self) -> bool:
-        """A benchmark is running and has not been asked to stop."""
-        return self._bench is not None and not self._bench["finished"] and not self._bench["stopping"]
+        return self.benchmark.running()
 
     def benchmark_model(self) -> str:
-        return self._bench["model"] if self._bench else ""
+        return self.benchmark.model()
 
     def stop_benchmark(self) -> None:
-        if self._bench is not None:
-            try:
-                self.store.bench_stop()
-            except StoreError as e:
-                log.warning("Could not stop the benchmark: %s", e)
-            self._poll_bench()
+        self.benchmark.stop()
 
-    def _toggle_bench(self) -> None:
-        if self._bench is not None:
-            self.stop_benchmark()
-        else:
-            self._start_bench()
-
-    def _poll_bench(self) -> None:
-        """Follow the store's benchmark: progress on the button, its outcome once it ends."""
-        try:
-            state = self.store.bench_state()
-        except (StoreError, OSError) as e:
-            log.warning("Could not read the benchmark's progress: %s", e)
-            return
-        if state is None:
-            self._bench_timer.stop()
-            self._bench = None
-            self._update_bench()
-            return
-        self._bench = state
-        if not state["finished"]:
-            if not self._bench_timer.isActive():
-                self._bench_timer.start()
-            self._update_bench()
-            return
-        self._bench_timer.stop()
-        self._bench = None
-        try:
-            self.store.bench_forget()
-        except StoreError:
-            pass
-        self._bench_done(state["model"], state["results"], state["stopped"], state["error"])
-
-    def _update_bench(self) -> None:
-        bench = self._bench
-        if bench is not None:
-            done, total, frac = bench["done"], bench["total"], bench["frac"]
-            self.bench.setVisible(True)
-            if bench["stopping"]:
-                self.bench.setText("Stopping benchmark…")
-                self.bench.setEnabled(False)
-            else:
-                pct = int(100 * (done + frac) / total) if total else 0
-                self.bench.setText(f"Stop benchmark - {pct}% ({done}/{total} tests done)")
-                self.bench.setEnabled(True)
-            self.bench.setToolTip(f"Benchmarking {bench['model']}. Click to stop it; the values stay as they are.")
-            return
-        ranges = self._ranges.get(self._model or "", {})
-        self.bench.setVisible(bool(ranges))
-        self.bench.setEnabled(True)
-        self.bench.setText("Start benchmark")
-        self.bench.setToolTip(
-            "Run the model with each value of the shaded ranges (every combination) and put the fastest at "
-            "generating tokens in their place. Each test loads the model through the orchestrator, warms it up, "
-            "then measures until the speed settles."
-        )
-
-    def _start_bench(self) -> None:
-        model = self._model
-        if model is None:
-            return
-        self._collect()
-        own = self.presets.sections.get(model, "")
-        ranges = {}
-        for key in list(self._ranges.get(model, {})):
-            text = B.value_of(own, key)
-            if text is None:  # its line was deleted
-                self._ranges[model].pop(key)
-                continue
-            ranges[key] = B.parse_values(text)
-        self._shade()
-        self._update_bench()
-        combos = B.combinations(ranges) if ranges else []
-        if len(combos) < 2:
-            QMessageBox.information(self, "Benchmark", "Give a range at least two values to compare.")
-            return
-        if len(combos) > B.MAX_TESTS:
-            QMessageBox.warning(self, "Benchmark", f"{len(combos)} combinations is too many (at most {B.MAX_TESTS}).")
-            return
-        if self.orch is None:
-            QMessageBox.warning(self, "Benchmark", "Benchmarks run through the orchestrator; it is not running.")
-            return
-        answer = QMessageBox.question(
-            self, "Benchmark",
-            f"Run {len(combos)} tests of <b>{html.escape(model)}</b>?<br><br>Each one loads the model with one "
-            "combination of values (other services may be unloaded to make room), warms it up and generates "
-            "until its speed settles: about a minute or more per test. Saving is off while it runs.",
-        )
-        if answer != QMessageBox.Yes:
-            return
-        try:
-            self.store.bench_start(model, self.defaults.toPlainText(), own, combos)
-        except StoreError as e:
-            QMessageBox.warning(self, "Benchmark", str(e))
-            return
-        self._poll_bench()
-
-    def _bench_done(self, model: str, results: list, stopped: bool, error: str) -> None:
-        table = "<br>".join(
-            html.escape(f"{B.describe(r.values)}: " + (f"{r.speed:.2f} tokens/s" if r.speed is not None else
-                                                     f"failed ({r.error})"))
-            for r in results
-        )
-        winner = B.best(results)
-        if error:
-            self._flash(f"Benchmark of {model} failed: {error}", FAILED_COLOR, table)
-        elif stopped:
-            self._flash(f"Benchmark of {model} stopped; the values were left as they are.", FAILED_COLOR, table)
-        elif winner is None:
-            first = next((r.error for r in results if r.error), "")
-            self._flash(f"Benchmark of {model}: every test failed ({first}).", FAILED_COLOR, table)
-        else:
-            if self._model == model:
-                self._hide_preview()
-            for key, value in winner.values.items():
-                self._set_value(model, key, value)
-            self._ranges.pop(model, None)
-            self._flash(
-                f"Benchmark of {model}: fastest with {B.describe(winner.values)} at {winner.speed:.1f} tokens/s "
-                "(put in its settings; not saved yet).", SAVED_COLOR, table,
-            )
-            for i in range(self.models.count()):
-                if self.models.item(i).data(Qt.UserRole) == model:
-                    self._style_item(self.models.item(i))
-        self._shade()
-        self._update_bench()
-
-    def _flash(self, text: str, color: str, tooltip: str = "") -> None:
+    def flash(self, text: str, color: str, tooltip: str = "") -> None:
         self.hint.setText(f'<span style="color:{color}"><b>{html.escape(text)}</b></span>')
         self.hint.setToolTip(f"<p style='white-space:nowrap'>{tooltip}</p>" if tooltip else "")
         self._hint_timer.start(BENCH_DONE_MS)
 
     # ----- saving -----------------------------------------------------------------------
 
-    def _collect(self) -> None:
-        self._hide_preview()
-        self.presets.sections[P.DEFAULTS] = self.defaults.toPlainText()
-
     def has_changes(self) -> bool:
-        self._collect()
-        return P.Presets(self.presets.header, self._without_ranges(self.presets.sections)).dumps() != self._saved
+        return self.doc.has_changes()
 
     def save(self) -> bool:
         if self.benchmark_running():
@@ -725,21 +526,17 @@ class PresetsTab(QWidget):
                 f"A benchmark of {self.benchmark_model()} is running. Stop it, or save once it has finished.",
             )
             return False
-        self._collect()
-        shown = self.presets.sections
-        self.presets.sections = self._without_ranges(shown)  # what is written: ranges as they were
-        if problems := self._problems():
-            self.presets.sections = shown
+        self.hide_preview()
+        written = self.doc.to_save()  # each benchmark range as the value it had
+        if problems := self._problems(written):
             QMessageBox.warning(self, "Save presets", "Not saved:\n\n" + "\n".join(problems))
             return False
         try:
-            note = self._write()
+            note = self._write(written)
         except (StoreError, OSError) as e:
-            self.presets.sections = shown
             QMessageBox.warning(self, "Save presets", str(e))
             return False
-        self._saved = self.presets.dumps()
-        self.presets.sections = {**self.presets.sections, **{m: shown[m] for m in self._ranges if m in shown}}
+        self.doc.mark_saved(written)
         self._after_save()
         self._show_saved(note)
         return True

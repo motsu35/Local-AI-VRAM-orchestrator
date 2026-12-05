@@ -53,7 +53,7 @@ def test_the_real_client_offers_the_whole_view_and_every_call(client):
 
 
 def test_the_tests_stand_in_offers_the_whole_view():
-    missing = sorted(n for n in view_members() if not hasattr(fake_view(), n))
+    missing = sorted(n for n in view_members() | set(control.CALLS) if not hasattr(fake_view(), n))
     assert not missing
 
 

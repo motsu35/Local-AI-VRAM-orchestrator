@@ -57,10 +57,19 @@ def fake_view(**over) -> SimpleNamespace:
         drain_events=lambda: [], service_configs=lambda: [], store=None, apply_config=lambda config: None,
         rss=lambda pids: 0, log_file=lambda sid: None,
     )
+    for name in control.CALLS:  # every API call: there, but not part of the test unless it sets it
+        ns.__dict__.setdefault(name, _not_in_test(name))
     ns.__dict__.update(over)
     if ns.store is None:
         ns.store = view_stores(SimpleNamespace(config=ns.config, adapters={}))
     return ns
+
+
+def _not_in_test(name: str):
+    def call(*args):
+        raise control.RpcError(f"{name} is not part of this test")
+
+    return call
 
 
 class _Caller:

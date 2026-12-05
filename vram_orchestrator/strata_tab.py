@@ -10,9 +10,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QLabel, QStyle, QToolTip, QWidget
 
-from . import benchmark as B
 from . import strata_presets as S
-from .presets import DEFAULTS
 from .presets_store import judge_strata
 from .presets_tab import PresetsTab
 
@@ -119,26 +117,15 @@ class StrataPresetsTab(PresetsTab):
     def _render(self, key: str, value: str) -> str:
         return S.render(key, value)
 
-    def _problems(self) -> list[str]:
-        return S.problems(self.presets)
+    def _problems(self, written) -> list[str]:
+        return S.problems(written)
 
     def _after_save(self) -> None:
-        ranges = {m: self.presets.sections[m] for m in self._ranges if m in self.presets.sections}
-        self._reload_sections()
-        for model, body in ranges.items():  # the ranges stay in the text until benchmarked
-            for key in self._ranges[model]:
-                if (text := B.value_of(body, key)) is not None:
-                    self._set_value(model, key, text)
-
-    def _reload_sections(self) -> None:
-        """Show the profiles as written (normalised lines, defaults no longer listed as own)."""
-        data = self.store.load()
-        for name, body in data["sections"].items():
-            if name != DEFAULTS:
-                self.presets.sections[name] = body
-        self._saved = self.presets.dumps()
-        item = self.models.currentItem()
-        if item is not None:
-            self._select(item, None)
+        """Show the profiles as written (normalised lines, defaults no longer listed as own); the
+        benchmark ranges stay in the text until benchmarked."""
+        self.doc.take_written(self.store.load()["sections"])
+        if self.models.currentItem() is not None:
+            self._edit(self._model)
+            self.shade()
         for i in range(self.models.count()):
             self._style_item(self.models.item(i))

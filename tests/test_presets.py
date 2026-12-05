@@ -130,7 +130,7 @@ def test_preview_is_a_toggle_that_keyboard_selection_keeps(tmp_path, qapp):
     QTest.keyClick(tab.override, Qt.Key_Tab)
     assert tab.preview.isChecked() and tab.override.toPlainText() == composite
     assert tab.override.textCursor().selectedText().replace(" ", "\n") == composite
-    assert P.Presets.parse(tab.presets.dumps()).sections["Big-Model"] == "ctx-size = 8192"
+    assert tab.doc.to_save().sections["Big-Model"] == "ctx-size = 8192"
 
     # Clicking again turns it off.
     tab.preview.click()

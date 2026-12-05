@@ -200,7 +200,7 @@ def test_tab_keeps_unsaved_edits_and_says_so(tab):
 
 
 def test_tab_ignores_changes_while_benchmarking(tab):
-    tab._bench = {"model": "A", "finished": False, "stopping": False}
+    tab.benchmark.state = {"model": "A", "finished": False, "stopping": False}
     tab.ini.write_text("version = 1\n\n[*]\nctx-size = 1\n")
     changed(tab)
     assert tab.defaults.toPlainText() == "ctx-size = 4096"

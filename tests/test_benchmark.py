@@ -452,7 +452,7 @@ def test_range_is_typed_in_shaded_and_saved_as_it_was(tab, qapp):
     assert not tab.bench.isVisibleTo(tab)
 
     tab.answers["text"] = "0.0, 0.1,0.05"
-    tab._ask_range("min-p")
+    tab.benchmark.ask_range("min-p")
     assert tab.override.toPlainText() == "min-p = 0.0,0.1,0.05\ntop-k = 40"
     assert "min-p" in tab.override.shaded and tab.bench.isVisibleTo(tab) and tab.bench.text() == "Start benchmark"
     texts, _menu = menu_texts(tab, 0)
@@ -471,7 +471,7 @@ def test_range_is_typed_in_shaded_and_saved_as_it_was(tab, qapp):
     tab.models.setCurrentRow(0)
     assert "min-p" in tab.override.shaded and tab.bench.isVisibleTo(tab)
 
-    tab._remove_range("min-p")
+    tab.benchmark.remove_range("min-p")
     assert tab.override.toPlainText() == "min-p = 0.05\ntop-k = 40" and not tab.override.shaded
     assert not tab.bench.isVisibleTo(tab)
 
@@ -481,17 +481,17 @@ def test_benchmark_puts_the_fastest_values_in(tab, qapp, monkeypatch):
     backend = FakeBackend(gate)
     monkeypatch.setattr(server_store(tab), "backend", lambda model, defaults, own: backend)
     tab.answers["text"] = "0.0,0.2,0.1"
-    tab._ask_range("min-p")
+    tab.benchmark.ask_range("min-p")
     tab.answers["text"] = "40,20"
-    tab._ask_range("top-k")
+    tab.benchmark.ask_range("top-k")
     tab.bench.click()
 
-    assert tab._bench is not None and tab.bench.text() == "Stop benchmark - 0% (0/6 tests done)"
+    assert tab.benchmark.state is not None and tab.bench.text() == "Stop benchmark - 0% (0/6 tests done)"
     assert not tab.save() and "is running" in tab.messages[-1]  # no saving while it runs
     texts, _menu = menu_texts(tab, 0)
     assert texts[0] == ("Benchmark value range…", False)
     gate.set()
-    wait_for(lambda: tab._bench is None, qapp)
+    wait_for(lambda: tab.benchmark.state is None, qapp)
 
     assert tab.override.toPlainText() == "min-p = 0.2\ntop-k = 40"  # 10 + 20 + 40: the fastest
     assert not tab.override.shaded and not tab.bench.isVisibleTo(tab) and backend.ended
@@ -505,25 +505,25 @@ def test_progress_text_and_stop(tab, qapp, monkeypatch):
     backend = FakeBackend(gate)
     monkeypatch.setattr(server_store(tab), "backend", lambda model, defaults, own: backend)
     tab.answers["text"] = "0.0,0.2,0.1,0.3"
-    tab._ask_range("min-p")
+    tab.benchmark.ask_range("min-p")
     tab.bench.click()
     server_store(tab)._job._progress(1, 0.5)
-    tab._poll_bench()
+    tab.benchmark.poll()
     assert tab.bench.text() == "Stop benchmark - 37% (1/4 tests done)"
     tab.bench.click()
     assert tab.bench.text() == "Stopping benchmark…" and not tab.bench.isEnabled()
     assert tab.save()  # stopping: saving is fine again
     gate.set()
-    wait_for(lambda: tab._bench is None, qapp)
+    wait_for(lambda: tab.benchmark.state is None, qapp)
     assert "stopped" in tab.hint.text() and tab.override.toPlainText().startswith("min-p = 0.0,0.2,0.1,0.3")
     assert tab.bench.text() == "Start benchmark" and tab.bench.isVisibleTo(tab)
 
 
 def test_one_value_is_not_a_benchmark(tab, qapp):
     tab.answers["text"] = "0.3"
-    tab._ask_range("min-p")
+    tab.benchmark.ask_range("min-p")
     tab.bench.click()
-    assert tab._bench is None and "at least two values" in tab.messages[-1]
+    assert tab.benchmark.state is None and "at least two values" in tab.messages[-1]
 
 
 def test_stale_bench_sections_are_dropped(tmp_path, qapp):
@@ -556,12 +556,12 @@ def test_strata_tab_saves_the_value_a_range_replaced(tmp_path, qapp, monkeypatch
     tab = StrataPresetsTab(Config(general=GlobalConfig(), services=[svc]))
     tab.models.setCurrentRow(0)
     assert tab.override.toPlainText() == "--tail-skip = 6"
-    tab._ask_range("--tail-skip")
+    tab.benchmark.ask_range("--tail-skip")
     tab.defaults.setPlainText("sampling.top_k = 20")
     assert tab.save()
     cfg = json.loads(profile.read_text())
     assert cfg["args"][-2:] == ["--tail-skip", "6"] and cfg["sampling"] == {"top_k": 20}
     assert tab.override.toPlainText() == "--tail-skip = 2,4,6,8" and "--tail-skip" in tab.override.shaded
     assert not tab.has_changes()
-    backend = tab.store.backend("m", tab.defaults.toPlainText(), tab.presets.sections["m"])
+    backend = tab.store.backend("m", tab.defaults.toPlainText(), tab.doc.section("m"))
     assert isinstance(backend, B.StrataBackend) and backend.profile == profile
