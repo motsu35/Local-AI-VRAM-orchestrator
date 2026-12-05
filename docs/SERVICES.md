@@ -1,13 +1,57 @@
-# Service options
+# Services and settings
+
+## Tray menu
+
+![Tray menu](images/tray_menu.png)
+
+The tray icon's VRAM gauge fills as the card does (amber while a request waits for memory, green
+with a model loaded). Its menu shows VRAM in use, any request waiting for memory, and every service
+with its state and the VRAM it holds (`· 0.4 GB, no model` when it keeps memory without a model).
+While a tool generates, a grey line under it shows its speed, ETA and context.
+
+Each service's submenu has **Open in browser**, **Start** / **Restart** / **Stop** (**Force stop**
+appears if it hangs), **Unload model** (after the current job), **Force unload**, **Force load**
+(pick a model for llama.cpp and PolyStrata; for the image tools the next load jumps the queue) and
+**Show log** (see [Logs](LOGS.md#show-log)).
+
+## Services tab
+
+![Services](images/settings_services.png)
+
+Each service has:
+
+| Setting | What |
+|---|---|
+| Name, ID | The ID is what the plugins and the Open WebUI filter use |
+| Type | llama.cpp (router mode), PolyStrata, ComfyUI, InvokeAI, Forge / Forge Neo, or Generic (start, stop and logs only) |
+| Command, Working directory, Environment | How it starts. `~`, `${VARIABLES}` and `${PATH}`-style values are expanded (see [Installing](INSTALL.md#configuration-files)) |
+| URL | Where its API answers; the orchestrator polls it |
+| Start on demand at | See below |
+| Idle timeout | Seconds without work before its model is unloaded (or, on demand, the service stopped) |
+| Start together with the orchestrator | Autostart |
+| Auto switch to integrated GPU when started | See [Compositing GPU](GPU.md#compositing-gpu) |
+
+↑ / ↓ set the order in the tray menu. Any program can be a **Generic** service; a tool whose model
+loads should be gated needs a plugin (see [Adding a tool](../ADDING_A_TOOL.md)).
+
+## General tab
+
+![General](images/settings_general.png)
+
+Start on login, stopping services on quit, [compositing GPU switching](GPU.md#compositing-gpu),
+speed as seconds per step, full console logs, the **VRAM safety margin** (kept free on top of every
+request), **Stop line-skipping after** (see [the queue](HOW_IT_WORKS.md#the-queue)), when to warn
+about a service that does not stop, the plugin API's port, the GPU, and the
+[log viewer](LOGS.md#show-log).
 
 ## Start on demand
 
 A service with **Start on demand at** set (`listen` in `config.toml`) is socket-activated. The
 orchestrator listens on that address (`127.0.0.1:3000`, or just `3000`, for this machine only;
 `0.0.0.0:3000` for every machine that can reach it); the first connection starts the service on
-its internal port (`url`), and traffic is forwarded both ways. It is stopped after `idle_timeout` seconds
-without traffic. Clients keep using the old ports. This works for any TCP protocol, including
-HTTP, websockets and MCP.
+its internal port (`url`), and traffic is forwarded both ways. It is stopped after `idle_timeout`
+seconds without traffic. Clients keep using the old ports. This works for any TCP protocol,
+including HTTP, websockets and MCP.
 
 Example, Playwright: the orchestrator listens on `:3000` (websocket) and `:8931` (MCP) and starts
 it on 13000 / 18931. A cold start takes about a second, since npx serves from its cache.
@@ -15,19 +59,7 @@ it on 13000 / 18931. A cold start takes about a second, since npx serves from it
 For a memory-managed tool this is also the only way to free the CUDA context it keeps after
 unloading (ComfyUI about 0.4 GB), at the cost of its start-up time on the next use.
 
-## Compositing GPU
+## Tables
 
-With kwin-gpuswitch installed (`kwin-gpu` on `PATH`), the tray menu shows
-which GPU KWin composites on; hover over it to switch. Compositing on the integrated GPU frees the
-VRAM that KWin holds on the discrete card.
-
-To switch automatically, turn on **Auto switch compositing GPU** (General tab), then tick **Auto
-switch to integrated GPU when started** for each service that should trigger it:
-
-- When the first of those services starts, compositing moves to the integrated GPU, even if the
-  service loads no model. It moves back once all of them have stopped.
-- Only those changes trigger a switch: starting the orchestrator, or a manual switch, leaves the
-  current GPU alone. Turning the General option off disables automatic switching without clearing
-  the per-service boxes.
-- Quitting leaves the compositing GPU as it is. To move it back to the discrete GPU when quitting
-  stops those services, tick **Auto switch to dedicated GPU on VRAM Orchestrator exit**.
+In every table, double-click a cell to select and copy its text, and right-click for **Copy value**
+or **Copy row as JSON**.

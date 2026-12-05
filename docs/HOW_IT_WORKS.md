@@ -69,29 +69,22 @@ socket from another machine takes an SSH login as its user.
 
 ## Logs
 
-`state/logs/<service>.log` (tray → **Show log**) keeps only:
-
-- when the service started and stopped (and its exit code), and its "listening on …" lines
-- errors, with the whole traceback
-- whether its model loads are gated: logged once, and again only when that changes, for example
-  when the orchestrator was unreachable or a model loaded without asking
-
-The full console output goes to `state/logs/raw/<service>.out`, emptied each time the service
-starts and once it passes 16 MB. **Write the full console output of services to their logs**
-(General tab) writes every line to the log again, for debugging.
+Each service's console output goes to `state/logs/raw/<service>.out`; a consolidated log of what
+matters (start and stop, errors with tracebacks, gating changes) to `state/logs/<service>.log`.
+Both are in the Logs tab: see [Logs](LOGS.md).
 
 ## Files
 
 | Path | What |
 |---|---|
-| `run_orchestrator.sh` | Launcher (also used by the start-menu entry) |
+| `run_orchestrator.sh` | Launcher: the tray app, `--headless`, `--remote USER@HOST`, `--uninstall` |
 | `config.toml` | This machine's settings and services, copied from `config.example.toml` on first start; edit via **Settings…** (not in git) |
 | `config.example.toml` | The example setup, for the folder layout in the README (paths use `${VRAM_ORCH_ROOT}` / `${VRAM_ORCH_APP}`) |
 | `llama-presets.ini` | llama-server model presets, copied from `llama-presets.example.ini` on first start; edit in Settings → llama.cpp presets (not in git) |
 | `strata-presets.ini` | Defaults for PolyStrata's profiles, copied from `strata-presets.example.ini` on first start; edit in Settings → Strata presets (not in git) |
-| `state/` | Logs, raw console output, measured model sizes, profiler captures; readable only by you (not in git) |
-| `plugins/` | Tool plugins, the PolyStrata launcher, the Open WebUI filter, `install_plugins.sh` |
-| `vram_orchestrator/` | The tray app: scheduler, GPU monitor, process manager, adapters, API, GUI |
+| `state/` | Logs, raw console output, measured model sizes, profiler captures, copies of a remote orchestrator's logs; readable only by you (not in git) |
+| `plugins/` | Tool plugins, the PolyStrata launcher, the Open WebUI filter, `install_plugins.sh` (and its answers, `.install.conf`, not in git) |
+| `vram_orchestrator/` | The app: scheduler, GPU monitor, process manager, adapters, APIs, GUI, uninstaller |
 | `helpers/` | The GPU counter helper (the only code that runs as root) and its install script (see [Profiling](PROFILING.md#gpu-counters)); the headless systemd unit and its install script (see [Headless](HEADLESS.md)) |
 | `tests/` | pytest suite |
 | `docs/` | This documentation, its screenshots and `make_screenshots.py` |

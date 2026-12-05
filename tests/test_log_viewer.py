@@ -165,3 +165,20 @@ def test_repeated_lines_are_shown_once(qapp, tmp_path):
         "[2026-12-04 10:00:01] WARNING: no API key", "    ↳ repeated 2 more times", "[2026-12-04 10:00:04] started"]
     tab.repeats.setChecked(False)
     assert len(tab.text.toPlainText().splitlines()) == 4
+
+
+def test_repeated_lines_collapse_in_all_logs_too(qapp, tmp_path):
+    from vram_orchestrator import logs
+    from vram_orchestrator.logs_tab import LogsTab
+
+    log = tmp_path / "x.log"
+    log.write_text("".join(f"[2026-12-04 10:00:0{i}] WARNI [env] no key\n" for i in range(3)))
+    orch = SimpleNamespace(procs={"x": SimpleNamespace(cfg=SimpleNamespace(name="X"), log_path=log,
+                                                       log=SimpleNamespace(raw_path=tmp_path / "x.out"))})
+    orch.log_sources = lambda: logs.sources(orch)
+    orch.read_logs = lambda reqs: logs.read_logs(orch, reqs, tmp_path)
+    (tmp_path / "orchestrator.log").write_text("2026-12-04 10:00:05,000 INFO a: later\n")
+    tab = LogsTab(orch)
+    tab.sources.setCurrentRow(tab.sources.count() - 1)  # All logs
+    lines = tab.text.toPlainText().splitlines()
+    assert len(lines) == 3 and lines[1] == "    ↳ repeated 2 more times" and lines[2].startswith("VRAM Orchestrator")

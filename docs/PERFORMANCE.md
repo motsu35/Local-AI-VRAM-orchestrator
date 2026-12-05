@@ -1,5 +1,16 @@
 # Performance
 
+**Settings → Performance** has two views: **Requests**, for what is running now and the last
+requests, and **Timeline**, for what each tool was doing moment by moment, and what held it up. The
+[CUDA profiler and GPU counters](PROFILING.md) sit under the timeline.
+
+## Requests
+
+![Performance → Requests](images/performance_requests.png)
+
+What each service is running now (model, VRAM, system RAM, context, speed, ETA) and the last 50
+requests (when, which service and model, speed, time, tokens or steps, context).
+
 ## Where the speeds come from
 
 The tools' own console output, so this needs no changes to the tools. Only services the

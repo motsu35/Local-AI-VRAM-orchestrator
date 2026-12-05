@@ -349,6 +349,45 @@ ORCH.profiler = SimpleNamespace(
     available=True, state="idle", recording=None, message="", version=1, captures={"llama": TRACE},
     attached=lambda sid: True, wanted=lambda sid: sid == "llama", auto="llama", _auto_started=False,
 )
+# Logs: made-up consolidated logs, for the Logs tab
+from vram_orchestrator import logs as logs_mod  # noqa: E402
+
+LOG_DIR_DEMO = demo / "logs"
+(LOG_DIR_DEMO / "raw").mkdir(parents=True, exist_ok=True)
+for _svc in SERVICES:
+    ORCH.procs[_svc.id].log_path = LOG_DIR_DEMO / f"{_svc.id}.log"
+    ORCH.procs[_svc.id].log = SimpleNamespace(raw_path=LOG_DIR_DEMO / "raw" / f"{_svc.id}.out")
+(demo / "orchestrator.log").write_text(
+    "2026-12-04 21:02:11,204 INFO vram_orchestrator.api: API listening on http://127.0.0.1:9555\n"
+    "2026-12-04 21:02:11,310 INFO vram_orchestrator.processes: Starting llama.cpp\n"
+    "2026-12-04 21:06:40,118 INFO vram_orchestrator.scheduler: comfyui waits for 9.1 GB; unloading llama (idle)\n"
+    "2026-12-04 21:06:43,902 INFO vram_orchestrator.orchestrator: Loading on ComfyUI granted\n"
+)
+(LOG_DIR_DEMO / "llama.log").write_text(
+    "[2026-12-04 21:02:11] ===== starting: llama-server --models-dir models --models-preset llama-presets.ini\n"
+    "[2026-12-04 21:02:12] 0.00.744.520 W srv  server_setup: security: no API key is set\n"
+    "[2026-12-04 21:02:12] 0.00.779.628 I srv  server_on_li: listening on http://127.0.0.1:8081\n"
+    "[2026-12-04 21:03:05] [vram-orchestrator] model loads are gated (Open WebUI filter)\n"
+    "[2026-12-04 21:06:41] 0.04.29.112 I srv  unload: model Qwen3-30B-A3B-Q4_K_M unloaded\n"
+)
+(LOG_DIR_DEMO / "comfyui.log").write_text(
+    "[2026-12-04 21:04:02] ===== starting: venv/bin/python main.py --listen 127.0.0.1 --port 8188\n"
+    "[2026-12-04 21:04:09] To see the GUI go to: http://127.0.0.1:8188\n"
+    "[2026-12-04 21:04:09] [vram-orchestrator] model loads are gated as service comfyui\n"
+    "[2026-12-04 21:05:30] !!! Exception during processing !!! Allocation on device\n"
+    "[2026-12-04 21:05:30] Traceback (most recent call last):\n"
+    "[2026-12-04 21:05:30]   File \"execution.py\", line 496, in execute\n"
+    "[2026-12-04 21:05:30]     output_data = get_output_data(obj, input_data_all)\n"
+    "[2026-12-04 21:05:30] torch.OutOfMemoryError: Allocation on device (custom node outside the orchestrator)\n"
+)
+(LOG_DIR_DEMO / "openwebui.log").write_text(
+    "[2026-12-04 21:02:14] ===== starting: uvx --python 3.11 open-webui@0.6.36 serve\n"
+    + "".join(f"[2026-12-04 21:02:{s:02d}] WARNI [open_webui.env] CORS_ALLOW_ORIGIN IS SET TO '*'\n" for s in (20, 21, 22, 23))
+    + "[2026-12-04 21:02:31] INFO:     Uvicorn running on http://127.0.0.1:8080\n"
+)
+ORCH.log_sources = lambda: logs_mod.sources(ORCH)
+ORCH.read_logs = lambda reqs: logs_mod.read_logs(ORCH, reqs, demo)
+
 counters = gc.GpuCounters(ORCH, command=["true"])
 counters.captures = [COUNTERS]
 counters.state = "ready"
@@ -437,6 +476,12 @@ def shoot_settings() -> None:
     dlg.resize(1100, 500)
     show("GPU processes")
     save(dlg, "gpu_processes.png")
+
+    show("Logs")
+    dlg.resize(1250, 560)
+    dlg.logs_tab.select_source(logs_mod.ORCHESTRATOR)
+    dlg.logs_tab.sources.setCurrentRow(dlg.logs_tab.sources.count() - 1)  # All logs
+    save(dlg, "logs.png")
 
     dlg.resize(1400, 900)
     show("Performance")

@@ -240,7 +240,8 @@ class LogsTab(QWidget):
             if not self.repeats.isChecked():
                 out.append(entry)
                 continue
-            key = logs.without_time(entry[2])
+            name, sep, line = entry[2].partition(" │ ")  # All logs: the service column first
+            key = name + sep + logs.without_time(line) if sep else logs.without_time(entry[2])
             if self._run is not None and self._run[0] == key:
                 self._run = (key, entry[1], self._run[2] + 1)
                 continue

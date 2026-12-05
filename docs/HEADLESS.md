@@ -39,7 +39,7 @@ lingering so it starts at boot and keeps running when you log out (if that needs
   quitting" does not apply.
 - Without systemd: `./run_orchestrator.sh --headless` in a terminal or tmux does the same.
 - To uninstall: `./run_orchestrator.sh --headless --uninstall` stops and removes the systemd service
-  (see the README's [Uninstalling](../README.md#uninstalling)).
+  (see [Installing → Uninstalling](INSTALL.md#uninstalling)).
 
 ## On the desktop
 
@@ -67,7 +67,8 @@ The connection is SSH with your key, and nothing else:
 ### What works remotely
 
 Everything that is about the VM: the tray's service menu (start, stop, restart, unload, force load,
-Show log, which copies the log over), Settings → General / Services (saved to the VM's
+Show log, which opens the Logs tab, or your log viewer with a copy of the log), Settings → General /
+Services (saved to the VM's
 `config.toml` and applied at once), llama.cpp / Strata presets (with Model info, hover help,
 unknown-key marking and benchmarks, all run on the VM), GPU processes, Performance (requests,
 timeline, bottleneck, CUDA trace), Logs (read from the VM a piece at a time).

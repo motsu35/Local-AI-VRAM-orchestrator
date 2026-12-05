@@ -173,13 +173,14 @@ Add `tests/test_<kind>.py`. Tests must run without a GPU and without the real to
 
 ## 6. Documentation
 
-- `README.md`: mention the tool in the opening paragraph's list of supported tools, and add any
-  install step to **Installation**.
+- `README.md`: add the tool to the list of supported tools at the top. Keep the README a short
+  overview; details go in `docs/`.
+- `docs/INSTALL.md`: any install step (and the plugin installer's question, if it has one).
 - `docs/HOW_IT_WORKS.md`: add a row to the **Plugins** table.
 - `docs/PERFORMANCE.md`: add a row to the speeds table if you wrote a speed parser.
 - If the tool has quirks (special launch flags, settings to leave unset, what Force unload
-  does), add a short `docs/<TOOL>.md` like `docs/POLYSTRATA.md` and link it from the README's
-  **More documentation** list.
+  does), add a short `docs/<TOOL>.md` like `docs/POLYSTRATA.md` and add it to the README's
+  documentation table.
 
 ## 7. Checklist before you finish
 
@@ -192,7 +193,7 @@ Add `tests/test_<kind>.py`. Tests must run without a GPU and without the real to
 - [ ] README and docs updated
 - [ ] No changes to `config.toml`, `state/` or other machine-specific files unless the user asked
 - [ ] Tell the user how to add the service in Settings → Services (kind, command, URL, idle
-      timeout) and how to check it works: the tool's log should show "gating model loads", and
+      timeout) and how to check it works: the tool's log should show "model loads are gated", and
       `curl 127.0.0.1:9555/v1/status` should list the service.
 
 ## Things not to do
