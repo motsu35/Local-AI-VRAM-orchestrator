@@ -186,7 +186,7 @@ SAMPLES = build_samples()
 
 
 class DemoTimeline:
-    limits = Limits(vram=12 * GB, ram=64 * GB, power=350)
+    limits = Limits(vram=12 * GB, ram=64 * GB, power=350, pcie=16 * 1969e6, disk=4 * 1969e6, gpu_clock=2160)
     hold = False
     held = False
     samples = SAMPLES

@@ -68,6 +68,25 @@ weights streamed in).
 NVML averages utilization over up to a second, so the 1 s view shows when something happens more
 than how much.
 
+The top of the graph is the most the machine can do for that measure, read from the hardware, so
+the same height means the same share whichever measure is shown: a PCIe line at half height is half
+of what the link can carry.
+
+| Measure | Top of the graph |
+|---|---|
+| GPU compute, GPU memory bandwidth, CPU compute | 100% (CPU: every core busy) |
+| VRAM, System RAM | the card's memory, the PC's memory |
+| PCIe host → GPU, GPU → host | the GPU's link at its top generation and width (NVML), each way |
+| Disk read | the fastest disk's interface: an NVMe drive's PCIe link, a SATA drive's link speed |
+| GPU power | the card's enforced power limit |
+| GPU counters | 100%; the clock, the card's highest graphics clock |
+
+A reading above the top (a power spike past the limit, a noisy sample) raises the top to it rather
+than being cut off. Where the maximum cannot be read (a virtual disk in a VM, for example), the top
+is the highest reading shown instead; hover over the dashed line's colour in the key to see which.
+NVML's GPU memory bandwidth is the share of time VRAM was busy, not of its peak bytes per second;
+the GPU counters' **VRAM read bandwidth** is the share of peak.
+
 ### Bottleneck
 
 While something holds the work up, **Bottleneck: …** appears next to **Vertical axis**, and those

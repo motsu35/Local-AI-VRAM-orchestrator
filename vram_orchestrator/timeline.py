@@ -17,6 +17,7 @@ import time
 from bisect import bisect_left
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import psutil
 
@@ -174,13 +175,18 @@ class Sample:
 
 @dataclass
 class Limits:
-    """Fixed axis ranges: the GPU's memory and power limit, the PC's RAM."""
+    """What this machine can do at most, read from the hardware: the top of the vertical axis for
+    each measure (0: not known), so that a graph at half height means half of what is possible."""
 
-    vram: float = 0.0
-    ram: float = 0.0
-    power: float = 0.0
-    pcie: float = 0.0  # bytes/s each way at the link's top generation and width (0: unknown)
+    vram: float = 0.0  # bytes: the card's memory
+    ram: float = 0.0  # bytes: the PC's memory
+    power: float = 0.0  # W: the card's enforced power limit
+    pcie: float = 0.0  # bytes/s each way, at the link's top generation and width
+    disk: float = 0.0  # bytes/s: the fastest disk's interface (NVMe's PCIe link, SATA's link speed)
+    gpu_clock: float = 0.0  # MHz: the card's highest graphics clock
     cpu_full: float = 100.0  # system CPU % with every physical core busy (50 with 2-way SMT)
+    # What each top is, in words, for the graph's key: measure key -> "PCIe 4.0 ×16"
+    notes: dict = field(default_factory=dict)
 
 
 # ----- bottlenecks ----------------------------------------------------------------------
@@ -339,26 +345,102 @@ def nice_ceiling(x: float) -> float:
     return 10 * exp
 
 
-def axis_max(metric: Metric, samples: list[Sample], limits: Limits) -> float:
-    """Top of the vertical axis for a metric over the visible samples."""
-    if metric.unit == "%":
+def limit_of(key: str, limits: Limits) -> float:
+    """The most this machine can do for a measure (0: not known)."""
+    if key in ("gpu", "gpu_bw", "cpu"):
         return 100.0
-    if metric.key == "vram" and limits.vram:
-        return limits.vram
-    if metric.key == "ram" and limits.ram:
-        return limits.ram
-    if metric.key == "power" and limits.power:
-        return limits.power
-    floor = {"bytes/s": 64 * MB, "W": 100.0, "bytes": 1024 * MB}.get(metric.unit, 1.0)
-    peak = floor
+    return {"vram": limits.vram, "ram": limits.ram, "power": limits.power, "pcie_rx": limits.pcie,
+            "pcie_tx": limits.pcie, "disk": limits.disk}.get(key, 0.0)
+
+
+def peak_of(metric: Metric, samples: list[Sample]) -> float:
+    peak = 0.0
     for s in samples:
         stacked = sum(v.values.get(metric.key, 0.0) for v in s.services.values())
         peak = max(peak, stacked, s.system.get(metric.key, 0.0))
-    peak *= 1.1
+    return peak
+
+
+def axis_max(metric: Metric, samples: list[Sample], limits: Limits) -> float:
+    """Top of the vertical axis: the most this machine can do (so a line at half height is half of
+    that), and only when that is not known, the highest reading shown. A reading above the limit
+    (a power spike, a noisy sample) raises the top to it rather than being cut off."""
+    peak = peak_of(metric, samples)
+    if metric.unit == "%":
+        return 100.0
+    if limit := limit_of(metric.key, limits):
+        return limit if peak <= limit else peak * 1.02
+    floor = {"bytes/s": 64 * MB, "W": 100.0, "bytes": 1024 * MB}.get(metric.unit, 1.0)
+    peak = max(peak, floor) * 1.1
     if metric.unit in ("bytes", "bytes/s"):  # round in MB or GB, so the labels come out even
         size = 1024**3 if peak >= 1024**3 else MB
         return nice_ceiling(peak / size) * size
     return nice_ceiling(peak)
+
+
+def axis_note(metric: Metric, limits: Limits) -> str:
+    """What the top of the axis is, in words."""
+    if metric.unit == "%":
+        return "100%"
+    if limit := limit_of(metric.key, limits):
+        what = limits.notes.get(metric.key, "")
+        return format_value(metric, limit) + (f": {what}" if what else "")
+    return "the highest reading shown (this machine's maximum could not be read)"
+
+
+# Bytes/s per lane of each PCIe generation (after line coding), by its transfer rate in GT/s.
+_PCIE_GTS = {2.5: 250e6, 5.0: 500e6, 8.0: 984.6e6, 16.0: 1969e6, 32.0: 3938e6, 64.0: 7563e6}
+_PCIE_GEN = {2.5: "1.0", 5.0: "2.0", 8.0: "3.0", 16.0: "4.0", 32.0: "5.0", 64.0: "6.0"}
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
+
+
+def disk_interface(name: str, sys_block: Path = Path("/sys/block"),
+                   ata_links: Path = Path("/sys/class/ata_link")) -> tuple[float, str]:
+    """(bytes/s, description) of a disk's interface: an NVMe drive's PCIe link, a SATA drive's link
+    speed; (0, "") when the system does not say (virtual disks, USB)."""
+    device = sys_block / name / "device"
+    if name.startswith("nvme"):
+        pci = device / "device"  # the controller's PCI device
+        for prefix in ("current", "max"):
+            speed, width = _read(pci / f"{prefix}_link_speed"), _read(pci / f"{prefix}_link_width")
+            try:
+                gts, lanes = float(speed.split()[0]), int(width)
+            except (ValueError, IndexError):
+                continue
+            if gts in _PCIE_GTS and lanes:
+                return _PCIE_GTS[gts] * lanes, f"{name}, PCIe {_PCIE_GEN[gts]} ×{lanes}"
+        return 0.0, ""
+    try:
+        parts = device.resolve().parts
+    except OSError:
+        return 0.0, ""
+    port = next((p[3:] for p in parts if p.startswith("ata") and p[3:].isdigit()), None)
+    if port is None:
+        return 0.0, ""
+    for link in (ata_links / f"link{port}", *sorted(ata_links.glob(f"link{port}.*"))):
+        text = _read(link / "sata_spd")  # "6.0 Gbps"
+        try:
+            gbps = float(text.split()[0])
+        except (ValueError, IndexError):
+            continue
+        return gbps * 1e9 * 0.8 / 8, f"{name}, SATA {text}"  # 8b/10b line coding
+    return 0.0, ""
+
+
+def disk_limit(disks: set[str]) -> tuple[float, str]:
+    """The fastest disk's interface: a model is read from one disk at a time."""
+    best = (0.0, "")
+    for name in sorted(disks):
+        found = disk_interface(name)
+        if found[0] > best[0]:
+            best = found
+    return best
 
 
 def format_value(metric: Metric, value: float | None) -> str:
@@ -557,8 +639,23 @@ class TimelineRecorder:
                 gen = nv.nvmlDeviceGetMaxPcieLinkGeneration(gpu._handle)
                 width = nv.nvmlDeviceGetMaxPcieLinkWidth(gpu._handle)
                 self.limits.pcie = PCIE_LANE.get(gen, 0.0) * width
+                if self.limits.pcie:
+                    note = f"the GPU's link, PCIe {gen}.0 ×{width}"
+                    self.limits.notes.update(pcie_rx=note, pcie_tx=note)
             except nv.NVMLError:
                 pass
+            try:
+                self.limits.gpu_clock = float(nv.nvmlDeviceGetMaxClockInfo(gpu._handle, nv.NVML_CLOCK_GRAPHICS))
+            except nv.NVMLError:
+                pass
+            if self.limits.vram:
+                self.limits.notes["vram"] = "the card's memory"
+            if self.limits.power:
+                self.limits.notes["power"] = "the card's power limit"
+        self.limits.notes["ram"] = "this PC's memory"
+        self.limits.disk, disk_note = disk_limit(self._disks)
+        if self.limits.disk:
+            self.limits.notes["disk"] = f"the fastest disk's interface ({disk_note})"
         physical = psutil.cpu_count(logical=False) or self._ncpu
         self.limits.cpu_full = 100.0 * min(1.0, physical / self._ncpu)
         psutil.cpu_percent(None)  # start the system CPU counter

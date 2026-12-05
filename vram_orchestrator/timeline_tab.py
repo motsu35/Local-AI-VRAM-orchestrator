@@ -60,6 +60,7 @@ from .timeline import (
     Metric,
     Sample,
     axis_max,
+    axis_note,
     bottlenecks,
     format_value,
     nice_ceiling,
@@ -322,11 +323,16 @@ class TimelineGraph(QWidget):
         return [c for c in (gc.captures if gc else []) if c.end >= start and c.start <= end]
 
     def _counter_top(self, counter, start: float, end: float) -> float:
+        """The clock counter's axis: the card's highest clock (NVML), or the highest reading shown
+        when that is not known."""
         peak = 0.0
         for cap in self._counter_captures(start, end):
             series = cap.series.get(counter.key)
             if series:
                 peak = max(peak, max(series.values))
+        limit = self.orch.timeline.limits.gpu_clock
+        if limit:
+            return limit if peak <= limit else peak * 1.02
         return nice_ceiling(max(peak, 100.0) * 1.1)
 
     def _paint_counter(self, p: QPainter, counter, plot: QRectF, x_of, y_of, start: float, end: float) -> bool:
@@ -1491,6 +1497,12 @@ class TimelineView(QWidget):
         self._system_help()
         self.graph.update()
 
+    def _counter_note(self, counter) -> str:
+        if counter.unit == "%":
+            return "100%"
+        clock = self.graph.orch.timeline.limits.gpu_clock
+        return f"{clock:.0f} MHz: the card's highest clock" if clock else "the highest reading shown"
+
     def _system_help(self) -> None:
         """The dashed line's legend says how the chosen measure is taken for the whole system."""
         m = self.graph.measure
@@ -1500,16 +1512,18 @@ class TimelineView(QWidget):
                 m.label,
                 escape(counter.help) + "<br><br>Recorded by the GPU counter helper (Nsight Systems, as root) for the "
                 "whole GPU, 1000 times a second. The line is the average per pixel column; the band spans the lowest "
-                "to the highest sample in it.",
+                "to the highest sample in it.<br><br>Top of the graph: " + escape(self._counter_note(counter)) + ".",
                 escaped=True,
             )
             for w in self._system_legend:
                 w.setToolTip(text)
             return
+        top = axis_note(m, self.graph.orch.timeline.limits)
         text = _help(
             f"Whole system: {m.label}",
             "The dashed line: the reading for the whole PC or GPU, not one service, so the space between the "
-            "shaded regions and the line is what other programs use.<br><br>" + escape(SYSTEM_HELP[m.key]),
+            "shaded regions and the line is what other programs use.<br><br>" + escape(SYSTEM_HELP[m.key])
+            + f"<br><br>Top of the graph: {escape(top)}.",
             escaped=True,
         )
         for w in self._system_legend:

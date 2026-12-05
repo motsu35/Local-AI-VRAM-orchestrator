@@ -751,3 +751,79 @@ def test_time_controls_sit_right_next_to_pause(qtbot_like):
     stretch = next(i for i in range(row.count()) if row.itemAt(i).spacerItem() and row.stretch(i))
     assert widgets.index(view.metric_box) < widgets.index(view.bottleneck) < stretch
     assert stretch < widgets.index(view.single) < widgets.index(view.pause)
+
+
+# ----- the vertical axis tops out at what the machine can do --------------------------------------
+
+from vram_orchestrator.timeline import axis_note, disk_interface, limit_of  # noqa: E402
+
+FULL = Limits(vram=12 * GB, ram=64 * GB, power=385.0, pcie=31.5e9, disk=7.876e9, gpu_clock=2160.0,
+              notes={"pcie_rx": "the GPU's link, PCIe 4.0 ×16", "disk": "the fastest disk's interface (nvme0n1, PCIe 4.0 ×4)"})
+
+
+def _samples(key, value, n=5):
+    return [Sample(i * 0.1, {key: value}, {"svc": ServiceSample("generating", (), {key: value})}) for i in range(n)]
+
+
+@pytest.mark.parametrize("metric", METRICS, ids=[m.key for m in METRICS])
+def test_every_measure_has_a_hardware_top(metric):
+    """With the machine's limits known, no measure scales to its readings: a line at half height is
+    half of what the hardware can do, whichever measure is shown."""
+    limit = limit_of(metric.key, FULL)
+    assert limit > 0, f"{metric.key} has no hardware limit"
+    low = limit * 0.1
+    assert axis_max(metric, _samples(metric.key, low), FULL) == limit
+    assert axis_max(metric, [], FULL) == limit
+
+
+def test_a_reading_above_the_limit_raises_the_top_instead_of_being_cut():
+    power = METRIC["power"]
+    assert axis_max(power, _samples("power", 400.0), FULL) == pytest.approx(408.0)
+    assert axis_max(power, _samples("power", 300.0), FULL) == 385.0
+
+
+def test_unknown_limits_fall_back_to_the_readings_and_say_so():
+    pcie = METRIC["pcie_rx"]
+    assert axis_max(pcie, _samples("pcie_rx", 2.5e9), Limits()) == 5 * 1024**3  # 2.5e9 * 1.1, to a 1-2-5 step
+    assert "could not be read" in axis_note(pcie, Limits())
+    assert axis_note(pcie, FULL) == "29.3 GB/s: the GPU's link, PCIe 4.0 ×16"
+    assert axis_note(METRIC["gpu"], FULL) == "100%"
+
+
+def test_disk_interfaces_from_sysfs(tmp_path):
+    sys_block, links = tmp_path / "block", tmp_path / "ata_link"
+    # NVMe: the controller's PCI link
+    pci = tmp_path / "devices" / "0000:02:00.0"
+    (pci / "nvme" / "nvme0").mkdir(parents=True)
+    (pci / "current_link_speed").write_text("16.0 GT/s PCIe\n")
+    (pci / "current_link_width").write_text("4\n")
+    (pci / "nvme" / "nvme0" / "device").symlink_to(pci)
+    (sys_block / "nvme0n1").mkdir(parents=True)
+    (sys_block / "nvme0n1" / "device").symlink_to(pci / "nvme" / "nvme0")
+    assert disk_interface("nvme0n1", sys_block, links) == (4 * 1969e6, "nvme0n1, PCIe 4.0 ×4")
+    # SATA: the ata port's link speed
+    port = tmp_path / "devices" / "ata3" / "host2" / "target2:0:0" / "2:0:0:0"
+    port.mkdir(parents=True)
+    (sys_block / "sda").mkdir()
+    (sys_block / "sda" / "device").symlink_to(port)
+    (links / "link3").mkdir(parents=True)
+    (links / "link3" / "sata_spd").write_text("6.0 Gbps\n")
+    assert disk_interface("sda", sys_block, links) == (600e6, "sda, SATA 6.0 Gbps")
+    # A virtual disk says nothing
+    (sys_block / "vda").mkdir()
+    (sys_block / "vda" / "device").symlink_to(tmp_path / "devices")
+    assert disk_interface("vda", sys_block, links) == (0.0, "")
+
+
+def test_gpu_clock_counter_tops_out_at_the_highest_clock(qtbot_like):
+    from vram_orchestrator.gpu_counters import COUNTER
+    from vram_orchestrator.timeline_tab import TimelineGraph
+
+    orch = fake_orch()
+    orch.timeline = TimelineRecorder(orch)
+    orch.timeline.limits = FULL
+    graph = TimelineGraph(orch)
+    _APP.append(graph)
+    assert graph._counter_top(COUNTER["clock"], 0.0, 1.0) == 2160.0
+    orch.timeline.limits = Limits()
+    assert graph._counter_top(COUNTER["clock"], 0.0, 1.0) == 200.0  # not known: the readings decide
