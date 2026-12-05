@@ -265,10 +265,11 @@ def stop(server: _UnixHTTPServer) -> None:
 class ControlService:
     """The orchestrator's side of the control API. Each public method is a call a client can make."""
 
-    def __init__(self, orch, config_path: Path, headless: bool = True):
+    def __init__(self, orch, config_path: Path, headless: bool = True, worker_action=None):
         self.orch = orch
         self.config_path = config_path
         self.headless = headless
+        self._worker_action = worker_action  # restart / stop this process (__main__.main_headless)
         self._stores = None
 
     def dispatch(self, method: str, args: list):
@@ -339,6 +340,7 @@ class ControlService:
             "perf_model": {sid: orch.perf.current_model(sid) for sid in svc_ids},
             "profiler": profiler,
             "config": orch.config,
+            "file_versions": dict(orch.file_versions),
         }
 
     # --- services (the slow ones run on their own thread, as the tray does)
@@ -390,6 +392,21 @@ class ControlService:
         config.save(self.config_path)
         self.orch.apply_config(config)
         self._stores = None  # services (and so presets files) may have changed
+
+    # --- the worker itself
+
+    def restart_worker(self) -> None:
+        """Stop the services and the orchestrator, and start it again (they come back as set)."""
+        if self._worker_action is None:
+            raise RpcError("this orchestrator cannot restart itself")
+        self._worker_action("restart")
+
+    def stop_worker(self) -> None:
+        """Stop the services and the orchestrator. Only a reboot, or systemctl --user start, starts
+        it again."""
+        if self._worker_action is None:
+            raise RpcError("this orchestrator cannot stop itself")
+        self._worker_action("stop")
 
     # --- logs and processes
 

@@ -45,6 +45,8 @@ SAVED_MS = 3000  # how long the confirmation replaces the hint under the editors
 FAILED_COLOR = "#e5484d"
 BENCH_DONE_MS = 15000  # how long a benchmark's outcome stays in the hint
 BENCH_POLL_MS = 300
+DISK_CHECK_MS = 1000
+CHANGED_COLOR = "#d9822b"
 
 
 def _editor() -> CompletingEdit:
@@ -64,6 +66,7 @@ class PresetsTab(QWidget):
     )
     SAVED_TEXT = "Defaults and all model configs saved successfully!"
     KIND = ""  # its store (presets_store.STORES)
+    WATCH = ""  # its kind of file change (watch.py; Orchestrator.file_versions)
 
     @staticmethod
     def _judge(data: dict, key: str):
@@ -233,12 +236,19 @@ class PresetsTab(QWidget):
         self._fill_models()
         self.defaults.set_entries(self._completions(None))
         self._poll_bench()  # a benchmark still running in the store (a headless orchestrator's)
+        # Files changed outside the orchestrator (watch.py): follow the orchestrator's count of them.
+        self._disk_version = self._file_version()
+        self._disk_timer = QTimer(self)
+        self._disk_timer.setInterval(DISK_CHECK_MS)
+        self._disk_timer.timeout.connect(self._check_disk)
+        self._disk_timer.start()
 
     # ----- model list -------------------------------------------------------------------
 
-    def _fill_models(self) -> None:
-        installed = self._installed()
-        configured = {n for n in self.presets.sections if n != P.DEFAULTS}
+    def _fill_models(self, installed: set[str] | None = None) -> None:
+        installed = self._installed() if installed is None else installed
+        self._listed = (installed, {n for n in self.presets.sections if n != P.DEFAULTS})
+        configured = self._listed[1]
         for name in sorted(installed | configured, key=str.lower):
             item = QListWidgetItem(name)
             item.setData(Qt.UserRole, name)
@@ -400,6 +410,62 @@ class PresetsTab(QWidget):
         # Another settings tab: come back to the editable overrides.
         self._hide_preview()
         super().hideEvent(event)
+
+    # ----- changed on disk ---------------------------------------------------------------
+
+    def _file_version(self) -> int:
+        versions = getattr(self.orch, "file_versions", None) or {}
+        return versions.get(self.WATCH, 0) if self.WATCH else 0
+
+    def _check_disk(self) -> None:
+        version = self._file_version()
+        if version == self._disk_version or self._bench is not None:  # a benchmark writes its own files
+            return
+        self._disk_version = version
+        self._disk_changed()
+
+    def _disk_changed(self) -> None:
+        """The presets file, the profiles or the models changed outside this tab: show them, keeping
+        any edits not saved yet (and saying that saving overwrites what changed)."""
+        try:
+            data = self.store.load()
+            installed = self._installed()
+        except (StoreError, OSError) as e:
+            log.warning("Could not read the changed presets: %s", e)
+            return
+        disk = P.Presets(data["header"], dict(data["sections"]))
+        disk.sections.setdefault(P.DEFAULTS, "")
+        if disk.dumps() != self._saved:
+            if self.has_changes() or self._ranges:
+                self.hint.setText(
+                    f'<span style="color:{CHANGED_COLOR}"><b>{html.escape(Path(self.path).name)} changed on disk. '
+                    "Saving overwrites that change with what is here; to see it instead, close Settings without "
+                    "saving and open it again.</b></span>"
+                )
+                self._hint_timer.stop()
+            else:
+                self.presets = disk
+                self._saved = disk.dumps()
+                self.defaults.setPlainText(disk.sections[P.DEFAULTS])
+                self._refill_models(installed)
+                self._flash(f"{Path(self.path).name} changed on disk: reloaded.", SAVED_COLOR)
+                return
+        configured = {n for n in self.presets.sections if n != P.DEFAULTS}
+        if (installed, configured) != getattr(self, "_listed", None):  # models came or went
+            self._refill_models(installed)
+
+    def _refill_models(self, installed: set[str]) -> None:
+        current = self._model
+        self._hide_preview()
+        self.models.blockSignals(True)
+        self.models.clear()
+        self._fill_models(installed)
+        self.models.blockSignals(False)
+        for i in range(self.models.count()):
+            if self.models.item(i).data(Qt.UserRole) == current:
+                self.models.setCurrentRow(i)
+                return
+        self._select(None, None)
 
     # ----- benchmark ranges ---------------------------------------------------------------
 
@@ -698,4 +764,5 @@ class LlamaPresetsTab(PresetsTab):
     )
 
     KIND = "llama"
+    WATCH = "llama"
     _judge = staticmethod(judge_llama)

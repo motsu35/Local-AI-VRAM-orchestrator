@@ -67,6 +67,23 @@ the rest: service actions, config, presets stores, logs, GGUF headers, benchmark
 dataclasses travel by name from a fixed list (`control.register`), never pickled. Reaching the
 socket from another machine takes an SSH login as its user.
 
+## Files changed outside the orchestrator
+
+The orchestrator watches (with inotify) `config.toml`, each llama.cpp service's presets file and
+`--models-dir` (and the model folders in it), and each PolyStrata service's profiles, its
+`strata-presets.ini` and the folders its models are in. About a second after something there
+changes:
+
+- `config.toml`: its settings apply, unless they are what already runs (a save from Settings). A file
+  that cannot be read leaves the running settings in place and says so.
+- llama.cpp's presets or models: a running llama-server re-reads them (`GET /models?reload=1`), so a
+  new model can be requested at once.
+- The presets tabs show the change: they reload if nothing is being edited, and otherwise keep the
+  edits and say that saving would overwrite what changed.
+
+A [headless](HEADLESS.md) orchestrator does the same on its machine, and the GUI connected to it
+follows.
+
 ## Logs
 
 Each service's console output goes to `state/logs/raw/<service>.out`; a consolidated log of what

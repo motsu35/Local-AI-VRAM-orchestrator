@@ -6,6 +6,7 @@ import copy
 import re
 import shlex
 
+from PySide6.QtCore import QSize
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -13,6 +14,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QFrame,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -48,6 +50,7 @@ KIND_LABELS = {
 class SettingsDialog(QDialog):
     def __init__(self, config: Config, orch=None, parent=None):
         super().__init__(parent)
+        self.orch = orch
         self.remote = bool(orch is not None and getattr(orch, "remote", False))
         title = "VRAM Orchestrator settings"
         self.setWindowTitle(f"{title} — {orch.host}" if self.remote else title)
@@ -81,7 +84,48 @@ class SettingsDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.addWidget(tabs)
-        layout.addWidget(buttons)
+        bottom = QHBoxLayout()
+        self.worker_restart = self.worker_stop = None
+        if self.remote:  # the headless worker on the other machine
+            self.worker_restart = QPushButton("Reload worker process")
+            self.worker_restart.setToolTip(
+                f"Restart the orchestrator on {orch.host}: its services stop and start again as set "
+                "(those set to start with it). Settings closes; the tray reconnects by itself."
+            )
+            self.worker_restart.clicked.connect(self._restart_worker)
+            self.worker_stop = QPushButton("Stop worker process")
+            self.worker_stop.setToolTip(f"Stop the orchestrator on {orch.host}, and its services.")
+            self.worker_stop.clicked.connect(self._stop_worker)
+            bottom.addWidget(self.worker_restart)
+            bottom.addWidget(self.worker_stop)
+        bottom.addStretch(1)
+        bottom.addWidget(buttons)
+        layout.addLayout(bottom)
+
+    def _restart_worker(self) -> None:
+        try:
+            self.orch.restart_worker()
+        except Exception as e:  # noqa: BLE001 - a lost connection, a refusal
+            QMessageBox.warning(self, "Reload worker process", f"Could not reload the worker on {self.orch.host}:\n{e}")
+            return
+        self.reject()
+
+    def _stop_worker(self) -> None:
+        answer = QMessageBox.question(
+            self, "Stop worker process",
+            f"Stop the VRAM Orchestrator on {self.orch.host}, and the services it runs?\n\n"
+            "This window can no longer reach it afterwards. To connect again, reboot the remote machine, "
+            "or log in to it with ssh and run:\n\n"
+            "    systemctl --user start vram-orchestrator.service",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            self.orch.stop_worker()
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Stop worker process", f"Could not stop the worker on {self.orch.host}:\n{e}")
+            return
+        self.reject()
 
     def show_logs(self, sid: str | None = None) -> None:
         """Open on the Logs tab, showing `sid`'s log."""
@@ -219,6 +263,24 @@ class SettingsDialog(QDialog):
         form.addRow(self.log_command_row)
         self.log_viewer.currentIndexChanged.connect(self._viewer_changed)
         self._viewer_changed()
+
+        # Below a line: how this machine's orchestrator looks in the tray.
+        line = QFrame()
+        line.setFrameShape(QFrame.HLine)
+        line.setFrameShadow(QFrame.Sunken)
+        form.addRow(line)
+        from .tray import ICON_STYLES, draw_icon
+
+        self.tray_icon = QComboBox()
+        self.tray_icon.setIconSize(QSize(24, 24))
+        for style, label in ICON_STYLES.items():
+            self.tray_icon.addItem(draw_icon(0.6, False, True, style), label, style)
+        self.tray_icon.setCurrentIndex(max(0, self.tray_icon.findData(g.tray_icon)))
+        self.tray_icon.setToolTip(
+            "The tray icon's look; each one fills up as the GPU's memory does. With a local and a remote "
+            "orchestrator, give each its own to tell their icons apart."
+        )
+        form.addRow("Tray icon:", self.tray_icon)
         return w
 
     def _viewer_changed(self) -> None:
@@ -445,6 +507,7 @@ class SettingsDialog(QDialog):
         g.compositor_discrete_on_exit = self.compositor_exit.isChecked()
         g.speed_as_seconds = self.speed_seconds.isChecked()
         g.full_tool_logs = self.full_logs.isChecked()
+        g.tray_icon = self.tray_icon.currentData() or "chip"
         g.log_viewer = self.log_viewer.currentData() or ""
         g.log_viewer_command = self.log_command.text().strip()
         if g.log_viewer == CUSTOM and not g.log_viewer_command:

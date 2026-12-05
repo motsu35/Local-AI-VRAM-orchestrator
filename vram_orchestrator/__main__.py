@@ -14,8 +14,13 @@ import argparse
 import fcntl
 import logging
 import logging.handlers
+import os
+import shutil
 import signal
+import subprocess
 import sys
+import time
+from pathlib import Path
 
 from .config import CONFIG_PATH, STATE_DIR, Config, ensure_files
 
@@ -119,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     orch = Orchestrator(config)
+    orch.config_path = CONFIG_PATH
     try:
         server = api.serve(orch, config.general.api_host, config.general.api_port)
     except OSError as e:
@@ -159,18 +165,39 @@ def main_headless() -> int:
         log.info("Wrote %s from its example", path)
     config = Config.load(CONFIG_PATH)
     orch = Orchestrator(config, headless=True)
+    orch.config_path = CONFIG_PATH
     try:
         server = api.serve(orch, config.general.api_host, config.general.api_port)
     except OSError as e:
         log.error("Cannot listen on port %s: %s", config.general.api_port, e)
         return 1
+    stop = threading.Event()
+    restart = threading.Event()
+
+    def worker_action(action: str) -> None:
+        """From a GUI over the control API: restart or stop this worker, once the call has been
+        answered. Under systemd through systemctl, so the unit's state stays right."""
+        unit = systemd_unit()
+
+        def run() -> None:
+            time.sleep(0.5)
+            if unit and shutil.which("systemctl"):
+                log.info("%s requested from a GUI: systemctl --user %s %s", action, action, unit)
+                subprocess.run(["systemctl", "--user", "--no-block", action, unit], check=False)
+            else:
+                log.info("%s requested from a GUI", action)
+                if action == "restart":
+                    restart.set()
+                stop.set()
+
+        threading.Thread(target=run, name="worker-action", daemon=True).start()
+
     try:
-        ctl = control.serve(control.ControlService(orch, CONFIG_PATH, headless=True))
+        ctl = control.serve(control.ControlService(orch, CONFIG_PATH, headless=True, worker_action=worker_action))
     except (OSError, RuntimeError) as e:
         log.error("Cannot open the control socket: %s", e)
         server.shutdown()
         return 1
-    stop = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     orch.start()
@@ -182,7 +209,28 @@ def main_headless() -> int:
     orch.shutdown()  # stops the services (always, when headless)
     orch.wait_stopped(config.general.stop_timeout)
     server.shutdown()
+    if restart.is_set():  # not under systemd: start again in this process's place
+        log.info("Starting again")
+        os.execv(sys.executable, [sys.executable, "-m", "vram_orchestrator", "--headless"])
     return 0
+
+
+def systemd_unit() -> str | None:
+    """The systemd unit this process runs in (vram-orchestrator.service), if any."""
+    if not os.environ.get("INVOCATION_ID"):  # systemd sets it for the processes of a unit
+        return None
+    try:
+        return unit_from_cgroup(Path("/proc/self/cgroup").read_text())
+    except OSError:
+        return None
+
+
+def unit_from_cgroup(text: str) -> str | None:
+    """"0::/user.slice/.../user@1000.service/app.slice/vram-orchestrator.service" -> the last service."""
+    for part in reversed(text.strip().split("/")):
+        if part.endswith(".service") and not part.startswith("user@"):
+            return part
+    return None
 
 
 if __name__ == "__main__":

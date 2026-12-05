@@ -76,6 +76,17 @@ timeline, bottleneck, CUDA trace), Logs (read from the VM a piece at a time).
 **Open in browser** opens the service's address with the VM's host name in place of 127.0.0.1;
 the service must listen on the VM's network address for that to load.
 
+### The worker itself
+
+At the bottom left of Settings, **Reload worker process** restarts the orchestrator on the VM (its
+services stop and start again as set; the tray reconnects by itself), and **Stop worker process**
+stops it and its services. After a stop, only a reboot of the VM, or
+`systemctl --user start vram-orchestrator.service` there, starts it again; Settings asks first.
+Without systemd, a reload starts the worker again in its own place, and a stop ends it.
+
+Give the remote orchestrator its own **Tray icon** (Settings → General), a cloud or a server for
+example, so its icon is not mistaken for the desktop's.
+
 ### Desktop only
 
 These are grayed out, with a tooltip saying why:

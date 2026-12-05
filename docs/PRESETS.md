@@ -17,6 +17,9 @@ Strata presets** PolyStrata's `strata-*.json` profiles. Both work the same way; 
   line under the editors confirms it in green for a few seconds.
 - A model whose files are gone shows as "(not installed)"; **Remove model config** deletes its
   settings.
+- Models added or removed, and the presets or profiles changed outside the tab (by hand, or by the
+  tool's own page), show up by themselves within a second or two. If you are editing at the time,
+  your edits stay and the line under the editors says that saving overwrites what changed.
 
 ## Completion, help and checking
 

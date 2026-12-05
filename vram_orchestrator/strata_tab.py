@@ -101,6 +101,7 @@ class StrataPresetsTab(PresetsTab):
     )
 
     KIND = "strata"
+    WATCH = "strata"
     _judge = staticmethod(judge_strata)
 
     def _footer_widgets(self) -> list[QWidget]:

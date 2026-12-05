@@ -42,7 +42,12 @@ Start on login, stopping services on quit, [compositing GPU switching](GPU.md#co
 speed as seconds per step, full console logs, the **VRAM safety margin** (kept free on top of every
 request), **Stop line-skipping after** (see [the queue](HOW_IT_WORKS.md#the-queue)), when to warn
 about a service that does not stop, the plugin API's port, the GPU, and the
-[log viewer](LOGS.md#show-log).
+[log viewer](LOGS.md#show-log). Below the line, **Tray icon** picks how this orchestrator looks in
+the tray: a chip (the default), a cloud, a server, a monitor or a ring, each filling up as the GPU's
+memory does. Running a local and a [remote](HEADLESS.md) orchestrator, give each its own.
+
+Changes to `config.toml` made outside Settings (by hand, or by another program) apply by
+themselves, a second after the file is saved.
 
 ## Start on demand
 

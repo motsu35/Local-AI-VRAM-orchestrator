@@ -124,6 +124,8 @@ class GlobalConfig:
     # an application's .desktop id (apps.text_editors()).
     log_viewer: str = ""
     log_viewer_command: str = ""
+    # The tray icon's look (tray.ICON_STYLES); a different one per machine tells their icons apart.
+    tray_icon: str = "chip"
 
 
 @dataclass

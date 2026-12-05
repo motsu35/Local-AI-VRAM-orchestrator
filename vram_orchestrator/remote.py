@@ -374,6 +374,7 @@ class RemoteOrchestrator:
                                     current_model=lambda sid: self._model.get(sid, ""))
         self.proc_status: dict = {}
         self.procs: dict[str, _Proc] = {}
+        self.file_versions: dict[str, int] = {}
         self._gpu = None
         self._calls: list = []
         self._context: dict = {}
@@ -440,6 +441,7 @@ class RemoteOrchestrator:
             self._model = snap["perf_model"]
             self._rss = snap.get("rss", {})
             self.profiler._update(snap["profiler"])
+            self.file_versions = snap.get("file_versions", {})
 
     def _event(self, level: str, message: str) -> None:
         with self._lock:
@@ -557,6 +559,12 @@ class RemoteOrchestrator:
             self.client.call("kill_pid", pid, force)
         except RpcError as e:
             raise PermissionError(str(e)) from None
+
+    def restart_worker(self) -> None:
+        self.client.call("restart_worker", timeout=10)
+
+    def stop_worker(self) -> None:
+        self.client.call("stop_worker", timeout=10)
 
     def apply_config(self, config: Config) -> None:
         self.client.call("set_config", config)

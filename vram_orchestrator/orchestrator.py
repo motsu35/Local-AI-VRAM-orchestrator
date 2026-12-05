@@ -19,6 +19,7 @@ from .processes import ManagedProcess, ProcStatus, describe_addresses, listening
 from .proxy import ProxyManager, parse_listen
 from .scheduler import RESERVATION_TTL, MiB, Decision, Load, Scheduler, Unload
 from .timeline import TimelineRecorder
+from .watch import Watcher
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +84,12 @@ class Orchestrator:
         self.profiler = CudaProfiler(self)
         # Whole-GPU hardware counters through the root helper, started by the user.
         self.gpu_counters = GpuCounters(self)
+        # Files changed outside the orchestrator: config.toml, the presets, models (watch.py).
+        # file_versions counts changes per kind ("config", "llama", "strata") for the GUI.
+        self.file_versions: dict[str, int] = defaultdict(int)
+        self.config_path = None  # set by the entry point: the config.toml to follow
+        self.watcher = Watcher(self._files_changed)
+        self._watching = False
 
     # ----- configuration ----------------------------------------------------------------
 
@@ -128,6 +135,76 @@ class Orchestrator:
                 except ValueError:
                     self.notify("error", f"{s.name}: invalid on-demand address {s.listen!r}")
         self.proxy.sync(wanted)
+        if getattr(self, "_watching", False):  # services (and so their folders) may have changed
+            self.watcher.set_rules(self.watch_rules())
+
+    # ----- files changed outside the orchestrator ------------------------------------------
+
+    def watch_rules(self) -> list:
+        """What to watch: config.toml, and each llama.cpp / PolyStrata service's presets and models."""
+        from . import presets as P
+        from . import strata_presets as S
+        from .config import STRATA_PRESETS_PATH
+        from .watch import Rule, exactly, models
+
+        rules = []
+        if self.config_path is not None:
+            rules.append(Rule(self.config_path.parent, "config", exactly(self.config_path.name)))
+        for svc in self.service_configs():
+            if svc.kind == "llamacpp":
+                preset = P.preset_path(svc)
+                rules.append(Rule(preset.parent, "llama", exactly(preset.name)))
+                if (folder := P.models_dir(svc)) is not None:
+                    rules.append(Rule(folder, "llama", models, subfolders=True))
+            elif svc.kind == "polystrata":
+                rules.append(Rule(STRATA_PRESETS_PATH.parent, "strata", exactly(STRATA_PRESETS_PATH.name)))
+                folder = S.profiles_dir(svc)
+                if folder is None:
+                    continue
+                rules.append(Rule(folder, "strata", lambda n, d: n.startswith("strata-") and n.endswith(".json")
+                                  and S.BENCH_TAG not in n))
+                model_folders = {p.parent for paths in S.profiles(folder).values() for path in paths
+                                 for p in S.model_files(path)}
+                rules += [Rule(f, "strata", models) for f in sorted(model_folders)]
+        return rules
+
+    def _files_changed(self, kinds: set[str]) -> None:
+        """On the watcher's thread: follow what changed on disk."""
+        log.info("Changed on disk: %s", ", ".join(sorted(kinds)))
+        if "config" in kinds and self.config_path is not None:
+            self._reload_config()
+        if "llama" in kinds:
+            for svc in self.service_configs():
+                if svc.kind == "llamacpp":
+                    self._reload_llama(svc)
+        with self.lock:
+            for kind in kinds:
+                self.file_versions[kind] += 1
+
+    def _reload_config(self) -> None:
+        """config.toml was changed by hand (or by another program): apply it, unless it is what
+        the orchestrator itself last wrote or applied."""
+        try:
+            new = Config.load(self.config_path)
+        except Exception as e:  # noqa: BLE001 - a half-written or broken file: keep what runs
+            self.notify("warning", f"{self.config_path.name} changed but could not be read ({e}); "
+                                   "the running settings stay")
+            return
+        if new == self.config:
+            return
+        self.apply_config(new)
+        self.notify("info", f"{self.config_path.name} changed on disk: its settings now apply")
+
+    def _reload_llama(self, svc) -> None:
+        """Have a running llama-server re-read its models folder and presets (GET /models?reload=1)."""
+        if not svc.url or not port_open(svc.port()):
+            return
+        from .adapters import http_json
+
+        try:
+            http_json("GET", svc.url.rstrip("/") + "/models?reload=1", timeout=60)
+        except AdapterError as e:
+            log.warning("llama.cpp did not reload its models: %s", e)
 
     def service_configs(self) -> list[ServiceConfig]:
         return [s for s in self.config.services if s.enabled]
@@ -144,9 +221,14 @@ class Orchestrator:
         self._thread = threading.Thread(target=self._loop, name="orchestrator", daemon=True)
         self._thread.start()
         self.timeline.start()
+        self.watcher.set_rules(self.watch_rules())
+        self._watching = self.watcher.start()
 
     def shutdown(self) -> None:
         self._stop.set()
+        if self._watching:
+            self.watcher.stop()
+            self._watching = False
         self.timeline.stop()
         self.gpu_counters.stop_helper()
         self.proxy.shutdown()
