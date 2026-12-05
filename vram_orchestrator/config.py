@@ -11,13 +11,14 @@ from pathlib import Path
 import tomli_w
 
 APP_DIR = Path(__file__).resolve().parent.parent
-# Environment overrides, read once at import: a second instance (tests, or a headless daemon kept
-# apart from a desktop install) can use its own config and state.
+# Every file this machine's install keeps, decided here once. Environment overrides, read at import:
+# a second instance (tests, or a headless daemon kept apart from a desktop install) can use its own
+# config and state. The presets files sit next to config.toml, so they move with it.
 CONFIG_PATH = Path(os.environ.get("VRAM_ORCH_CONFIG") or APP_DIR / "config.toml")
 STATE_DIR = Path(os.environ.get("VRAM_ORCH_STATE") or APP_DIR / "state")
 LOG_DIR = STATE_DIR / "logs"
-LLAMA_PRESETS_PATH = APP_DIR / "llama-presets.ini"
-STRATA_PRESETS_PATH = APP_DIR / "strata-presets.ini"
+LLAMA_PRESETS_PATH = CONFIG_PATH.parent / "llama-presets.ini"
+STRATA_PRESETS_PATH = CONFIG_PATH.parent / "strata-presets.ini"
 
 # This machine's files, and the examples a fresh install starts from (they are in git; the
 # files themselves are not).

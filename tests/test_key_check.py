@@ -14,14 +14,6 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 @pytest.fixture
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
-@pytest.fixture
 def help_from(monkeypatch):
     def use(name_by_binary):
         texts = {b: (FIXTURES / n).read_text() for b, n in name_by_binary.items()}

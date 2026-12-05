@@ -376,14 +376,6 @@ def test_chat_speed_errors(plain):
 # ----- the tab ---------------------------------------------------------------------------------
 
 
-@pytest.fixture
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
 class FakeBackend(B.Backend):
     def __init__(self, gate=None):
         self.values = {}

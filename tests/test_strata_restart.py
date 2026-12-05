@@ -111,13 +111,7 @@ def test_restart_waits_until_idle_and_happens_once(tmp_path, monkeypatch):
         o.shutdown()
 
 
-def test_save_says_what_else_happens(tmp_path, monkeypatch):
-    import os
-
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    QApplication.instance() or QApplication([])
+def test_save_says_what_else_happens(tmp_path, monkeypatch, qapp):
     import shiboken6
 
     from vram_orchestrator.presets_tab import LlamaPresetsTab

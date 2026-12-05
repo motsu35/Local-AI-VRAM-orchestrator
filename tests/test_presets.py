@@ -59,14 +59,6 @@ def test_paths_come_from_the_llama_command(tmp_path):
     assert str(P.preset_path(svc)) == "/etc/p.ini"
 
 
-@pytest.fixture
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
 def test_tab_preview_and_save(tmp_path, qapp):
     from PySide6.QtCore import Qt
 

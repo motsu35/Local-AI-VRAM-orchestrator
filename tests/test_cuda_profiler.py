@@ -136,14 +136,10 @@ def test_process_starts_under_the_hook_and_forgets_it_after_exit(tmp_path, monke
 
 
 @pytest.fixture
-def app():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+def app(qapp):
     from tests.test_timeline import _APP
-    from PySide6.QtWidgets import QApplication
 
-    if not _APP:
-        _APP.append(QApplication.instance() or QApplication([]))
-    return _APP
+    return _APP  # widgets kept alive until the session ends
 
 
 def test_rows_and_dots_select_each_other(tmp_path, app):

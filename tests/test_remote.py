@@ -311,14 +311,6 @@ def test_ssh_never_asks_for_a_password():
 # ----- the GUI on a remote orchestrator --------------------------------------------------------
 
 
-@pytest.fixture
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
 def test_settings_gray_out_what_is_for_the_desktop(server, qapp):
     from vram_orchestrator import remote
     from vram_orchestrator.settings_dialog import DESKTOP_ONLY, SettingsDialog

@@ -55,14 +55,6 @@ def test_open_with_a_command(tmp_path):
         apps.open_with("x", app_id="gone.desktop")
 
 
-@pytest.fixture
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
 def test_general_tab_log_viewer_choice(qapp, tmp_path, monkeypatch):
     from vram_orchestrator.config import Config
     from vram_orchestrator.settings_dialog import CUSTOM, SettingsDialog

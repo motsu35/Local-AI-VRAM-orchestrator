@@ -150,14 +150,6 @@ def test_rules_follow_the_services(orch, folder):
 
 
 @pytest.fixture
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
-@pytest.fixture
 def tab(qapp, folder):
     from vram_orchestrator.presets_tab import LlamaPresetsTab
 

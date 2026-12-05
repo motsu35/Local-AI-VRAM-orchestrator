@@ -100,5 +100,5 @@ These are grayed out, with a tooltip saying why:
 ## Running both on one machine, and tests
 
 `VRAM_ORCH_CONFIG`, `VRAM_ORCH_STATE` and `VRAM_ORCH_SOCKET` point an instance at another
-`config.toml`, `state/` folder and control socket. A headless instance and a desktop one on the
+`config.toml` (with the presets files next to it), `state/` folder and control socket. A headless instance and a desktop one on the
 same machine would manage the same GPU and fight over it; keep them on separate machines.

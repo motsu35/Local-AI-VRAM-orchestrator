@@ -174,14 +174,6 @@ def test_remove_profile_deletes_it_and_its_copies(tmp_path):
     assert list(json.loads(applied.read_text())) == [str(other)]
 
 
-@pytest.fixture
-def qapp():
-    import os
-
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
 
 
 def test_tab_marks_and_removes_profiles_without_model_files(tmp_path, qapp, monkeypatch):

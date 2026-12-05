@@ -162,7 +162,7 @@ def test_waiting_service_without_process_is_recorded():
 
 
 @pytest.mark.parametrize("window", [1.0, 15.0, 60.0, 300.0])
-def test_graph_paints_every_window_and_metric(qtbot_like, window):
+def test_graph_paints_every_window_and_metric(qapp, window):
     """Draw off screen with recorded samples: no exceptions for any window or measure."""
     from vram_orchestrator.timeline import METRICS
     from vram_orchestrator.timeline_tab import RIGHT, TimelineGraph
@@ -185,17 +185,7 @@ def test_graph_paints_every_window_and_metric(qtbot_like, window):
     assert graph._tooltip(graph.width() - RIGHT - 1)  # hovering near "now" finds a sample
 
 
-_APP = []  # the QApplication must outlive every widget, or garbage collection crashes Qt
-
-
-@pytest.fixture
-def qtbot_like():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    if not _APP:
-        _APP.append(QApplication.instance() or QApplication([]))
-    return _APP[0]
+_APP = []  # widgets kept alive until the session ends: garbage collection mid-run crashes Qt
 
 
 # ----- capture single request ---------------------------------------------------------------
@@ -227,7 +217,7 @@ def test_request_span():
     assert start == pytest.approx(2.9)
 
 
-def test_capture_single_request_widens_pauses_and_returns(qtbot_like):
+def test_capture_single_request_widens_pauses_and_returns(qapp):
     import time as _time
 
     from vram_orchestrator.timeline_tab import TimelineView
@@ -266,7 +256,7 @@ def test_capture_single_request_widens_pauses_and_returns(qtbot_like):
     assert view.graph.paused_at is None
 
 
-def test_pause_button_text(qtbot_like):
+def test_pause_button_text(qapp):
     from vram_orchestrator.timeline_tab import TimelineView
 
     orch = fake_orch()
@@ -293,7 +283,7 @@ def wheel(widget, dy=0, dx=0, ctrl=False):
     widget.wheelEvent(ev)
 
 
-def test_wheel_zooms_and_pans(qtbot_like):
+def test_wheel_zooms_and_pans(qapp):
     from vram_orchestrator.timeline_tab import TimelineView
 
     orch = fake_orch()
@@ -334,7 +324,7 @@ def test_grid_labels():
     assert _ago_label(0.25, 0.25) == "-0.25 s"
 
 
-def test_hover_text_puts_each_reading_on_its_own_line(qtbot_like):
+def test_hover_text_puts_each_reading_on_its_own_line(qapp):
     from PySide6.QtGui import QPalette
 
     from vram_orchestrator.timeline_tab import hover_html
@@ -367,7 +357,7 @@ def test_file_watch_names_the_file_being_read(tmp_path):
     assert any(line.startswith("reading model.gguf") and "50.0 MB of 100 MB" in line for line in lines), lines
 
 
-def test_legend_tooltips(qtbot_like):
+def test_legend_tooltips(qapp):
     from PySide6.QtWidgets import QLabel
 
     from vram_orchestrator.timeline_tab import TimelineView
@@ -393,7 +383,7 @@ def test_unloading_is_not_a_request():
     assert request_span(samples, now=10.0) is None
 
 
-def test_continue_forgets_the_captured_request(qtbot_like):
+def test_continue_forgets_the_captured_request(qapp):
     """The reported bug: ComfyUI's idle-timeout unload stays pending (re-sent every 90 s) right after a
     request. Re-arming after Continue must not treat that as a request reaching back to the old one."""
     import time as _time
@@ -429,7 +419,7 @@ def test_continue_forgets_the_captured_request(qtbot_like):
     assert view.graph.seconds == view.chosen  # nothing widens: no request is running
 
 
-def test_profiler_section_collapses_and_the_graph_makes_room(qtbot_like):
+def test_profiler_section_collapses_and_the_graph_makes_room(qapp):
     from vram_orchestrator.timeline_tab import TimelineView
 
     orch = fake_orch()
@@ -442,12 +432,12 @@ def test_profiler_section_collapses_and_the_graph_makes_room(qtbot_like):
     _APP.append(view)
     view.resize(1360, 800)
     view.show()
-    qtbot_like.processEvents()
+    qapp.processEvents()
     assert not view.profiler.expanded and not view.profiler.body.isVisible()
     assert view.legend.isVisible()
     usual = view.graph.height()
     view.profiler.header.click()
-    qtbot_like.processEvents()
+    qapp.processEvents()
     assert view.profiler.expanded and view.profiler.body.isVisible()
     assert not view.legend.isVisible()
     assert abs(view.graph.height() - usual / 2) < 0.1 * usual  # about half its usual height at first
@@ -462,23 +452,23 @@ def test_profiler_section_collapses_and_the_graph_makes_room(qtbot_like):
     QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, mid)
     QTest.mouseMove(handle, mid - QPoint(0, 100))
     QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, mid - QPoint(0, 100))
-    qtbot_like.processEvents()
+    qapp.processEvents()
     dragged = view.graph.height()
     assert abs(dragged - (half - 100)) < 15
 
     view.profiler.header.click()
-    qtbot_like.processEvents()
+    qapp.processEvents()
     assert view.legend.isVisible() and abs(view.graph.height() - usual) <= 8
     assert not view.split.handle(1).isEnabled()  # nothing to drag while it is closed
     view.profiler.header.click()  # reopened where the handle was left
-    qtbot_like.processEvents()
+    qapp.processEvents()
     assert abs(view.graph.height() - dragged) <= 2
     view.profiler.header.click()
     assert "mouse wheel zooms" in view.info.toolTip()
     view.hide()
 
 
-def test_paused_full_history_stops_recording_until_continue(qtbot_like):
+def test_paused_full_history_stops_recording_until_continue(qapp):
     from vram_orchestrator.timeline_tab import TimelineView
 
     orch = fake_orch()
@@ -511,7 +501,7 @@ def test_hold_only_once_the_history_is_full():
     assert len(rec.samples) == 3  # paused but not full: recording goes on
 
 
-def test_graph_can_be_dragged_down_to_half_the_old_minimum(qtbot_like):
+def test_graph_can_be_dragged_down_to_half_the_old_minimum(qapp):
     from PySide6.QtCore import QPoint, Qt
     from PySide6.QtTest import QTest
 
@@ -528,20 +518,20 @@ def test_graph_can_be_dragged_down_to_half_the_old_minimum(qtbot_like):
     view.resize(1360, 800)
     view.show()
     view.profiler.header.click()
-    qtbot_like.processEvents()
+    qapp.processEvents()
     handle = view.split.handle(1)
     mid = QPoint(handle.width() // 2, handle.height() // 2)
     QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, mid)
     QTest.mouseMove(handle, mid - QPoint(0, 1000))
     QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, mid - QPoint(0, 1000))
-    qtbot_like.processEvents()
+    qapp.processEvents()
     assert GRAPH_MIN_H == 110
     assert view.graph.height() <= GRAPH_MIN_H + 2  # about half the old 220 px limit
     view.graph.grab()  # still draws at that size
     view.hide()
 
 
-def test_hover_shows_idle_services_as_one_line(qtbot_like):
+def test_hover_shows_idle_services_as_one_line(qapp):
     from PySide6.QtGui import QPalette
 
     from vram_orchestrator.timeline_tab import hover_html
@@ -625,7 +615,7 @@ def test_bottlenecks_over_a_window():
     assert calls == [0.0, 0.1, 0.2]
 
 
-def test_bottleneck_shows_next_to_the_axis_and_reddens_the_measure(qtbot_like):
+def test_bottleneck_shows_next_to_the_axis_and_reddens_the_measure(qapp):
     import time as _time
 
     from PySide6.QtCore import Qt
@@ -688,7 +678,7 @@ def test_bottleneck_shows_next_to_the_axis_and_reddens_the_measure(qtbot_like):
     assert view.bottleneck.isHidden() and not view._fade_timer.isActive()
 
 
-def test_ended_bottleneck_lingers_beside_current_ones(qtbot_like):
+def test_ended_bottleneck_lingers_beside_current_ones(qapp):
     import time as _time
 
     from vram_orchestrator.timeline_tab import BOTTLENECK_COLOR, LINGER, LINGER_FROM, VANISH, TimelineView
@@ -738,7 +728,7 @@ def test_fade_color_goes_yellow_to_green_then_transparent():
     assert fade_color(LINGER + VANISH) == fade_color(LINGER * 5) == "rgba(58,166,85,0.00)"
 
 
-def test_time_controls_sit_right_next_to_pause(qtbot_like):
+def test_time_controls_sit_right_next_to_pause(qapp):
     from vram_orchestrator.timeline_tab import TimelineView
 
     orch = fake_orch()
@@ -815,7 +805,7 @@ def test_disk_interfaces_from_sysfs(tmp_path):
     assert disk_interface("vda", sys_block, links) == (0.0, "")
 
 
-def test_gpu_clock_counter_tops_out_at_the_highest_clock(qtbot_like):
+def test_gpu_clock_counter_tops_out_at_the_highest_clock(qapp):
     from vram_orchestrator.gpu_counters import COUNTER
     from vram_orchestrator.timeline_tab import TimelineGraph
 

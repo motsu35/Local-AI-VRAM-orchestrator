@@ -89,14 +89,6 @@ def test_reload_and_stop_a_worker_not_under_systemd(daemon):
     assert proc.wait(30) == 0 and not sock.exists()
 
 
-@pytest.fixture
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
 class FakeRemote:
     remote = True
     host = "me@vm"

@@ -86,14 +86,6 @@ def test_read_chunk_starts_over_after_emptying_or_a_flood(tmp_path):
 
 
 @pytest.fixture
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
-@pytest.fixture
 def fake(tmp_path):
     (tmp_path / "logs" / "raw").mkdir(parents=True)
     procs = {}

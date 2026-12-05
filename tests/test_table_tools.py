@@ -5,18 +5,12 @@ import os
 
 import pytest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
 
 @pytest.fixture
-def app():
-    from PySide6.QtWidgets import QApplication
-
+def app(qapp):
     from tests.test_timeline import _APP
 
-    if not _APP:
-        _APP.append(QApplication.instance() or QApplication([]))
-    return _APP
+    return _APP  # widgets kept alive until the session ends
 
 
 def make_table(app):

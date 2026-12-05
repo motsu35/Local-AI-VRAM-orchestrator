@@ -9,14 +9,6 @@ from vram_orchestrator import strata_presets as S
 from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig
 
 
-@pytest.fixture
-def qapp():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
 def test_llama_model_files(tmp_path):
     (tmp_path / "Single.gguf").touch()
     folder = tmp_path / "Folder"
