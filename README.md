@@ -202,6 +202,22 @@ the tab is open.
 **In every table**, double-click a cell to select and copy its text, and right-click for **Copy
 value** or **Copy row as JSON**.
 
+## Uninstalling
+
+```bash
+./run_orchestrator.sh --uninstall              # on a desktop
+./run_orchestrator.sh --headless --uninstall   # on a machine running it headless
+```
+
+Quit the orchestrator first (a headless one is stopped for you). The uninstaller removes what the
+orchestrator put outside its folder: the headless systemd service, the start-menu and autostart
+entries, the GPU counter helper (asks for your password through sudo), its sockets and any
+benchmark test profiles. It then shows where each configured service (enabled or not) is still on
+disk, and offers to delete the ones you pick (↑/↓, Space, Enter); it never offers a folder that
+holds the orchestrator, another service's folder or your home folder. For the tools you keep, it
+offers to remove the orchestrator's plugins from them. Last, it tells you to remove the
+orchestrator's own folder with `rm -r <folder>`.
+
 ## More documentation
 
 - [How it works](docs/HOW_IT_WORKS.md): the queue, VRAM accounting, plugins, HTTP API, logs, files

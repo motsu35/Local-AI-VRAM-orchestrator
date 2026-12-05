@@ -65,11 +65,24 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                       help="show and control the headless orchestrator on HOST, over SSH (key login only)")
     p.add_argument("--remote-socket", metavar="PATH",
                    help="with --remote: the control socket's path on HOST, if not where it is looked for")
-    return p.parse_args(argv)
+    p.add_argument("--uninstall", action="store_true",
+                   help="remove what the orchestrator installed outside its folder (with --headless: its "
+                        "systemd service too), and optionally the services' own folders and plugins")
+    args = p.parse_args(argv)
+    if args.uninstall and args.remote:
+        p.error("--uninstall runs on the machine to uninstall from, not with --remote")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.uninstall:
+        if not sys.stdin.isatty():
+            print("Run the uninstaller in a terminal: it asks what to remove.", file=sys.stderr)
+            return 1
+        from .uninstall import main as uninstall
+
+        return uninstall(headless=args.headless)
     setup_logging()
     if args.remote:
         from .remote import main_remote

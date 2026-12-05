@@ -38,6 +38,8 @@ lingering so it starts at boot and keeps running when you log out (if that needs
 - Its services stop when it stops: they run under its systemd service. "Stop all services when
   quitting" does not apply.
 - Without systemd: `./run_orchestrator.sh --headless` in a terminal or tmux does the same.
+- To uninstall: `./run_orchestrator.sh --headless --uninstall` stops and removes the systemd service
+  (see the README's [Uninstalling](../README.md#uninstalling)).
 
 ## On the desktop
 
