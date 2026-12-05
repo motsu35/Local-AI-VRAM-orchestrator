@@ -400,6 +400,12 @@ class PolyStrataAdapter(RouterAdapter):
         self._names: dict[str, str] = {}  # lower-case id / alias / config name -> id
         self._configs: dict[str, tuple[float, dict]] = {}  # config path -> (mtime, parsed)
 
+    def current_entry(self) -> dict | None:
+        """The model PolyStrata has now (loaded or, with --lazy, not yet), asked afresh: its
+        /api/models entry (id, config file, ...). Raises AdapterError when it does not answer."""
+        self._refresh()
+        return next((e for e in self._models.values() if e.get("current")), None)
+
     def _refresh(self) -> None:
         data = http_json("GET", self.url("/api/models"), timeout=10)
         if not isinstance(data, dict):

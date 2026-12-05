@@ -414,7 +414,7 @@ class PresetsTab(QWidget):
     # ----- changed on disk ---------------------------------------------------------------
 
     def _file_version(self) -> int:
-        versions = getattr(self.orch, "file_versions", None) or {}
+        versions = self.orch.file_versions if self.orch is not None else {}
         return versions.get(self.WATCH, 0) if self.WATCH else 0
 
     def _check_disk(self) -> None:

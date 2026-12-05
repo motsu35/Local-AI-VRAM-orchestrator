@@ -57,15 +57,24 @@ of at most 64 KB.
 
 ## Control API
 
-A second API, for a GUI on another machine (see [Headless](HEADLESS.md)): HTTP on a Unix socket,
-`$XDG_RUNTIME_DIR/vram-orchestrator.sock` (0600; else `/tmp/vram-orchestrator-<uid>/control.sock`
-in a 0700 folder; `VRAM_ORCH_SOCKET` overrides). It is only opened by a headless orchestrator. One
-route, `POST /rpc {"method", "args"}`, answers `{"result"}` or `{"error"}` with the server's
-monotonic clock (`now`), so the GUI shows the server's timestamps on its own clock. The GUI polls
-a `snapshot` four times a second (status, new timeline samples, processes, profiler) and calls
-the rest: service actions, config, presets stores, logs, GGUF headers, benchmarks. Values are JSON;
-dataclasses travel by name from a fixed list (`control.register`), never pickled. Reaching the
-socket from another machine takes an SSH login as its user.
+The tray and Settings never touch the orchestrator directly: they always go through its control
+API, so a desktop and a [headless](HEADLESS.md) orchestrator are shown by the same code.
+
+- On a desktop the API is called in the same process. Every call and answer still passes through
+  the JSON encoding, so what works on a desktop works over the network too.
+- A headless orchestrator serves it as HTTP on a Unix socket,
+  `$XDG_RUNTIME_DIR/vram-orchestrator.sock` (0600; else `/tmp/vram-orchestrator-<uid>/control.sock`
+  in a 0700 folder; `VRAM_ORCH_SOCKET` overrides). Reaching it from another machine takes an SSH
+  login as its user. One route, `POST /rpc {"method", "args"}`, answers `{"result"}` or
+  `{"error"}` with the server's monotonic clock (`now`), so the GUI shows the server's timestamps
+  on its own clock.
+
+The GUI polls a `snapshot` four times a second (status, new timeline samples, processes, profiler,
+GPU counters) and calls the rest: service actions, config, presets stores, logs, GGUF headers,
+benchmarks. Only the calls marked as such in `control.py` can be made. Values are JSON; dataclasses
+travel by name from a fixed list (`control.register`), never pickled. The orchestrator also says
+which features it has (compositor switching, GPU counters, Nsight, worker restart), and the GUI
+greys out the rest: a headless one has no desktop.
 
 ## Files changed outside the orchestrator
 

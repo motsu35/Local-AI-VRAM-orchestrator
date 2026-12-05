@@ -103,17 +103,19 @@ class FakeGpu:
 
 
 def fake_orch(**sched):
+    """What the recorder reads of the orchestrator, and the GUI's view of it (the tests give the
+    same object to both)."""
+    from tests.fakes import fake_view
+
     svc = SimpleNamespace(id="svc", name="Service", manages_memory=True)
     scheduler = SimpleNamespace(
         queue=sched.get("queue", {}),
         reservations=sched.get("reservations", []),
         services={"svc": SimpleNamespace(unload=None, busy=sched.get("busy", False))},
     )
-    perf = SimpleNamespace(live=lambda now: sched.get("live", {}))
-    import time as _time
-
-    return SimpleNamespace(
-        monotonic=_time.monotonic,
+    perf = SimpleNamespace(live=lambda now: sched.get("live", {}), calls=lambda: [],
+                           context=lambda sid: (None, None), current_model=lambda sid: "")
+    return fake_view(
         gpu=FakeGpu(),
         lock=threading.RLock(),
         scheduler=scheduler,

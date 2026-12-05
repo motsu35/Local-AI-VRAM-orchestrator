@@ -390,7 +390,7 @@ class _ServiceBackend(Backend):
             raise BenchError(f"{self.svc.name} has no URL in its service settings")
         if port_open(self.svc.port()):
             return
-        procs = getattr(self.orch, "procs", {})
+        procs = self.orch.procs
         if self.svc.id not in procs:
             raise BenchError(f"{self.svc.name} is not running")
         log.info("Benchmark: starting %s", self.svc.name)
@@ -573,7 +573,7 @@ class StrataBackend(_ServiceBackend):
         if not switch_back:
             # PolyStrata still points at a deleted test profile: a fresh start goes back to the
             # profile it starts with, unloaded (--lazy).
-            if self.svc.id in getattr(self.orch, "procs", {}):
+            if self.svc.id in self.orch.procs:
                 self.orch.restart_service(self.svc.id)
             else:
                 log.warning("Benchmark: restart %s yourself; it still points at a deleted test profile",

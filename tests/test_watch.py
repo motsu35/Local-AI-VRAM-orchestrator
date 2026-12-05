@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 import shiboken6
 
+from tests.fakes import view_for
 from vram_orchestrator import presets as P
 from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig
 from vram_orchestrator.watch import Rule, Watcher, exactly, models
@@ -158,8 +159,9 @@ def tab(qapp, folder):
     ini = folder / "p.ini"
     ini.write_text("version = 1\n\n[*]\nctx-size = 4096\n\n[A]\ntemp = 0.7\n")
     svc = ServiceConfig("l", "l", "llamacpp", f"llama-server --models-dir {folder / 'models'} --models-preset {ini}")
-    orch = SimpleNamespace(adapters={}, file_versions={})
-    t = LlamaPresetsTab(Config(services=[svc]), orch)
+    cfg = Config(services=[svc])
+    orch = view_for(cfg)
+    t = LlamaPresetsTab(cfg, orch)
     t.models.setCurrentRow(0)
     t.ini, t.fake = ini, orch
     yield t

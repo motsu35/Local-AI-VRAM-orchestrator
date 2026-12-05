@@ -714,7 +714,7 @@ class TimelineRecorder:
             unloading = {sid: s.unload_reason or "" for sid, s in sched.services.items() if s.unload}
             busy = {sid: s.busy for sid, s in sched.services.items()}
         live = orch.perf.live(now)
-        per_unit = bool(getattr(getattr(getattr(orch, "config", None), "general", None), "speed_as_seconds", False))
+        per_unit = orch.config.general.speed_as_seconds
         services: dict[str, ServiceSample] = {}
         alive: set[int] = set()
         for svc in orch.service_configs():

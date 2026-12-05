@@ -32,12 +32,12 @@ def test_no_unit_outside_systemd(monkeypatch):
 
 def test_control_api_passes_the_request_on():
     asked = []
-    svc = control.ControlService(SimpleNamespace(), Path("x"), worker_action=asked.append)
+    svc = control.ControlService(SimpleNamespace(), worker_action=asked.append)
     svc.dispatch("restart_worker", [])
     svc.dispatch("stop_worker", [])
     assert asked == ["restart", "stop"]
-    with pytest.raises(control.RpcError, match="cannot restart itself"):
-        control.ControlService(SimpleNamespace(), Path("x")).dispatch("restart_worker", [])
+    with pytest.raises(control.RpcError, match="does not offer worker"):
+        control.ControlService(SimpleNamespace()).dispatch("restart_worker", [])
 
 
 @pytest.fixture
@@ -70,12 +70,12 @@ def _up(path: Path, timeout: float = 20) -> bool:
 
 
 def test_reload_and_stop_a_worker_not_under_systemd(daemon):
-    from vram_orchestrator import remote
+    from vram_orchestrator.client import SocketTransport
 
     proc, d = daemon
     sock = d / "c.sock"
     assert _up(sock)
-    client = remote.ControlClient(sock)
+    client = SocketTransport(sock)
     client.call("restart_worker")
     deadline = time.monotonic() + 30
     log = d / "state" / "orchestrator.log"
@@ -83,32 +83,22 @@ def test_reload_and_stop_a_worker_not_under_systemd(daemon):
         assert time.monotonic() < deadline and proc.poll() is None
         time.sleep(0.2)
     assert _up(sock) and proc.poll() is None  # the same process, started again in its place
-    assert remote.ControlClient(sock).call("hello")["headless"] is True
+    hello = SocketTransport(sock).call("hello")
+    assert hello["headless"] is True and hello["features"] == ["worker"]
 
-    remote.ControlClient(sock).call("stop_worker")
+    SocketTransport(sock).call("stop_worker")
     assert proc.wait(30) == 0 and not sock.exists()
 
 
-class FakeRemote:
-    remote = True
-    host = "me@vm"
+def fake_remote(config):
+    """A headless orchestrator on another machine, as Settings sees it."""
+    from tests.fakes import fake_view
+    from vram_orchestrator.control import Feature
 
-    def __init__(self, config):
-        from vram_orchestrator.logs import sources
-
-        self.config = config
-        self.calls = []
-        self.procs = {}
-        self.log_sources = lambda: sources(self)
-
-    def restart_worker(self):
-        self.calls.append("restart")
-
-    def stop_worker(self):
-        self.calls.append("stop")
-
-    def __getattr__(self, name):  # anything else the tabs ask for: nothing there
-        raise AttributeError(name)
+    calls = []
+    return fake_view(config=config, local=False, headless=True, host="me@vm",
+                     supports=lambda f: f is Feature.WORKER, calls=calls,
+                     restart_worker=lambda: calls.append("restart"), stop_worker=lambda: calls.append("stop"))
 
 
 def test_settings_buttons_only_for_a_remote_worker(qapp, monkeypatch):
@@ -133,7 +123,7 @@ def test_settings_buttons_only_for_a_remote_worker(qapp, monkeypatch):
 
     for name in ("LlamaPresetsTab", "StrataPresetsTab", "GpuProcessesTab", "PerformanceTab", "LogsTab"):
         monkeypatch.setattr(sd, name, Blank)
-    orch = FakeRemote(Config())
+    orch = fake_remote(Config())
     asked = []
     answer = [QMessageBox.No]
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or answer[0])

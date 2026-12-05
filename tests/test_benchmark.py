@@ -11,6 +11,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.fakes import view_for
+
+
+def server_store(tab):
+    """The real store behind the tab's (which reaches it over the control API)."""
+    return tab.orch.store.server_stores()[tab.KIND]
+
 from vram_orchestrator import benchmark as B
 from vram_orchestrator import presets as P
 from vram_orchestrator import strata_presets as S
@@ -407,7 +414,8 @@ def tab(tmp_path, qapp, monkeypatch):
     ini.write_text("version = 1\n\n[*]\nctx-size = 4096\n\n[M]\nmin-p = 0.05\ntop-k = 40\n")
     svc = ServiceConfig(id="l", name="l", kind="llamacpp",
                         command=f"llama-server --models-dir {models} --models-preset {ini}")
-    t = LlamaPresetsTab(Config(general=GlobalConfig(), services=[svc]), orch=SimpleNamespace(adapters={}))
+    cfg = Config(general=GlobalConfig(), services=[svc])
+    t = LlamaPresetsTab(cfg, orch=view_for(cfg))
     answers = {}
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: (answers.pop("text"), True))
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
@@ -471,7 +479,7 @@ def test_range_is_typed_in_shaded_and_saved_as_it_was(tab, qapp):
 def test_benchmark_puts_the_fastest_values_in(tab, qapp, monkeypatch):
     gate = threading.Event()
     backend = FakeBackend(gate)
-    monkeypatch.setattr(tab.store, "backend", lambda model, defaults, own: backend)
+    monkeypatch.setattr(server_store(tab), "backend", lambda model, defaults, own: backend)
     tab.answers["text"] = "0.0,0.2,0.1"
     tab._ask_range("min-p")
     tab.answers["text"] = "40,20"
@@ -495,11 +503,11 @@ def test_benchmark_puts_the_fastest_values_in(tab, qapp, monkeypatch):
 def test_progress_text_and_stop(tab, qapp, monkeypatch):
     gate = threading.Event()
     backend = FakeBackend(gate)
-    monkeypatch.setattr(tab.store, "backend", lambda model, defaults, own: backend)
+    monkeypatch.setattr(server_store(tab), "backend", lambda model, defaults, own: backend)
     tab.answers["text"] = "0.0,0.2,0.1,0.3"
     tab._ask_range("min-p")
     tab.bench.click()
-    tab.store._job._progress(1, 0.5)
+    server_store(tab)._job._progress(1, 0.5)
     tab._poll_bench()
     assert tab.bench.text() == "Stop benchmark - 37% (1/4 tests done)"
     tab.bench.click()

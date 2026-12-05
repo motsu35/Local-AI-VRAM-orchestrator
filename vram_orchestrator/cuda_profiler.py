@@ -312,6 +312,11 @@ class CudaProfiler:
         self._auto_thread: threading.Thread | None = None
 
     @property
+    def auto_started(self) -> bool:
+        """The current recording was started by auto record (it stops when the request is done)."""
+        return self._auto_started
+
+    @property
     def available(self) -> bool:
         return self.nsys is not None
 

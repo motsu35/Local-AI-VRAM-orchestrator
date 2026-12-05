@@ -6,6 +6,10 @@ instance manages the desktop's GPU and tools, a headless one the VM's. Requests 
 machine: Open WebUI on the VM talks to llama.cpp on the VM, Open WebUI on the desktop to llama.cpp
 on the desktop. (A tool on one machine gated by the orchestrator of another is not supported.)
 
+The tray app for the VM is the same one as for the desktop: it always talks to its orchestrator
+through the [control API](HOW_IT_WORKS.md#control-api), in the same process on a desktop and over
+SSH here.
+
 ```
  desktop                                         VM (its own GPU)
  ┌──────────────────────────────┐   ssh -L      ┌───────────────────────────────────┐

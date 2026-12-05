@@ -7,6 +7,7 @@ import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import compositor
 from .adapters import Adapter, AdapterError, PollResult, RouterAdapter, make_adapter
@@ -44,9 +45,10 @@ class Orchestrator:
     remote = False
     host = ""
 
-    def __init__(self, config: Config, headless: bool = False):
+    def __init__(self, config: Config, headless: bool = False, config_path: Path | None = None):
         self.lock = threading.RLock()
         self.config = config
+        self.config_path = config_path  # the config.toml to follow (None: changes are not followed)
         # Headless (a daemon, no desktop): no compositor switching, and its services stop with it.
         self.headless = headless
         self.gpu = Gpu(config.general.gpu_index)
@@ -87,7 +89,6 @@ class Orchestrator:
         # Files changed outside the orchestrator: config.toml, the presets, models (watch.py).
         # file_versions counts changes per kind ("config", "llama", "strata") for the GUI.
         self.file_versions: dict[str, int] = defaultdict(int)
-        self.config_path = None  # set by the entry point: the config.toml to follow
         self.watcher = Watcher(self._files_changed)
         self._watching = False
         self._restarts_pending: set[str] = set()

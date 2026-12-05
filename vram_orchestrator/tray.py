@@ -12,8 +12,9 @@ from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPainter, QP
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import apps
-from .config import ROUTER_KINDS, Config
-from .orchestrator import Orchestrator
+from .config import ROUTER_KINDS
+from .client import OrchestratorClient
+from .control import RpcError
 from .perf import format_live
 from .settings_dialog import SettingsDialog
 
@@ -168,11 +169,10 @@ def draw_icon(used_fraction: float, waiting: bool, loaded: bool, style: str = "c
 
 
 class Tray:
-    def __init__(self, app: QApplication, orch: Orchestrator, config: Config, on_config_saved):
+    def __init__(self, app: QApplication, orch: OrchestratorClient):
         self.app = app
         self.orch = orch
-        self.config = config
-        self.on_config_saved = on_config_saved
+        self.config = orch.config
         self.menu = QMenu()
         self.menu.aboutToShow.connect(self.rebuild_menu)
         # Submenus of the current menu. clear() removes only their actions, so each rebuild
@@ -201,7 +201,7 @@ class Tray:
         waiting = bool(status["queue"])
         loaded = any(s.get("loaded") for s in status["services"])
         if self._settings is None:  # follow the config (it may change on disk, or remotely)
-            self.config = getattr(self.orch, "config", self.config)
+            self.config = self.orch.config
         style = self.config.general.tray_icon
         self.icon.setIcon(draw_icon(used / gpu["total"] if gpu["total"] else 0, waiting, loaded, style))
         self.icon.setToolTip(self._tooltip(status))
@@ -369,7 +369,7 @@ class Tray:
 
     def _browser_url(self, url: str) -> str:
         """A service on another machine: its loopback address means that machine, not this one."""
-        host = getattr(self.orch, "browser_host", "")
+        host = self.orch.browser_host
         if not host:
             return url
         u = QUrl(url)
@@ -450,8 +450,12 @@ class Tray:
             dialog.show_logs(logs)
         try:
             if dialog.exec():
-                self.config = dialog.config
-                self.on_config_saved(self.config)
+                try:
+                    self.orch.apply_config(dialog.config)
+                    self.config = dialog.config
+                except (RpcError, ConnectionError, OSError) as e:
+                    self.icon.showMessage("VRAM Orchestrator", f"The settings were not saved: {e}",
+                                          QSystemTrayIcon.Critical, 8000)
                 self._signature = None
         finally:
             self._settings = None

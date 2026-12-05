@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 )
 
 from .cuda_profiler import EVENT_KINDS, Capture, ProfEvent, nsys_ui_path
+from .control import Feature
 from .gpu_counters import COUNTERS, MEASURES, PREFIX, counter_of
 from .table_tools import inspectable
 from .timeline import (
@@ -313,14 +314,14 @@ class TimelineGraph(QWidget):
             p.drawLine(QPointF(self._hover_x, plot.top()), QPointF(self._hover_x, bottom))
         if self.paused_at is not None:
             p.setPen(text)
-            held = getattr(self.orch.timeline, "held", False)
+            held = self.orch.timeline.held
             label = "paused · recording stopped to keep this history (Continue resumes)" if held else "paused"
             p.drawText(plot.adjusted(0, 4, -6, 0), Qt.AlignRight | Qt.AlignTop, label)
         p.end()
 
     def _counter_captures(self, start: float, end: float):
-        gc = getattr(self.orch, "gpu_counters", None)
-        return [c for c in (gc.captures if gc else []) if c.end >= start and c.start <= end]
+        gc = self.orch.gpu_counters
+        return [c for c in gc.captures if c.end >= start and c.start <= end]
 
     def _counter_top(self, counter, start: float, end: float) -> float:
         """The clock counter's axis: the card's highest clock (NVML), or the highest reading shown
@@ -416,8 +417,8 @@ class TimelineGraph(QWidget):
         spans = []
         if self.capture is not None:
             spans.append((self.capture.start, self.capture.end, CUDA_COLOR))
-        gc = getattr(self.orch, "gpu_counters", None)
-        for cap in (gc.captures if gc else []):
+        gc = self.orch.gpu_counters
+        for cap in gc.captures:
             spans.append((cap.start, cap.end, COUNTER_COLOR))
         return spans
 
@@ -658,8 +659,8 @@ class TimelineGraph(QWidget):
         if abs(s.t - t) > max(3 * INTERVAL, 2 * self.seconds / plot.width()):
             return ""
         counters = []
-        gc = getattr(self.orch, "gpu_counters", None)
-        cap = gc.capture_at(t) if gc else None
+        gc = self.orch.gpu_counters
+        cap = gc.capture_at(t)
         if cap is not None:
             for c in COUNTERS:
                 value = cap.value(c.key, t)
@@ -671,8 +672,8 @@ class TimelineGraph(QWidget):
 
     def counters_at(self, t: float) -> dict[str, float] | None:
         """GPU counter key -> value at `t`, where a counter recording covers it."""
-        gc = getattr(self.orch, "gpu_counters", None)
-        cap = gc.capture_at(t) if gc else None
+        gc = self.orch.gpu_counters
+        cap = gc.capture_at(t)
         if cap is None:
             return None
         return {k: v for k in cap.series if (v := cap.value(k, t)) is not None}
@@ -869,7 +870,8 @@ class ProfilerPanel(QWidget):
         self.body = QFrame()
         self.body.setFrameShape(QFrame.StyledPanel)
         # GPU counters: the root helper, started and stopped by hand (one password prompt).
-        self.gc = getattr(orch, "gpu_counters", None)
+        self.gc = orch.gpu_counters
+        self._gc_version = None  # the counter recordings the measures list was made for
         self.gc_helper = QPushButton("Start helper…")
         self.gc_helper.setToolTip(
             "Starts the GPU counter helper as root (pkexec asks for your password once). It only records the "
@@ -970,7 +972,7 @@ class ProfilerPanel(QWidget):
         self.auto.setEnabled(attached or auto_this)
         self.auto.setChecked(auto_this)
         cap = prof.captures.get(sid) if sid else None
-        if getattr(self.orch, "remote", False):  # the capture and nsys-ui are on the other machine
+        if not (self.orch.local and self.orch.supports(Feature.NSIGHT_UI)):  # the capture is elsewhere
             self.open_ui.setEnabled(False)
             self.open_ui.setToolTip("This feature is intended for desktop use only: the capture is on "
                                     f"{self.orch.host}. Open it there with nsys-ui.")
@@ -981,7 +983,7 @@ class ProfilerPanel(QWidget):
         if prof.state == "starting" and prof.recording == sid:
             text = "Starting the recording…"
         elif prof.state == "recording" and prof.recording == sid:
-            how = "it stops when the request is done" if prof._auto_started else "run your request, then press Stop"
+            how = "it stops when the request is done" if prof.auto_started else "run your request, then press Stop"
             text = f"<b>Recording</b> {self.orch.monotonic() - prof.recording_since:.1f} s — {how}."
         elif prof.state == "processing" and prof.recording == sid:
             text = "Reading the capture (nsys writes and exports it; a long one takes a while)…"
@@ -1007,10 +1009,6 @@ class ProfilerPanel(QWidget):
 
     def _refresh_counters(self) -> None:
         gc = self.gc
-        if gc is None:
-            for w in (self.gc_helper, self.gc_record, self.gc_auto):
-                w.setEnabled(False)
-            return
         if not gc.available:
             for w in (self.gc_helper, self.gc_record, self.gc_auto):
                 w.setEnabled(False)
@@ -1041,7 +1039,7 @@ class ProfilerPanel(QWidget):
         if gc.message and gc.state in ("ready", "off") and text != gc.message:
             text += f" · {gc.message}"
         self.gc_status.setText(text)
-        if getattr(self, "_gc_version", None) != gc.version:
+        if self._gc_version != gc.version:
             self._gc_version = gc.version
             self.graph.update()
 
@@ -1395,8 +1393,8 @@ class TimelineView(QWidget):
 
     def _refresh_measures(self) -> None:
         """The vertical axis lists GPU counters only when a recording holds them."""
-        gc = getattr(self.graph.orch, "gpu_counters", None)
-        present = {key for cap in (gc.captures if gc else []) for key in cap.series}
+        gc = self.graph.orch.gpu_counters
+        present = {key for cap in gc.captures for key in cap.series}
         keys = tuple(m.key for m in METRICS) + tuple(m.key for m in MEASURES if counter_of(m.key).key in present)
         if keys == self._measure_keys:
             return
