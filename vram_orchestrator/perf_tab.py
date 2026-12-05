@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .config import ServiceKind
 from .perf import HISTORY, STEP, format_context, format_duration, format_speed
 from .table_tools import inspectable, inspecting
 from .timeline_tab import TimelineView
@@ -142,7 +143,7 @@ class RequestsView(QWidget):
             elif s.get("busy"):
                 speed = "working…"
             ctx = ""
-            if s.get("kind") in ("llamacpp", "polystrata"):
+            if s.get("kind") in (ServiceKind.LLAMACPP, ServiceKind.POLYSTRATA):
                 ctx = format_context(*self.orch.perf.context(s["id"])).removeprefix("ctx: ")
             rows.append((s["name"], model, _gb(s.get("usage", 0)), _gb(self.orch.rss(pids)), ctx, speed, eta))
 

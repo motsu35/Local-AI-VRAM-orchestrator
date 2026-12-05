@@ -24,6 +24,7 @@ from .client import OrchestratorClient
 from .config import ROUTER_KINDS
 from .control import RpcError
 from .perf import format_live
+from .processes import ProcState
 from .settings_dialog import SettingsDialog
 
 GB = 1024**3
@@ -34,12 +35,12 @@ SHOW_VRAM_FROM = 50 * 1024**2  # below this a service shows no VRAM figure
 SPEED_PREFIX = "\u2003\u2003↳ "
 
 STATE_LABELS = {
-    "running": "Running",
-    "external": "Running, started elsewhere",
-    "starting": "Starting…",
-    "stopping": "Stopping…",
-    "stopped": "Stopped",
-    "unknown": "…",
+    ProcState.RUNNING: "Running",
+    ProcState.EXTERNAL: "Running, started elsewhere",
+    ProcState.STARTING: "Starting…",
+    ProcState.STOPPING: "Stopping…",
+    ProcState.STOPPED: "Stopped",
+    ProcState.UNKNOWN: "…",
 }
 
 
@@ -310,10 +311,10 @@ class Tray:
         m.addAction(f"Quit ({remote['host']} keeps running)" if remote else "Quit", self.app.quit)
 
     def _service_menu(self, s: dict) -> QMenu:
-        up = s["state"] not in ("stopped", "unknown")
+        up = s["state"] not in (ProcState.STOPPED, ProcState.UNKNOWN)
         dot = "●" if up else "○"
         state = STATE_LABELS.get(s["state"], s["state"])
-        if s.get("on_demand") and s["state"] == "stopped":
+        if s.get("on_demand") and s["state"] == ProcState.STOPPED:
             state = "Asleep, starts on demand"
         if s.get("address"):
             state += f" ({s['address']})"
@@ -330,12 +331,12 @@ class Tray:
             sub.addAction("Open in browser", lambda u=url: QDesktopServices.openUrl(QUrl(u))).setEnabled(up)
         sub.addAction("Start", lambda: self.orch.in_background("start_service", sid)).setEnabled(not up)
         sub.addAction("Restart", lambda: self.orch.in_background("restart_service", sid)).setEnabled(
-            up and s["state"] != "stopping"
+            up and s["state"] != ProcState.STOPPING
         )
         sub.addAction("Stop", lambda: self.orch.in_background("stop_service", sid)).setEnabled(
-            up and s["state"] != "stopping"
+            up and s["state"] != ProcState.STOPPING
         )
-        if s["state"] == "stopping" or s.get("stuck"):
+        if s["state"] == ProcState.STOPPING or s.get("stuck"):
             sub.addAction("Force stop (kill)", lambda: self.orch.in_background("kill_service", sid))
 
         if "loaded" in s:  # memory-managed service

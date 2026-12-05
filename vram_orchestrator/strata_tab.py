@@ -11,8 +11,9 @@ from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QLabel, QStyle, QToolTip, QWidget
 
 from . import strata_presets as S
-from .presets_store import judge_strata
+from .presets_store import PresetsKind, judge_strata
 from .presets_tab import PresetsTab
+from .watch import Changed
 
 log = logging.getLogger(__name__)
 
@@ -98,8 +99,8 @@ class StrataPresetsTab(PresetsTab):
         "and is restarted (once idle) when the model it has now changed."
     )
 
-    KIND = "strata"
-    WATCH = "strata"
+    KIND = PresetsKind.STRATA
+    WATCH = Changed.STRATA
     _judge = staticmethod(judge_strata)
 
     def _footer_widgets(self) -> list[QWidget]:

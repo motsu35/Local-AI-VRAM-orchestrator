@@ -25,6 +25,8 @@ import time
 from collections import deque
 from dataclasses import asdict, dataclass, field
 
+from .config import ServiceKind
+
 HISTORY = 50
 # A live reading older than this (with no new progress line) is dropped.
 LIVE_STALE = 15.0
@@ -32,8 +34,8 @@ LIVE_STALE = 15.0
 TOK = "tok"
 STEP = "step"
 
-LLM_KINDS = ("llamacpp", "polystrata")
-DIFFUSION_KINDS = ("comfyui", "invokeai", "forge")
+LLM_KINDS = (ServiceKind.LLAMACPP, ServiceKind.POLYSTRATA)
+DIFFUSION_KINDS = (ServiceKind.COMFYUI, ServiceKind.INVOKEAI, ServiceKind.FORGE)
 
 
 # ----- formatting -----------------------------------------------------------------------
@@ -244,9 +246,9 @@ def _int(text: str) -> int:
 
 
 def make_parser(kind: str) -> Parser:
-    if kind == "llamacpp":
+    if kind == ServiceKind.LLAMACPP:
         return LlamaParser()
-    if kind == "polystrata":
+    if kind == ServiceKind.POLYSTRATA:
         return StrataParser()
     if kind in DIFFUSION_KINDS:
         return TqdmParser()

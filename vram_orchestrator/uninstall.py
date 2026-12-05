@@ -26,7 +26,15 @@ import tty
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import APP_DIR, CONFIG_PATH, STATE_DIR, Config, ServiceConfig, expand
+from .config import (
+    APP_DIR,
+    CONFIG_PATH,
+    STATE_DIR,
+    Config,
+    ServiceConfig,
+    ServiceKind,
+    expand,
+)
 
 UNIT_NAME = "vram-orchestrator.service"
 HELPER_FILES = [Path("/usr/local/libexec/vram-orchestrator"),
@@ -34,9 +42,9 @@ HELPER_FILES = [Path("/usr/local/libexec/vram-orchestrator"),
 SYSTEMCTL = ["systemctl", "--user"]
 SUDO = ["sudo"]
 PLUGIN_LINKS = {  # kind -> where its plugin is linked, inside the tool's folder
-    "comfyui": [("custom_nodes", "vram_orchestrator")],
-    "invokeai": [("nodes", "vram_orchestrator"), ("invokeai-root/nodes", "vram_orchestrator")],
-    "forge": [("extensions", "vram-orchestrator")],
+    ServiceKind.COMFYUI: [("custom_nodes", "vram_orchestrator")],
+    ServiceKind.INVOKEAI: [("nodes", "vram_orchestrator"), ("invokeai-root/nodes", "vram_orchestrator")],
+    ServiceKind.FORGE: [("extensions", "vram-orchestrator")],
 }
 VENV_NAMES = ("venv", ".venv", "env")
 
@@ -78,7 +86,7 @@ def own_leftovers(config: Config) -> list[Leftover]:
     ]
     found += [Leftover("GPU counter helper (installed as root)", p, root=True) for p in HELPER_FILES]
     for svc in config.services:
-        if svc.kind == "polystrata":
+        if svc.kind == ServiceKind.POLYSTRATA:
             for p in benchmark.stale_files(strata_presets.profiles_dir(svc)):
                 found.append(Leftover("benchmark test profile", p))
     return [f for f in found if f.path.exists() or f.path.is_symlink()]
@@ -153,7 +161,7 @@ def report(svc: ServiceConfig) -> ServiceReport:
             rep.notes.append(f"runs {exe} from your PATH ({where or 'not found'}); not removed here")
     else:
         rep.found.append(Found("program", program_dir(svc, Path(exe))))
-    if svc.kind == "llamacpp" and (models := _arg(argv, "--models-dir")):
+    if svc.kind == ServiceKind.LLAMACPP and (models := _arg(argv, "--models-dir")):
         rep.found.append(Found("models", Path(models)))
     for key, value in svc.env.items():
         if key.endswith(("_DIR", "_ROOT", "_HOME")) and key not in ("VIRTUAL_ENV",):
@@ -457,7 +465,7 @@ def main(headless: bool = False, screen: Screen | None = None) -> int:
         gone = any(f.path in removed for f in rep.found)  # its program or its data (Open WebUI's filters)
         if "open-webui" in rep.svc.command and not gone:
             notes.append(f"{rep.svc.name}: delete the \"VRAM Orchestrator gate\" filter in Admin Panel → Functions.")
-        if rep.svc.kind == "polystrata" and not gone and "launch.py" in rep.svc.command:
+        if rep.svc.kind == ServiceKind.POLYSTRATA and not gone and "launch.py" in rep.svc.command:
             notes.append(f"{rep.svc.name}: it was started through this folder's plugins/polystrata/launch.py; "
                          "start it with its own serve/server.py from now on. Its strata-*.json.bak backups "
                          "(made when settings were saved) are yours to delete.")

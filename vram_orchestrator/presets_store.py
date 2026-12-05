@@ -12,6 +12,7 @@ from __future__ import annotations
 import html
 import logging
 import os
+from enum import StrEnum
 from pathlib import Path
 
 from . import benchmark as B
@@ -19,10 +20,19 @@ from . import completion
 from . import presets as P
 from . import strata_presets as S
 from .background import background
+from .config import ServiceKind
 from .control import RpcError
 
 log = logging.getLogger(__name__)
 
+
+
+class PresetsKind(StrEnum):
+    """Which presets a store (and its Settings tab) edits; also the name in its API calls
+    (store.<kind>.<method>)."""
+
+    LLAMA = "llama"  # llama-server's --models-preset file
+    STRATA = "strata"  # PolyStrata's profiles and strata-presets.ini
 
 class StoreError(RpcError):
     """A refusal to show the user (over the control API it arrives as its message)."""
@@ -112,8 +122,8 @@ class Store:
 
 
 class LlamaStore(Store):
-    kind = "llama"
-    SERVICE_KIND = "llamacpp"
+    kind = PresetsKind.LLAMA
+    SERVICE_KIND = ServiceKind.LLAMACPP
 
     def __init__(self, config, orch=None):
         super().__init__(config, orch)
@@ -245,8 +255,8 @@ def judge_llama(data: dict, key: str) -> tuple[completion.Entry | None, str | No
 
 
 class StrataStore(Store):
-    kind = "strata"
-    SERVICE_KIND = "polystrata"
+    kind = PresetsKind.STRATA
+    SERVICE_KIND = ServiceKind.POLYSTRATA
 
     def __init__(self, config, orch=None):
         super().__init__(config, orch)
@@ -428,7 +438,7 @@ def judge_strata(data: dict, key: str) -> tuple[completion.Entry | None, str | N
     return (documented.get(hint) if hint else None), problem
 
 
-STORES = {"llama": LlamaStore, "strata": StrataStore}
+STORES = {PresetsKind.LLAMA: LlamaStore, PresetsKind.STRATA: StrataStore}
 
 
 def make_stores(config, orch) -> dict[str, Store]:

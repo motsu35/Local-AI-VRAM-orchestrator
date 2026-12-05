@@ -14,8 +14,8 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFileDialog,
-    QFrame,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 
 from . import apps, compositor, desktop
 from .client import OrchestratorClient
-from .config import KINDS, Config, ServiceConfig
+from .config import KINDS, Config, ServiceConfig, ServiceKind
 from .control import Feature
 from .gpu_tab import GpuProcessesTab
 from .logs_tab import LogsTab
@@ -40,12 +40,12 @@ from .presets_tab import LlamaPresetsTab
 from .strata_tab import StrataPresetsTab
 
 KIND_LABELS = {
-    "llamacpp": "llama.cpp (router mode)",
-    "polystrata": "PolyStrata (--switch-on-request --lazy)",
-    "comfyui": "ComfyUI",
-    "invokeai": "InvokeAI",
-    "forge": "Forge / Forge Neo",
-    "generic": "Generic (start/stop only)",
+    ServiceKind.LLAMACPP: "llama.cpp (router mode)",
+    ServiceKind.POLYSTRATA: "PolyStrata (--switch-on-request --lazy)",
+    ServiceKind.COMFYUI: "ComfyUI",
+    ServiceKind.INVOKEAI: "InvokeAI",
+    ServiceKind.FORGE: "Forge / Forge Neo",
+    ServiceKind.GENERIC: "Generic (start/stop only)",
 }
 
 
@@ -74,7 +74,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(self.presets_tab, "llama.cpp presets")
         self.strata_tab = None
         self.logs_tab = None
-        if any(s.kind == "polystrata" for s in self.config.services):
+        if any(s.kind == ServiceKind.POLYSTRATA for s in self.config.services):
             self.strata_tab = StrataPresetsTab(self.config, orch)
             tabs.addTab(self.strata_tab, "Strata presets")
         if orch is not None:

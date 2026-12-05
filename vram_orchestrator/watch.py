@@ -3,7 +3,7 @@ extra dependency).
 
 Folders are watched, not files: editors (and the orchestrator itself) save by writing a temporary
 file and renaming it over the old one, which a watch on the file would lose. A Rule names a folder,
-which of its entries matter, and the kind of change they make ("config", "llama", "strata"); a rule
+which of its entries matter, and the kind of change they make (Changed); a rule
 with `subfolders` also watches the folders inside (a model folder holding its .gguf files). Changes
 are handed on in one call per quiet second, so a model download or a burst of saves is one change.
 
@@ -22,6 +22,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from .background import background
@@ -45,10 +46,18 @@ QUIET = 1.0  # seconds without events before the changes are handed on
 LONGEST = 5.0  # ... or at the latest this long after the first one
 
 
+class Changed(StrEnum):
+    """What a change on disk is about (Orchestrator.file_versions counts each)."""
+
+    CONFIG = "config"  # config.toml
+    LLAMA = "llama"  # a llama.cpp presets file, or its models
+    STRATA = "strata"  # PolyStrata's profiles, strata-presets.ini, or their models
+
+
 @dataclass(frozen=True)
 class Rule:
     folder: Path
-    kind: str
+    kind: Changed
     match: Callable[[str, bool], bool]  # (entry name, is a folder) -> it matters
     subfolders: bool = False  # also watch the folders in it; any .gguf change in them matters
 

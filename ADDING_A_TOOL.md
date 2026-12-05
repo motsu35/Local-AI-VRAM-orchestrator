@@ -6,7 +6,7 @@ video generator, an LLM server or a TTS server. Read this whole file before chan
 ## 0. Before you start
 
 1. Read `docs/HOW_IT_WORKS.md` and these files:
-   - `vram_orchestrator/config.py`: `KINDS`, `ROUTER_KINDS`, `ServiceConfig`
+   - `vram_orchestrator/config.py`: `ServiceKind`, `ROUTER_KINDS`, `ServiceConfig`
    - `vram_orchestrator/adapters.py`: `Adapter`, `RouterAdapter`, `ADAPTERS`
    - `vram_orchestrator/orchestrator.py`: `Orchestrator.request()`
    - `vram_orchestrator/scheduler.py`: the docstring at the top (the queueing rules)
@@ -39,14 +39,15 @@ a `generic` service in Settings → Services. Do not add a kind just for that.
 
 In `vram_orchestrator/config.py`:
 
-- Add the kind id (lower case, no spaces) to `KINDS`, before `"generic"`.
+- Add the kind to `ServiceKind`, before `GENERIC` (the value, lower case and without spaces, is
+  what `config.toml` stores). Compare kinds with its members (`ServiceKind.COMFYUI`), not strings.
 - If the tool serves several models by name, also add the id to `ROUTER_KINDS`. That gives it a
   model picker under Force load in the tray menu.
 - Only add an entry to `config.example.toml` if the user asks for one. A fresh install copies
   it to `config.toml`; its paths use `${VRAM_ORCH_ROOT}` / `${VRAM_ORCH_APP}`.
 
-In `vram_orchestrator/settings_dialog.py`, add a human-readable label to `KIND_LABELS`. Every
-kind in `KINDS` must have one, or the Settings dialog raises `KeyError`.
+In `vram_orchestrator/settings_dialog.py`, add a human-readable label to `KIND_LABELS`.
+`tests/test_kinds.py` fails until every kind has a label and an adapter.
 
 ## 3. Write the adapter
 

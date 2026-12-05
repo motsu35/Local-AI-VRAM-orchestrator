@@ -40,7 +40,8 @@ from .config import Config
 from .model_info import ModelInfoView
 from .presets_bench import SAVED_COLOR, BenchmarkControls
 from .presets_doc import PresetsDocument
-from .presets_store import StoreError, judge_llama, store_for
+from .presets_store import PresetsKind, StoreError, judge_llama, store_for
+from .watch import Changed
 
 log = logging.getLogger(__name__)
 
@@ -67,8 +68,8 @@ class PresetsTab(QWidget):
         "selected: edits made to other models since the last save are saved too."
     )
     SAVED_TEXT = "Defaults and all model configs saved successfully!"
-    KIND = ""  # its store (presets_store.STORES)
-    WATCH = ""  # its kind of file change (watch.py; Orchestrator.file_versions)
+    KIND: PresetsKind  # its store (presets_store.STORES)
+    WATCH: Changed  # the changes on disk it follows (Orchestrator.file_versions)
 
     @staticmethod
     def _judge(data: dict, key: str):
@@ -414,7 +415,7 @@ class PresetsTab(QWidget):
 
     def _file_version(self) -> int:
         versions = self.orch.file_versions if self.orch is not None else {}
-        return versions.get(self.WATCH, 0) if self.WATCH else 0
+        return versions.get(self.WATCH, 0)
 
     def _check_disk(self) -> None:
         version = self._file_version()
@@ -561,6 +562,6 @@ class LlamaPresetsTab(PresetsTab):
         "a loaded model whose settings changed is unloaded."
     )
 
-    KIND = "llama"
-    WATCH = "llama"
+    KIND = PresetsKind.LLAMA
+    WATCH = Changed.LLAMA
     _judge = staticmethod(judge_llama)

@@ -30,7 +30,7 @@ import socketserver
 import stat
 import time
 from collections.abc import Callable
-from enum import Enum
+from enum import StrEnum
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -280,7 +280,7 @@ def stop(server: _UnixHTTPServer) -> None:
 CALL_TIMEOUT = 15.0
 
 
-class Feature(str, Enum):
+class Feature(StrEnum):
     """What an orchestrator can do besides the calls every one answers: the GUI asks, and greys
     out what is missing (a headless one has no desktop)."""
 

@@ -6,6 +6,7 @@ import os
 import shlex
 import tomllib
 from dataclasses import asdict, dataclass, field, fields
+from enum import StrEnum
 from pathlib import Path
 
 import tomli_w
@@ -40,17 +41,28 @@ def expand(value: str) -> str:
     """~ and $VARIABLES in a path from the config."""
     return os.path.expanduser(os.path.expandvars(value))
 
-# Service kinds. Each kind maps to an adapter that knows how to query/unload that tool.
-KINDS = ("llamacpp", "polystrata", "comfyui", "invokeai", "forge", "generic")
+class ServiceKind(StrEnum):
+    """What a service is. Each kind has an adapter that knows how to query and unload that tool
+    (adapters.ADAPTERS); config.toml stores the value."""
+
+    LLAMACPP = "llamacpp"
+    POLYSTRATA = "polystrata"
+    COMFYUI = "comfyui"
+    INVOKEAI = "invokeai"
+    FORGE = "forge"
+    GENERIC = "generic"
+
+
+KINDS = tuple(ServiceKind)
 # Kinds that serve several models by name; the tray offers to load a specific one.
-ROUTER_KINDS = ("llamacpp", "polystrata")
+ROUTER_KINDS = (ServiceKind.LLAMACPP, ServiceKind.POLYSTRATA)
 
 
 @dataclass
 class ServiceConfig:
     id: str
     name: str
-    kind: str = "generic"
+    kind: str = ServiceKind.GENERIC
     command: str = ""
     cwd: str = ""
     env: dict[str, str] = field(default_factory=dict)
@@ -71,7 +83,7 @@ class ServiceConfig:
 
     @property
     def manages_memory(self) -> bool:
-        return self.kind != "generic"
+        return self.kind != ServiceKind.GENERIC
 
     @property
     def on_demand(self) -> bool:

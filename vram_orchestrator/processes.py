@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
+from enum import StrEnum
 
 import psutil
 
@@ -19,9 +20,20 @@ from .toollog import ServiceLog
 log = logging.getLogger(__name__)
 
 
+class ProcState(StrEnum):
+    """Where a service is: what status() says, and the tray shows."""
+
+    STOPPED = "stopped"
+    STARTING = "starting"  # started, not answering on its port yet
+    RUNNING = "running"
+    STOPPING = "stopping"
+    EXTERNAL = "external"  # running, started elsewhere (adopted)
+    UNKNOWN = "unknown"  # the GUI cannot reach the orchestrator (client.py)
+
+
 @dataclass
 class ProcStatus:
-    state: str  # stopped | starting | running | stopping | external
+    state: ProcState
     pid: int | None
     pids: set[int]
     reachable: bool
@@ -121,7 +133,7 @@ class ManagedProcess:
 
     def _track(self, st: ProcStatus) -> None:
         """Start / stop markers and the console tail for services started elsewhere."""
-        up = st.state != "stopped"
+        up = st.state != ProcState.STOPPED
         if up and not self.log.attached:
             # Started before this orchestrator (by an earlier run): follow its console file from here.
             self.log.attach(from_start=False)
@@ -136,9 +148,9 @@ class ManagedProcess:
         if self._own_alive():
             pid = self.proc.pid
             if self.stop_requested_at is not None:
-                state = "stopping"
+                state = ProcState.STOPPING
             else:
-                state = "running" if reachable or not port else "starting"
+                state = ProcState.RUNNING if reachable or not port else ProcState.STARTING
             return ProcStatus(state, pid, tree(pid), reachable)
         if self.proc is not None:
             self._reap()
@@ -148,11 +160,11 @@ class ManagedProcess:
                 pid = pid_listening_on(port)
                 self.adopted = (pid, _created(pid)) if pid else None
             pid = self.adopted[0] if self.adopted else None
-            state = "stopping" if self.stop_requested_at is not None else "external"
+            state = ProcState.STOPPING if self.stop_requested_at is not None else ProcState.EXTERNAL
             return ProcStatus(state, pid, tree(pid), True)
         self.adopted = None
         self.stop_requested_at = None
-        return ProcStatus("stopped", None, set(), False)
+        return ProcStatus(ProcState.STOPPED, None, set(), False)
 
     @property
     def external_pid(self) -> int | None:
@@ -175,7 +187,7 @@ class ManagedProcess:
             self._log_file = None
 
     def is_up(self) -> bool:
-        return self.status().state != "stopped"
+        return self.status().state != ProcState.STOPPED
 
     # ----- control ------------------------------------------------------------------
 
@@ -184,7 +196,7 @@ class ManagedProcess:
             self._start()
 
     def _start(self) -> None:
-        if self._status().state != "stopped":
+        if self._status().state != ProcState.STOPPED:
             return
         argv = self.cfg.argv()
         if not argv:

@@ -34,6 +34,7 @@ from . import control
 from .background import background
 from .config import STATE_DIR, Config, ServiceConfig
 from .control import CALLS, Feature, RpcError
+from .processes import ProcState
 
 log = logging.getLogger(__name__)
 
@@ -447,7 +448,7 @@ class OrchestratorClient:
         if not self.local:
             status["remote"] = {"host": self.host, "connected": self.connected, "error": self.error}
         if not self.connected:
-            status["services"] = [{**s, "state": "unknown"} for s in status["services"]]
+            status["services"] = [{**s, "state": ProcState.UNKNOWN} for s in status["services"]]
         return status
 
     def drain_events(self) -> list:

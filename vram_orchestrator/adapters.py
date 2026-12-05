@@ -16,7 +16,7 @@ import psutil
 
 from . import gguf
 from .background import background
-from .config import STATE_DIR, ServiceConfig
+from .config import STATE_DIR, ServiceConfig, ServiceKind
 
 log = logging.getLogger(__name__)
 
@@ -562,12 +562,12 @@ class PolyStrataAdapter(RouterAdapter):
 
 
 ADAPTERS = {
-    "llamacpp": LlamaAdapter,
-    "polystrata": PolyStrataAdapter,
-    "comfyui": ComfyAdapter,
-    "invokeai": InvokeAdapter,
-    "forge": ForgeAdapter,
-    "generic": GenericAdapter,
+    ServiceKind.LLAMACPP: LlamaAdapter,
+    ServiceKind.POLYSTRATA: PolyStrataAdapter,
+    ServiceKind.COMFYUI: ComfyAdapter,
+    ServiceKind.INVOKEAI: InvokeAdapter,
+    ServiceKind.FORGE: ForgeAdapter,
+    ServiceKind.GENERIC: GenericAdapter,
 }
 
 
