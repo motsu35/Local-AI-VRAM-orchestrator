@@ -209,10 +209,10 @@ class Orchestrator:
         """Have a running llama-server re-read its models folder and presets (GET /models?reload=1)."""
         if not svc.url or not port_open(svc.port()):
             return
-        from .adapters import http_json
+        from .adapters import service_json
 
         try:
-            http_json("GET", svc.url.rstrip("/") + "/models?reload=1", timeout=60)
+            service_json(svc, "GET", svc.url.rstrip("/") + "/models?reload=1", timeout=60)
         except AdapterError as e:
             log.warning("llama.cpp did not reload its models: %s", e)
 

@@ -34,6 +34,22 @@ Each service has:
 ↑ / ↓ set the order in the tray menu. Any program can be a **Generic** service; a tool whose model
 loads should be gated needs a plugin (see [Adding a tool](../ADDING_A_TOOL.md)).
 
+### API keys
+
+A service started with an API key gets it on the orchestrator's own calls too (checking what it
+is doing, loading and unloading models, re-reading presets, benchmarks). The key is read from the
+service's settings the way the tool reads it, so there is nothing to set twice:
+
+| Type | Where the key is found |
+|---|---|
+| llama.cpp | `--api-key` (the first of a comma-separated list), `--api-key-file`, `$LLAMA_API_KEY`, `$LLAMA_ARG_API_KEY_FILE` |
+| PolyStrata | `--api-key`, `$STRATA_API_KEY`, or `api_key` in the profile it starts with (`--config`) |
+| Forge | `--api-auth user:password` (sent as HTTP basic auth) |
+
+Environment variables count whether they are set in the service's Environment or inherited by
+the orchestrator. The key is only ever sent to that service; it is not logged, and a GUI on another
+machine never receives it. ComfyUI and InvokeAI have no API keys of their own.
+
 ## General tab
 
 ![General](images/settings_general.png)
