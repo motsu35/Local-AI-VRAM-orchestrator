@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -16,7 +17,7 @@ import psutil
 
 from . import gguf
 from .background import background
-from .config import STATE_DIR, ServiceConfig, ServiceKind
+from .config import STATE_DIR, ServiceConfig, ServiceKind, arg_value
 
 log = logging.getLogger(__name__)
 
@@ -25,9 +26,12 @@ class AdapterError(Exception):
     pass
 
 
-def http_json(method: str, url: str, body: dict | None = None, timeout: float = 3.0):
+def http_json(method: str, url: str, body: dict | None = None, timeout: float = 3.0,
+              headers: dict[str, str] | None = None):
+    """A JSON call. Calls to a service go through service_json (or Adapter.http_json), which add
+    the service's API key; `headers` never appear in an error message."""
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method)
+    req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
     if data is not None:
         req.add_header("Content-Type", "application/json")
     try:
@@ -52,6 +56,38 @@ class PollResult:
     detail: dict = field(default_factory=dict)
 
 
+def _first_key(value) -> str:
+    """The first key of a list of them: a comma-separated string, or a list."""
+    keys = value if isinstance(value, (list, tuple)) else str(value or "").split(",")
+    return next((str(k).strip() for k in keys if str(k).strip()), "")
+
+
+def _key_from_file(path: Path | None) -> str:
+    """The first key in a keys file (one per line; # starts a comment)."""
+    if path is None:
+        return ""
+    try:
+        lines = path.read_text().splitlines()
+    except OSError as e:
+        log.warning("Cannot read the API key file %s: %s", path, e)
+        return ""
+    return next((line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")), "")
+
+
+def _env(cfg: ServiceConfig, name: str) -> str:
+    """An environment variable as the service sees it: its own settings, else inherited."""
+    return cfg.resolved_env().get(name, "")
+
+
+def _env_path(cfg: ServiceConfig, name: str) -> Path | None:
+    value = _env(cfg, name)
+    return cfg.resolve_path(value) if value else None
+
+
+def _bearer(key: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
 class Adapter:
     # True when the tool itself postpones an unload until its current job finishes.
     defers_unload = False
@@ -61,6 +97,16 @@ class Adapter:
 
     def url(self, path: str) -> str:
         return self.cfg.url.rstrip("/") + path
+
+    @classmethod
+    def auth_headers(cls, cfg: ServiceConfig) -> dict[str, str]:
+        """What the orchestrator's own calls to the service must send to be let in: the API key
+        the service was started with, found the way the tool finds it ({}: none)."""
+        return {}
+
+    def http_json(self, method: str, url: str, body: dict | None = None, timeout: float = 3.0):
+        """http_json, with the service's API key."""
+        return http_json(method, url, body, timeout, self.auth_headers(self.cfg))
 
     def poll(self) -> PollResult:
         return PollResult(reachable=True)
@@ -94,15 +140,15 @@ class ComfyAdapter(Adapter):
     defers_unload = True  # /free is applied by the prompt worker between prompts
 
     def poll(self) -> PollResult:
-        q = http_json("GET", self.url("/queue"))
+        q = self.http_json("GET", self.url("/queue"))
         running = len(q.get("queue_running", []))
         pending = len(q.get("queue_pending", []))
         return PollResult(True, busy=running > 0, detail={"running": running, "pending": pending})
 
     def unload(self, force: bool) -> None:
         if force:
-            http_json("POST", self.url("/interrupt"), {})
-        http_json("POST", self.url("/free"), {"unload_models": True, "free_memory": True})
+            self.http_json("POST", self.url("/interrupt"), {})
+        self.http_json("POST", self.url("/free"), {"unload_models": True, "free_memory": True})
 
 
 class InvokeAdapter(Adapter):
@@ -117,14 +163,14 @@ class InvokeAdapter(Adapter):
             return requested
         if key not in self._names:
             try:
-                info = http_json("GET", self.url(f"/api/v2/models/i/{urllib.parse.quote(key)}"))
+                info = self.http_json("GET", self.url(f"/api/v2/models/i/{urllib.parse.quote(key)}"))
                 self._names[key] = str(info.get("name") or requested) if isinstance(info, dict) else requested
             except AdapterError:
                 return requested
         return self._names[key]
 
     def poll(self) -> PollResult:
-        st = http_json("GET", self.url("/api/v1/queue/default/status"))
+        st = self.http_json("GET", self.url("/api/v1/queue/default/status"))
         q = st.get("queue", {})
         return PollResult(
             True,
@@ -134,16 +180,16 @@ class InvokeAdapter(Adapter):
 
     def unload(self, force: bool) -> None:
         if force:
-            current = http_json("GET", self.url("/api/v1/queue/default/current"))
+            current = self.http_json("GET", self.url("/api/v1/queue/default/current"))
             if isinstance(current, dict) and current.get("item_id") is not None:
-                http_json("PUT", self.url(f"/api/v1/queue/default/i/{current['item_id']}/cancel"))
-        http_json("POST", self.url("/api/v2/models/empty_model_cache"))
+                self.http_json("PUT", self.url(f"/api/v1/queue/default/i/{current['item_id']}/cancel"))
+        self.http_json("POST", self.url("/api/v2/models/empty_model_cache"))
         if force:
             # Models still locked by the cancelled job are skipped; sweep again once it stops.
             def retry():
                 time.sleep(3)
                 try:
-                    http_json("POST", self.url("/api/v2/models/empty_model_cache"))
+                    self.http_json("POST", self.url("/api/v2/models/empty_model_cache"))
                 except AdapterError as e:
                     log.warning("InvokeAI second cache sweep failed: %s", e)
 
@@ -153,12 +199,20 @@ class InvokeAdapter(Adapter):
 class ForgeAdapter(Adapter):
     """Talks to the routes added by plugins/forge/vram-orchestrator."""
 
+    @classmethod
+    def auth_headers(cls, cfg: ServiceConfig) -> dict[str, str]:
+        """--api-auth user:password[,user2:password2]: HTTP basic auth, with the first pair."""
+        pair = _first_key(cfg.arg("--api-auth"))
+        if ":" not in pair:
+            return {}
+        return {"Authorization": "Basic " + base64.b64encode(pair.encode()).decode()}
+
     def poll(self) -> PollResult:
-        st = http_json("GET", self.url("/vram-orchestrator/status"))
+        st = self.http_json("GET", self.url("/vram-orchestrator/status"))
         return PollResult(True, busy=bool(st.get("busy")), detail=st)
 
     def unload(self, force: bool) -> None:
-        http_json("POST", self.url("/vram-orchestrator/unload"), {"force": force})
+        self.http_json("POST", self.url("/vram-orchestrator/unload"), {"force": force})
 
     def model_name(self, requested: str, result: PollResult) -> str:
         return str(result.detail.get("model") or "") or requested
@@ -171,13 +225,6 @@ def _slot_context(slot: dict) -> int:
         nxt = nxt[0] if nxt else {}
     decoded = (nxt or {}).get("n_decoded", 0) if isinstance(nxt, dict) else 0
     return int(slot.get("n_prompt_tokens") or 0) + int(decoded or 0)
-
-
-def _arg(args: list[str], *names: str) -> str | None:
-    for i, a in enumerate(args[:-1]):
-        if a in names:
-            return args[i + 1]
-    return None
 
 
 class RouterAdapter(Adapter):
@@ -277,10 +324,21 @@ class RouterAdapter(Adapter):
 class LlamaAdapter(RouterAdapter):
     """llama-server in router mode (--models-dir / --models-preset, --models-max 1)."""
 
+    @classmethod
+    def auth_headers(cls, cfg: ServiceConfig) -> dict[str, str]:
+        """llama-server's key: --api-key (a list: the first), --api-key-file, or the same through
+        $LLAMA_API_KEY / $LLAMA_ARG_API_KEY_FILE."""
+        return _bearer(
+            _first_key(cfg.arg("--api-key"))
+            or _key_from_file(cfg.path_arg("--api-key-file"))
+            or _first_key(_env(cfg, "LLAMA_API_KEY"))
+            or _key_from_file(_env_path(cfg, "LLAMA_ARG_API_KEY_FILE"))
+        )
+
     MEASURED_PATH = STATE_DIR / "llama_measured.json"
 
     def _refresh(self) -> None:
-        data = http_json("GET", self.url("/models"))
+        data = self.http_json("GET", self.url("/models"))
         self._models = {m["id"]: m for m in data.get("data", [])}
 
     def _status(self, model: str) -> str:
@@ -295,7 +353,7 @@ class LlamaAdapter(RouterAdapter):
                 busy = True
                 continue
             try:
-                slots = http_json("GET", self.url(f"/slots?model={urllib.parse.quote(model)}&autoload=false"))
+                slots = self.http_json("GET", self.url(f"/slots?model={urllib.parse.quote(model)}&autoload=false"))
             except AdapterError:
                 continue
             if not isinstance(slots, list):
@@ -313,14 +371,14 @@ class LlamaAdapter(RouterAdapter):
     def unload(self, force: bool) -> None:
         # Graceful vs. forced is decided by the scheduler (it waits for idle slots first).
         for model in self.loaded_models():
-            http_json("POST", self.url("/models/unload"), {"model": model})
+            self.http_json("POST", self.url("/models/unload"), {"model": model})
 
     def load(self, model: str) -> None:
-        http_json("POST", self.url("/models/load"), {"model": model}, timeout=10)
+        self.http_json("POST", self.url("/models/load"), {"model": model}, timeout=10)
 
     def model_file(self, model: str) -> str | None:
         """The --model path the router starts `model` with, if it has said."""
-        return _arg(self._models.get(model, {}).get("status", {}).get("args", []), "--model", "-m")
+        return arg_value(self._models.get(model, {}).get("status", {}).get("args", []), "--model", "-m")
 
     def models_on_disk(self) -> list[str]:
         """The models whose weights are there: downloads in the router's cache, and models whose
@@ -338,9 +396,9 @@ class LlamaAdapter(RouterAdapter):
         args = self._models.get(model, {}).get("status", {}).get("args", [])
         if not args:
             return None
-        ctx = _arg(args, "--ctx-size", "-c") or "default"
-        ctk = _arg(args, "--cache-type-k", "-ctk") or "f16"
-        ctv = _arg(args, "--cache-type-v", "-ctv") or "f16"
+        ctx = arg_value(args, "--ctx-size", "-c") or "default"
+        ctk = arg_value(args, "--cache-type-k", "-ctk") or "f16"
+        ctv = arg_value(args, "--cache-type-v", "-ctv") or "f16"
         return f"{model}|ctx={ctx}|k={ctk}|v={ctv}"
 
     def estimate(self, model: str) -> int | None:
@@ -348,17 +406,17 @@ class LlamaAdapter(RouterAdapter):
         if key and key in self._measured:
             return self._measured[key]
         args = self._models.get(model, {}).get("status", {}).get("args", [])
-        path = _arg(args, "--model", "-m")
+        path = arg_value(args, "--model", "-m")
         if not path:
             return None
-        ctx = _arg(args, "--ctx-size", "-c")
+        ctx = arg_value(args, "--ctx-size", "-c")
         try:
             est = gguf.estimate(
                 path,
                 int(ctx) if ctx else None,
-                _arg(args, "--cache-type-k", "-ctk") or "f16",
-                _arg(args, "--cache-type-v", "-ctv") or "f16",
-                _arg(args, "--mmproj", "-mm"),
+                arg_value(args, "--cache-type-k", "-ctk") or "f16",
+                arg_value(args, "--cache-type-v", "-ctv") or "f16",
+                arg_value(args, "--mmproj", "-mm"),
             )
         except (OSError, gguf.GGUFError, ValueError) as e:
             self._log_estimate(model, -1, f"Could not estimate {model}: {e}", logging.WARNING)
@@ -400,6 +458,18 @@ class PolyStrataAdapter(RouterAdapter):
         self._names: dict[str, str] = {}  # lower-case id / alias / config name -> id
         self._configs: dict[str, tuple[float, dict]] = {}  # config path -> (mtime, parsed)
 
+    @classmethod
+    def auth_headers(cls, cfg: ServiceConfig) -> dict[str, str]:
+        """PolyStrata's key: --api-key (also $STRATA_API_KEY), else "api_key" in the config it starts
+        with (a comma-separated string or a list: the first)."""
+        key = _first_key(cfg.arg("--api-key")) or _first_key(_env(cfg, "STRATA_API_KEY"))
+        if not key and (start := cfg.path_arg("--config")) is not None:
+            try:
+                key = _first_key(json.loads(start.read_text()).get("api_key"))
+            except (OSError, ValueError, AttributeError):
+                pass
+        return _bearer(key)
+
     def current_entry(self) -> dict | None:
         """The model PolyStrata has now (loaded or, with --lazy, not yet), asked afresh: its
         /api/models entry (id, config file, ...). Raises AdapterError when it does not answer."""
@@ -407,7 +477,7 @@ class PolyStrataAdapter(RouterAdapter):
         return next((e for e in self._models.values() if e.get("current")), None)
 
     def _refresh(self) -> None:
-        data = http_json("GET", self.url("/api/models"), timeout=10)
+        data = self.http_json("GET", self.url("/api/models"), timeout=10)
         if not isinstance(data, dict):
             raise AdapterError(f"GET {self.url('/api/models')}: unexpected answer {data!r:.200}")
         models = {}
@@ -451,14 +521,14 @@ class PolyStrataAdapter(RouterAdapter):
 
     def poll(self) -> PollResult:
         self._refresh()
-        st = http_json("GET", self.url("/v1/status"))
+        st = self.http_json("GET", self.url("/v1/status"))
         activity = st.get("activity", {}) if isinstance(st, dict) else {}
         in_flight = int(activity.get("in_flight") or 0)
         loading = any(self._status(m) == "loading" for m in self._models)
         detail = {"loaded": self.loaded_models(), "in_flight": in_flight}
         # The profile's --max-context, until PolyStrata's output names the window size.
         for model in detail["loaded"]:
-            ctx = _arg([str(a) for a in self._config(model).get("args", [])], "--max-context", "--ctx")
+            ctx = arg_value([str(a) for a in self._config(model).get("args", [])], "--max-context", "--ctx")
             if ctx and ctx.isdigit():
                 detail["n_ctx"] = int(ctx)
         return PollResult(True, busy=in_flight > 0 or loading, detail=detail)
@@ -469,7 +539,7 @@ class PolyStrataAdapter(RouterAdapter):
             return
         # The scheduler sends a graceful unload only once the server looked idle; a request
         # that arrived since is waited for instead of failing with 409.
-        http_json(
+        self.http_json(
             "POST", self.url(f"/v1/unload?wait={self.UNLOAD_WAIT_S}"), {}, timeout=self.UNLOAD_WAIT_S + 15
         )
 
@@ -491,7 +561,7 @@ class PolyStrataAdapter(RouterAdapter):
         engines = [p for p in psutil.Process(server).children(recursive=True) if p.name().startswith("strata")]
         if not engines:
             # Nothing running; the plain unload is all there is to do.
-            http_json("POST", self.url("/v1/unload"), {})
+            self.http_json("POST", self.url("/v1/unload"), {})
             return
         for p in engines:
             log.info("Force unload: terminating %s (pid %d)", p.name(), p.pid)
@@ -501,7 +571,7 @@ class PolyStrataAdapter(RouterAdapter):
             p.kill()
 
     def load(self, model: str) -> None:
-        http_json("POST", self.url("/v1/load"), {"model": model}, timeout=self.LOAD_TIMEOUT_S)
+        self.http_json("POST", self.url("/v1/load"), {"model": model}, timeout=self.LOAD_TIMEOUT_S)
 
     def _config(self, model: str) -> dict:
         path = self._models.get(model, {}).get("config")
@@ -523,9 +593,9 @@ class PolyStrataAdapter(RouterAdapter):
         args = [str(a) for a in cfg.get("args", [])]
         if not args:
             return None
-        ctx = _arg(args, "--max-context", "--ctx") or "default"
-        cache = _arg(args, "--expert-cache") or "auto"
-        reserve = _arg(args, "--vram-reserve-mib") or "0"
+        ctx = arg_value(args, "--max-context", "--ctx") or "default"
+        cache = arg_value(args, "--expert-cache") or "auto"
+        reserve = arg_value(args, "--vram-reserve-mib") or "0"
         vision = "gpu" if (cfg.get("vision") or {}).get("gpu") else "cpu"
         return f"{model}|ctx={ctx}|experts={cache}|reserve={reserve}|vision={vision}"
 
@@ -536,12 +606,12 @@ class PolyStrataAdapter(RouterAdapter):
         cfg = self._config(model)
         args = [str(a) for a in cfg.get("args", [])]
         # strata-poly takes --model; the Strata engine (Qwen3.8 packs) takes --native.
-        path = _arg(args, "--model", "--native")
+        path = arg_value(args, "--model", "--native")
         if not path:
             return self.WHOLE_CARD
         if not os.path.isabs(path):
             path = os.path.join(cfg.get("cwd") or os.path.dirname(self._models[model]["config"]), path)
-        ctx = _arg(args, "--max-context", "--ctx")
+        ctx = arg_value(args, "--max-context", "--ctx")
         vision = cfg.get("vision") or {}
         try:
             est = gguf.estimate(
@@ -573,3 +643,13 @@ ADAPTERS = {
 
 def make_adapter(cfg: ServiceConfig) -> Adapter:
     return ADAPTERS.get(cfg.kind, GenericAdapter)(cfg)
+
+
+def auth_headers(cfg: ServiceConfig) -> dict[str, str]:
+    """The headers the service's API key needs (its kind's Adapter.auth_headers)."""
+    return ADAPTERS.get(cfg.kind, GenericAdapter).auth_headers(cfg)
+
+
+def service_json(cfg: ServiceConfig, method: str, url: str, body: dict | None = None, timeout: float = 3.0):
+    """A call to a service from outside its adapter (presets, benchmarks): with its API key."""
+    return http_json(method, url, body, timeout, auth_headers(cfg))

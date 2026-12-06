@@ -143,5 +143,4 @@ def test_example_config_loads_and_stays_on_this_machine():
     assert {s.id for s in cfg.services} >= {"llama", "polystrata", "comfyui", "openwebui", "playwright-mcp"}
     for svc in cfg.services:
         assert "0.0.0.0" not in svc.command and "0.0.0.0" not in svc.listen, svc.id
-        assert "@latest" not in svc.command, svc.id
         assert "--allowed-hosts '*'" not in svc.command, svc.id

@@ -163,7 +163,7 @@ class LlamaStore(Store):
         opts = P.options(own)
 
         def named(*keys: str) -> list[Path]:
-            return [P._resolve(self.svc, opts[k]) for k in keys if opts.get(k)]
+            return [self.svc.resolve_path(opts[k]) for k in keys if opts.get(k)]
 
         files = named("model", "m") or P.model_files(P.models_dir(self.svc), name)
         adapter = self._adapter()
@@ -217,17 +217,18 @@ class LlamaStore(Store):
         """Have a running router re-read the preset file (GET /models?reload=1)."""
         if self.svc is None or not self.svc.url:
             return
-        from .adapters import AdapterError, http_json
+        from .adapters import AdapterError, service_json
         from .processes import port_open
 
-        url = self.svc.url.rstrip("/") + "/models?reload=1"
-        port = self.svc.port()
+        svc = self.svc
+        url = svc.url.rstrip("/") + "/models?reload=1"
+        port = svc.port()
 
         def run() -> None:
             if not port_open(port):
                 return
             try:
-                http_json("GET", url, timeout=30)
+                service_json(svc, "GET", url, timeout=30)
             except AdapterError as e:
                 log.warning("llama.cpp did not reload presets: %s", e)
 

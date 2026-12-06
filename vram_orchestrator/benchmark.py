@@ -141,7 +141,8 @@ def _wait(stop: threading.Event, seconds: float) -> None:
         raise Stopped()
 
 
-def chat_speed(url: str, model: str, max_tokens: int, stop: threading.Event, opener=urllib.request.urlopen) -> float:
+def chat_speed(url: str, model: str, max_tokens: int, stop: threading.Event, opener=urllib.request.urlopen,
+               headers: dict[str, str] | None = None) -> float:
     """Generate up to `max_tokens` with the benchmark prompt; tokens per second of generation."""
     body = {
         "model": model,
@@ -154,7 +155,7 @@ def chat_speed(url: str, model: str, max_tokens: int, stop: threading.Event, ope
     req = urllib.request.Request(
         url.rstrip("/") + "/v1/chat/completions",
         data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **(headers or {})},
         method="POST",
     )
     first = last = None
@@ -347,11 +348,12 @@ def best(results: list[Result]) -> Result | None:
 # ----- the tools ----------------------------------------------------------------------------
 
 
-def _http(method: str, url: str, body: dict | None = None, timeout: float = 30.0):
-    from .adapters import AdapterError, http_json
+def _http(svc, method: str, url: str, body: dict | None = None, timeout: float = 30.0):
+    """A call to the benchmarked service (with its API key)."""
+    from .adapters import AdapterError, service_json
 
     try:
-        return http_json(method, url, body, timeout=timeout)
+        return service_json(svc, method, url, body, timeout=timeout)
     except AdapterError as e:
         raise BenchError(str(e)) from None
 
@@ -403,7 +405,9 @@ class _ServiceBackend(Backend):
             _wait(self.stop, 0.5)
 
     def generate(self, max_tokens: int) -> float:
-        speed = chat_speed(self.url, self.model_name, max_tokens, self.stop)
+        from .adapters import auth_headers
+
+        speed = chat_speed(self.url, self.model_name, max_tokens, self.stop, headers=auth_headers(self.svc))
         self.orch.activity(self.svc.id)  # working: its idle timer starts again
         return speed
 
@@ -433,7 +437,7 @@ class LlamaBackend(_ServiceBackend):
 
     def begin(self) -> None:
         self._ensure_running()
-        models = _http("GET", self.url + "/models")
+        models = _http(self.svc, "GET", self.url + "/models")
         entries = {m.get("id"): m for m in (models or {}).get("data", [])}
         entry = entries.get(self.model)
         if entry is None:
@@ -466,10 +470,10 @@ class LlamaBackend(_ServiceBackend):
             if section is not None:
                 presets.sections[self.model_name] = section
             presets.save(self.preset_path)
-        _http("GET", self.url + "/models?reload=1", timeout=300)  # unloads a bench model that changed
+        _http(self.svc, "GET", self.url + "/models?reload=1", timeout=300)  # unloads a bench model that changed
 
     def _status(self) -> dict:
-        models = _http("GET", self.url + "/models")
+        models = _http(self.svc, "GET", self.url + "/models")
         for m in (models or {}).get("data", []):
             if m.get("id") == self.model_name:
                 return m.get("status", {})
@@ -487,7 +491,7 @@ class LlamaBackend(_ServiceBackend):
                 raise BenchError("waited too long for VRAM")
             _wait(self.stop, float(getattr(decision, "retry_after", 1.0) or 1.0))
         if self._status().get("value") != "loaded":
-            _http("POST", self.url + "/models/load", {"model": self.model_name})
+            _http(self.svc, "POST", self.url + "/models/load", {"model": self.model_name})
         deadline = time.monotonic() + LOAD_TIMEOUT
         seen_loading = False
         while True:
@@ -525,7 +529,7 @@ class StrataBackend(_ServiceBackend):
         return self.profile.with_name(f"{self.profile.stem}{BENCH_TAG}-{slot}.json")
 
     def _models(self) -> list[dict]:
-        data = _http("GET", self.url + "/api/models", timeout=30)
+        data = _http(self.svc, "GET", self.url + "/api/models", timeout=30)
         return data.get("models", []) if isinstance(data, dict) else []
 
     def begin(self) -> None:
@@ -552,7 +556,7 @@ class StrataBackend(_ServiceBackend):
         tmp.replace(path)
         # The switch asks the orchestrator for VRAM (plugins/polystrata/launch.py) and returns
         # once the model has started.
-        _in_background(lambda: _http("POST", self.url + "/api/models/load", {"model": self.model_name},
+        _in_background(lambda: _http(self.svc, "POST", self.url + "/api/models/load", {"model": self.model_name},
                                      timeout=LOAD_TIMEOUT), self.stop, LOAD_TIMEOUT + 60)
         current = next((m for m in self._models() if m.get("current")), {})
         if current.get("id") != self.model_name:
@@ -566,9 +570,9 @@ class StrataBackend(_ServiceBackend):
         switch_back = bool(model and loaded and BENCH_TAG not in model)
         try:
             if switch_back:  # the model it had, loaded again (through the orchestrator's queue)
-                _http("POST", self.url + "/api/models/load", {"model": model}, timeout=LOAD_TIMEOUT)
+                _http(self.svc, "POST", self.url + "/api/models/load", {"model": model}, timeout=LOAD_TIMEOUT)
             else:
-                _http("POST", self.url + "/api/models/unload", {}, timeout=120)
+                _http(self.svc, "POST", self.url + "/api/models/unload", {}, timeout=120)
         finally:
             self._remove()
         if not switch_back:

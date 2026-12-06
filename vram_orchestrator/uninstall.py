@@ -33,6 +33,7 @@ from .config import (
     Config,
     ServiceConfig,
     ServiceKind,
+    arg_value,
     expand,
 )
 
@@ -133,13 +134,6 @@ def program_dir(svc: ServiceConfig, exe: Path) -> Path:
     return _repo_root(root)
 
 
-def _arg(argv: list[str], flag: str) -> str | None:
-    for i, a in enumerate(argv[:-1]):
-        if a == flag:
-            return argv[i + 1]
-    return None
-
-
 def report(svc: ServiceConfig) -> ServiceReport:
     rep = ServiceReport(svc)
     try:
@@ -161,7 +155,7 @@ def report(svc: ServiceConfig) -> ServiceReport:
             rep.notes.append(f"runs {exe} from your PATH ({where or 'not found'}); not removed here")
     else:
         rep.found.append(Found("program", program_dir(svc, Path(exe))))
-    if svc.kind == ServiceKind.LLAMACPP and (models := _arg(argv, "--models-dir")):
+    if svc.kind == ServiceKind.LLAMACPP and (models := arg_value(argv, "--models-dir")):
         rep.found.append(Found("models", Path(models)))
     for key, value in svc.env.items():
         if key.endswith(("_DIR", "_ROOT", "_HOME")) and key not in ("VIRTUAL_ENV",):
