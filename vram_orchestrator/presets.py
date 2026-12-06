@@ -78,30 +78,12 @@ def inherited(defaults: str, override: str) -> dict[str, str]:
     return {k: v for k, v in options(defaults).items() if k not in own}
 
 
-def _arg(argv: list[str], flag: str) -> str | None:
-    for i, a in enumerate(argv):
-        if a == flag and i + 1 < len(argv):
-            return argv[i + 1]
-        if a.startswith(flag + "="):
-            return a.split("=", 1)[1]
-    return None
-
-
-def _resolve(svc: ServiceConfig, value: str) -> Path:
-    p = Path(os.path.expanduser(value))
-    if not p.is_absolute() and svc.cwd:
-        p = Path(svc.workdir()) / p
-    return p
-
-
 def preset_path(svc: ServiceConfig | None) -> Path:
-    value = _arg(svc.argv(), "--models-preset") if svc else None
-    return _resolve(svc, value) if value else LLAMA_PRESETS_PATH
+    return (svc.path_arg("--models-preset") if svc else None) or LLAMA_PRESETS_PATH
 
 
 def models_dir(svc: ServiceConfig | None) -> Path | None:
-    value = _arg(svc.argv(), "--models-dir") if svc else None
-    return _resolve(svc, value) if value else None
+    return svc.path_arg("--models-dir") if svc else None
 
 
 def _is_companion(fname: str) -> bool:

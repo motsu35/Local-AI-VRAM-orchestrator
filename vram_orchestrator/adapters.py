@@ -16,7 +16,7 @@ import psutil
 
 from . import gguf
 from .background import background
-from .config import STATE_DIR, ServiceConfig, ServiceKind
+from .config import STATE_DIR, ServiceConfig, ServiceKind, arg_value
 
 log = logging.getLogger(__name__)
 
@@ -173,13 +173,6 @@ def _slot_context(slot: dict) -> int:
     return int(slot.get("n_prompt_tokens") or 0) + int(decoded or 0)
 
 
-def _arg(args: list[str], *names: str) -> str | None:
-    for i, a in enumerate(args[:-1]):
-        if a in names:
-            return args[i + 1]
-    return None
-
-
 class RouterAdapter(Adapter):
     """A server that lists several models and loads one by name (llama.cpp router, PolyStrata).
 
@@ -320,7 +313,7 @@ class LlamaAdapter(RouterAdapter):
 
     def model_file(self, model: str) -> str | None:
         """The --model path the router starts `model` with, if it has said."""
-        return _arg(self._models.get(model, {}).get("status", {}).get("args", []), "--model", "-m")
+        return arg_value(self._models.get(model, {}).get("status", {}).get("args", []), "--model", "-m")
 
     def models_on_disk(self) -> list[str]:
         """The models whose weights are there: downloads in the router's cache, and models whose
@@ -338,9 +331,9 @@ class LlamaAdapter(RouterAdapter):
         args = self._models.get(model, {}).get("status", {}).get("args", [])
         if not args:
             return None
-        ctx = _arg(args, "--ctx-size", "-c") or "default"
-        ctk = _arg(args, "--cache-type-k", "-ctk") or "f16"
-        ctv = _arg(args, "--cache-type-v", "-ctv") or "f16"
+        ctx = arg_value(args, "--ctx-size", "-c") or "default"
+        ctk = arg_value(args, "--cache-type-k", "-ctk") or "f16"
+        ctv = arg_value(args, "--cache-type-v", "-ctv") or "f16"
         return f"{model}|ctx={ctx}|k={ctk}|v={ctv}"
 
     def estimate(self, model: str) -> int | None:
@@ -348,17 +341,17 @@ class LlamaAdapter(RouterAdapter):
         if key and key in self._measured:
             return self._measured[key]
         args = self._models.get(model, {}).get("status", {}).get("args", [])
-        path = _arg(args, "--model", "-m")
+        path = arg_value(args, "--model", "-m")
         if not path:
             return None
-        ctx = _arg(args, "--ctx-size", "-c")
+        ctx = arg_value(args, "--ctx-size", "-c")
         try:
             est = gguf.estimate(
                 path,
                 int(ctx) if ctx else None,
-                _arg(args, "--cache-type-k", "-ctk") or "f16",
-                _arg(args, "--cache-type-v", "-ctv") or "f16",
-                _arg(args, "--mmproj", "-mm"),
+                arg_value(args, "--cache-type-k", "-ctk") or "f16",
+                arg_value(args, "--cache-type-v", "-ctv") or "f16",
+                arg_value(args, "--mmproj", "-mm"),
             )
         except (OSError, gguf.GGUFError, ValueError) as e:
             self._log_estimate(model, -1, f"Could not estimate {model}: {e}", logging.WARNING)
@@ -458,7 +451,7 @@ class PolyStrataAdapter(RouterAdapter):
         detail = {"loaded": self.loaded_models(), "in_flight": in_flight}
         # The profile's --max-context, until PolyStrata's output names the window size.
         for model in detail["loaded"]:
-            ctx = _arg([str(a) for a in self._config(model).get("args", [])], "--max-context", "--ctx")
+            ctx = arg_value([str(a) for a in self._config(model).get("args", [])], "--max-context", "--ctx")
             if ctx and ctx.isdigit():
                 detail["n_ctx"] = int(ctx)
         return PollResult(True, busy=in_flight > 0 or loading, detail=detail)
@@ -523,9 +516,9 @@ class PolyStrataAdapter(RouterAdapter):
         args = [str(a) for a in cfg.get("args", [])]
         if not args:
             return None
-        ctx = _arg(args, "--max-context", "--ctx") or "default"
-        cache = _arg(args, "--expert-cache") or "auto"
-        reserve = _arg(args, "--vram-reserve-mib") or "0"
+        ctx = arg_value(args, "--max-context", "--ctx") or "default"
+        cache = arg_value(args, "--expert-cache") or "auto"
+        reserve = arg_value(args, "--vram-reserve-mib") or "0"
         vision = "gpu" if (cfg.get("vision") or {}).get("gpu") else "cpu"
         return f"{model}|ctx={ctx}|experts={cache}|reserve={reserve}|vision={vision}"
 
@@ -536,12 +529,12 @@ class PolyStrataAdapter(RouterAdapter):
         cfg = self._config(model)
         args = [str(a) for a in cfg.get("args", [])]
         # strata-poly takes --model; the Strata engine (Qwen3.8 packs) takes --native.
-        path = _arg(args, "--model", "--native")
+        path = arg_value(args, "--model", "--native")
         if not path:
             return self.WHOLE_CARD
         if not os.path.isabs(path):
             path = os.path.join(cfg.get("cwd") or os.path.dirname(self._models[model]["config"]), path)
-        ctx = _arg(args, "--max-context", "--ctx")
+        ctx = arg_value(args, "--max-context", "--ctx")
         vision = cfg.get("vision") or {}
         try:
             est = gguf.estimate(

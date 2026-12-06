@@ -43,6 +43,18 @@ def expand(value: str) -> str:
     return os.path.expanduser(os.path.expandvars(value))
 
 
+def arg_value(args: list[str], *names: str) -> str | None:
+    """The value of the first of `names` given in a command's arguments: `--flag value` or
+    `--flag=value` (None: not given)."""
+    for i, a in enumerate(args):
+        if a in names and i + 1 < len(args):
+            return args[i + 1]
+        flag, eq, value = a.partition("=")
+        if eq and flag in names:
+            return value
+    return None
+
+
 class Expansion(StrEnum):
     """How a service setting is expanded when the service starts (ServiceConfig)."""
 
@@ -125,6 +137,26 @@ class ServiceConfig:
     def workdir(self) -> str | None:
         """The working directory, ~ and $VARIABLES expanded (None: not set)."""
         return expand(self.cwd) if self.cwd else None
+
+    def arg(self, *names: str) -> str | None:
+        """A flag's value in the command (arg_value), expanded; None when not given or the
+        command cannot be split."""
+        try:
+            return arg_value(self.argv(), *names)
+        except ValueError:
+            return None
+
+    def resolve_path(self, value: str) -> Path:
+        """A path the tool reads: ~ expanded, and relative to the working directory."""
+        p = Path(os.path.expanduser(value))
+        if not p.is_absolute() and self.cwd:
+            p = Path(self.workdir()) / p
+        return p
+
+    def path_arg(self, *names: str) -> Path | None:
+        """A flag's value in the command, as a path (resolve_path)."""
+        value = self.arg(*names)
+        return self.resolve_path(value) if value else None
 
     def resolved_env(self) -> dict[str, str]:
         env = dict(os.environ)

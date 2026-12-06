@@ -163,7 +163,7 @@ class LlamaStore(Store):
         opts = P.options(own)
 
         def named(*keys: str) -> list[Path]:
-            return [P._resolve(self.svc, opts[k]) for k in keys if opts.get(k)]
+            return [self.svc.resolve_path(opts[k]) for k in keys if opts.get(k)]
 
         files = named("model", "m") or P.model_files(P.models_dir(self.svc), name)
         adapter = self._adapter()

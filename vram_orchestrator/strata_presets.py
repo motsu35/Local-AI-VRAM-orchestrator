@@ -160,16 +160,7 @@ def profiles(directory: Path | None) -> dict[str, list[Path]]:
 
 def config_profile(svc: ServiceConfig | None) -> Path | None:
     """The profile the PolyStrata service starts with (its --config)."""
-    if svc is None:
-        return None
-    argv = svc.argv()
-    for i, a in enumerate(argv[:-1]):
-        if a == "--config":
-            p = Path(os.path.expanduser(argv[i + 1]))
-            if not p.is_absolute() and svc.cwd:
-                p = Path(svc.workdir()) / p
-            return p
-    return None
+    return svc.path_arg("--config") if svc is not None else None
 
 
 # Engine flags that name the model's own weights. A profile whose weights are gone from disk
