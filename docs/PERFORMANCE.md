@@ -128,3 +128,30 @@ on the right.
   on the vertical axis in bold, with details beneath: the model and speed, what a waiting service
   asked for, and the large files a service is reading (`/proc/<pid>/fd`, `fdinfo` and `maps`).
   Hover a colour in the key for what it means; the ⓘ sums up how to read the graph.
+
+## Memory
+
+![Performance → Memory](images/performance_memory.png)
+
+Where the memory of a service's loaded model goes, refreshed every few seconds while the tab shows.
+Each figure says where it comes from, and none is guessed:
+
+| Source | What |
+|---|---|
+| reported | What the tool says. llama.cpp reports, when it loads a model, per device the bytes of its weights, its context (the KV cache) and its compute buffers. PolyStrata's engine writes in its log how many experts it keeps in VRAM and how much pinned RAM holds the others |
+| model file | Read from the GGUF files: the weights by kind, and the vision projector, which llama.cpp leaves out of its report |
+| measured | The service's processes, as the driver (VRAM) and the system (RAM) count them |
+| measured − reported | What the tool holds but does not report: the CUDA context and driver, memory its allocator reserved but does not use, the program and its libraries |
+
+**Weights by kind** sums the model's tensors: token embeddings, per-layer embeddings (PLE),
+attention, dense feed-forward, routed and shared experts, the expert router, recurrent (SSM)
+layers, hyper-connections, built-in draft (MTP) layers, the output head and norms; and a row each
+for a vision projector and a draft model.
+
+- **llama.cpp** reports a model's memory only when it loads it (on its event stream,
+  `GET /models/sse`, which the orchestrator follows with the service's API key). A model that
+  loaded before the orchestrator started shows its files and measured totals until it is loaded
+  again. llama.cpp older than this stream reports nothing; the rest still shows.
+- **PolyStrata** does not report its dense weights, KV cache and buffers apart: they are in "not
+  accounted for", next to the experts it does report.
+- Other tools show their measured totals only.

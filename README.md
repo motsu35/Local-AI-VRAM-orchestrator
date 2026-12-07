@@ -80,6 +80,15 @@ counters a thousand times a second.
 
 More in [Performance](docs/PERFORMANCE.md#timeline) and [Profiling](docs/PROFILING.md).
 
+### Performance: memory
+
+![Performance → Memory](docs/images/performance_memory.png)
+
+Where a loaded model's VRAM and RAM go: its weights, KV cache and compute buffers as the tool
+reports them, what the driver holds beyond that, and what the weights are (embeddings, per-layer
+embeddings, attention, feed-forward, experts, vision projector, draft model). More in
+[Performance](docs/PERFORMANCE.md#memory).
+
 ### Logs
 
 ![Logs](docs/images/logs.png)
@@ -135,7 +144,7 @@ More in [Installing](docs/INSTALL.md).
 | [llama.cpp](docs/LLAMA_CPP.md) | Router mode, gating through Open WebUI, its presets |
 | [PolyStrata](docs/POLYSTRATA.md) | The launcher, the Open WebUI filter, its profiles |
 | [GPU memory](docs/GPU.md) | The GPU process viewer, compositing GPU switching |
-| [Performance](docs/PERFORMANCE.md) | Requests, where speeds come from, the timeline, bottlenecks |
+| [Performance](docs/PERFORMANCE.md) | Requests, where speeds come from, the timeline, bottlenecks, memory |
 | [Profiling](docs/PROFILING.md) | The CUDA profiler and the GPU counter helper |
 | [Logs](docs/LOGS.md) | The Logs tab, Show log and the log viewer, log files |
 | [Headless](docs/HEADLESS.md) | Running on a VM or server, controlled from your desktop over SSH |

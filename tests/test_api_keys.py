@@ -10,7 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from vram_orchestrator.adapters import AdapterError, LlamaAdapter, auth_headers, service_json
+from vram_orchestrator.adapters import (
+    AdapterError,
+    LlamaAdapter,
+    auth_headers,
+    service_json,
+)
 from vram_orchestrator.config import ServiceConfig, ServiceKind
 
 PACKAGE = Path(__file__).resolve().parent.parent / "vram_orchestrator"

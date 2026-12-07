@@ -115,7 +115,8 @@ class Orchestrator:
             for sid in list(self.procs):
                 if not config.service(sid) or not config.service(sid).enabled:
                     self.procs.pop(sid)
-                    self.adapters.pop(sid, None)
+                    if (gone := self.adapters.pop(sid, None)) is not None:
+                        gone.close()
             self.perf.configure({s.id: (s.kind, s.name) for s in services})
             for svc in services:
                 if sid_proc := self.procs.get(svc.id):
@@ -127,6 +128,8 @@ class Orchestrator:
                 proc.log.on_line = lambda line, sid=svc.id: self.perf.feed(sid, line)
                 adapter = self.adapters.get(svc.id)
                 if adapter is None or adapter.cfg.kind != svc.kind or adapter.cfg.url != svc.url:
+                    if adapter is not None:
+                        adapter.close()
                     self.adapters[svc.id] = make_adapter(svc)
                 else:
                     adapter.cfg = svc
@@ -239,6 +242,8 @@ class Orchestrator:
             self.watcher.stop()
             self._watching = False
         self.timeline.stop()
+        for adapter in list(self.adapters.values()):
+            adapter.close()
         self.gpu_counters.stop_helper()
         self.proxy.shutdown()
         if self.config.general.stop_services_on_quit or self.headless:

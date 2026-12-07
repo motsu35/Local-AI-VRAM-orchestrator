@@ -1,8 +1,8 @@
 """Performance timeline (vram_orchestrator.timeline): phases, shared readings, axis ranges, recording."""
 
 import os
-from collections import deque
 import threading
+from collections import deque
 from types import SimpleNamespace
 
 import psutil
@@ -10,10 +10,10 @@ import pytest
 
 from vram_orchestrator.gpu import GpuSnapshot
 from vram_orchestrator.timeline import (
-    METRICS,
     DISK_ACTIVE,
-    METRIC,
     MB,
+    METRIC,
+    METRICS,
     PCIE_ACTIVE,
     VRAM_GROWING,
     Limits,
@@ -519,7 +519,6 @@ def test_graph_can_be_dragged_down_to_half_the_old_minimum(qapp):
     from PySide6.QtTest import QTest
 
     from vram_orchestrator.timeline_graph import GRAPH_MIN_H
-
     from vram_orchestrator.timeline_tab import TimelineView
 
     orch = fake_orch()
@@ -637,7 +636,6 @@ def test_bottleneck_shows_next_to_the_axis_and_reddens_the_measure(qapp):
     from PySide6.QtGui import QColor
 
     from vram_orchestrator.timeline_tab import TimelineView
-
     from vram_orchestrator.timeline_text import BOTTLENECK_COLOR
 
     orch = fake_orch()
@@ -700,9 +698,7 @@ def test_ended_bottleneck_lingers_beside_current_ones(qapp):
     import time as _time
 
     from vram_orchestrator.timeline_graph import LINGER, VANISH
-
     from vram_orchestrator.timeline_tab import LINGER_FROM, TimelineView
-
     from vram_orchestrator.timeline_text import BOTTLENECK_COLOR
 
     orch = fake_orch()

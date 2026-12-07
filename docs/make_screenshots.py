@@ -348,9 +348,35 @@ def _expand_for_docs(items):
     return [expand_text(t, Expansion(h)).replace(home, "/home/you") for h, t in items]
 
 
+def _demo_memory(sid):
+    """Performance → Memory for the demo's llama.cpp: a 30B MoE with its experts on the CPU."""
+    from vram_orchestrator import memory_report as M
+
+    if sid != "llama":
+        return []
+    row, src = M.MemoryRow, M.Source
+    return [M.MemoryReport("llama.cpp", "Qwen3-30B-A3B-Q4_K_M", placement=[
+        row("Model weights", int(4.6 * GB), int(10.9 * GB), src.REPORTED,
+            "in RAM: weights llama.cpp keeps on the CPU (memory-mapped ones count once read)"),
+        row("KV cache (context)", int(1.1 * GB), None, src.REPORTED,
+            "65,536 tokens of context, cache types q8_0 / q8_0, 17.6 KiB per token"),
+        row("Compute buffers", int(0.45 * GB), 20 * MB, src.REPORTED, "scratch memory for one batch of tokens"),
+        row("Not accounted for", int(0.25 * GB), int(0.58 * GB), src.DERIVED,
+            "in VRAM: the CUDA context and driver, and memory reserved but not in use; "
+            "in RAM: the program, its libraries and the runtime"),
+        row("Total (measured)", int(6.4 * GB), int(11.5 * GB), src.MEASURED,
+            "the service's processes, as the driver and the system count them"),
+    ], weights=[
+        M.WeightRow("Routed experts (MoE)", int(15.24 * GB), 144), M.WeightRow("Attention", int(0.92 * GB), 192),
+        M.WeightRow("Output head", int(0.31 * GB), 1), M.WeightRow("Token embeddings", int(0.31 * GB), 1),
+        M.WeightRow("Expert router", int(0.02 * GB), 48), M.WeightRow("Norms", 2 * MB, 193),
+    ], notes=["--n-cpu-moe keeps the routed experts on the CPU: they are most of the model weights in RAM."])]
+
+
 ORCH = fake_view(
     config=CONFIG,
     expand_texts=_expand_for_docs,
+    memory_report=_demo_memory,
     status=status,
     service_configs=lambda: [s for s in SERVICES if s.enabled],
     procs={s.id: ProcView(s, up=True, external=False) for s in SERVICES},
@@ -596,6 +622,17 @@ def shoot_settings() -> None:
     perf.requests.refresh()
     dlg.resize(1250, 640)
     save(dlg, "performance_requests.png")
+
+    # Memory: where llama.cpp's VRAM and RAM go
+    perf.setCurrentIndex(2)
+    mem = perf.memory
+    mem.service.setCurrentIndex(mem.service.findData("llama"))
+    deadline = time.monotonic() + 5
+    while mem.placement.topLevelItemCount() == 0 and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.02)
+    dlg.resize(1250, 600)
+    save(dlg, "performance_memory.png")
 
     # Timeline, profiler closed: a minute of ComfyUI and llama.cpp
     dlg.resize(1400, 900)
