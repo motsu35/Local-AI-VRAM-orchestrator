@@ -1,14 +1,23 @@
-"""Performance → Memory: where a loaded model's VRAM and RAM go.
+"""Performance → Memory: where the VRAM, RAM and disk of a service's loaded model go.
 
-Each figure says where it comes from (Source), and nothing is guessed:
-- FILE: the model's GGUF files: its weights by kind (token and per-layer embeddings, attention,
+Three views of one model:
+- resources: VRAM, RAM and Disk, each with how much of the whole is in use (the card, the PC; the
+  disk's read bandwidth) and the parts that take it: weights, KV cache, compute buffers, other
+  programs, ...;
+- placement: each kind of weight with how much of it is in VRAM, in RAM and only on disk;
+- weights: the kinds of weights, from the model files.
+
+Each figure says where it comes from (Source), and nothing is guessed (unknown: None):
+- FILE: the model's GGUF files: the weights by kind (token and per-layer embeddings, attention,
   dense feed-forward, experts, output head, ...), the vision projector and the draft model.
 - REPORTED: what the tool says. llama.cpp reports, when a model loads, per device the bytes of its
   weights, its context (the KV cache) and its compute buffers (llama_events.py); PolyStrata's
-  engine writes in its log how many experts it keeps in VRAM and how much pinned RAM holds the rest.
-- MEASURED: the service's processes, as the driver (VRAM) and the system (RAM) count them.
+  engine writes in its log the experts it keeps in VRAM and the pinned RAM that holds the rest.
+- MAP: from the memory map of the process that loaded the model (weight_placement.py): which of
+  its tensors are in VRAM, in RAM and still only on disk.
+- MEASURED: the service's processes and the whole machine, as the driver and the system count them.
 - DERIVED: measured minus reported: memory the tool holds but does not report (the CUDA context and
-  driver, memory its allocator reserved but does not use, libraries).
+  driver, memory its allocator reserved but does not use, the program and its libraries).
 
 build(orch, sid) runs in the orchestrator, where the files and processes are; the GUI asks over
 the control API (memory_report).
@@ -18,11 +27,14 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-from . import gguf
+import psutil
+
+from . import gguf, weight_placement
 from .adapters import AdapterError, RouterAdapter
 from .config import ServiceKind, arg_value
 
@@ -35,17 +47,43 @@ MiB = 1024**2
 class Source(StrEnum):
     FILE = "model file"
     REPORTED = "reported"
+    MAP = "memory map"
     MEASURED = "measured"
     DERIVED = "measured − reported"
 
 
 @dataclass
-class MemoryRow:
+class UsageRow:
+    """One part of a resource: bytes, or bytes/s for a rate."""
+
     label: str
-    vram: int | None = None  # bytes (None: none there, or not known)
-    ram: int | None = None
+    size: int | None
     source: Source = Source.REPORTED
     note: str = ""
+    rate: bool = False
+
+
+@dataclass
+class Resource:
+    name: str  # VRAM | RAM | Disk
+    used: int | None  # in use of the whole now (Disk: bytes/s read now)
+    total: int | None  # the whole (Disk: the fastest disk interface's bandwidth)
+    rate: bool = False
+    rows: list[UsageRow] = field(default_factory=list)
+    note: str = ""
+
+
+@dataclass
+class WeightPlace:
+    """A kind of weight and where it is (None: not known)."""
+
+    label: str
+    total: int
+    vram: int | None = None
+    ram: int | None = None
+    disk: int | None = None
+    tensors: int = 0
+    source: Source = Source.MAP
 
 
 @dataclass
@@ -59,9 +97,21 @@ class WeightRow:
 class MemoryReport:
     service: str
     model: str  # "" when none is loaded
-    placement: list[MemoryRow] = field(default_factory=list)  # where it lives
-    weights: list[WeightRow] = field(default_factory=list)  # what the weights are
+    resources: list[Resource] = field(default_factory=list)
+    placement: list[WeightPlace] = field(default_factory=list)
+    weights: list[WeightRow] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+
+
+@dataclass
+class MemoryRow:
+    """A part as a tool reports it, in VRAM and / or RAM (before it is put under its resources)."""
+
+    label: str
+    vram: int | None = None
+    ram: int | None = None
+    source: Source = Source.REPORTED
+    note: str = ""
 
 
 # ----- weights by kind, from the GGUF tensors -----------------------------------------------------
@@ -84,41 +134,55 @@ WEIGHT_KINDS: list[tuple[str, re.Pattern]] = [
 OTHER = "Other"
 VISION = "Vision projector"
 DRAFT = "Draft model"
+EXPERTS = "Routed experts (MoE)"
 
 
 def weight_kind(name: str) -> str:
     return next((label for label, pattern in WEIGHT_KINDS if pattern.search(name)), OTHER)
 
 
-def weights_of(header: gguf.Header) -> list[WeightRow]:
-    """A model's tensors summed by kind, largest first."""
-    rows: dict[str, WeightRow] = {}
-    for t in header.tensors:
-        row = rows.setdefault(weight_kind(t.name), WeightRow(weight_kind(t.name), 0))
-        row.size += t.nbytes
-        row.tensors += 1
-    return sorted(rows.values(), key=lambda r: -r.size)
+@dataclass
+class ModelFiles:
+    """A model's tensors by kind: the model's own kinds, then VISION and DRAFT (each a whole file)."""
+
+    kinds: dict[str, list[gguf.TensorInfo]] = field(default_factory=dict)
+    files: list[str] = field(default_factory=list)  # every file, shards included
+    size: int = 0  # bytes on disk, all of them
+
+    def weights(self) -> list[WeightRow]:
+        rows = [WeightRow(k, sum(t.nbytes for t in ts), len(ts)) for k, ts in self.kinds.items()]
+        model = sorted((r for r in rows if r.label not in (VISION, DRAFT)), key=lambda r: -r.size)
+        return model + [r for r in rows if r.label in (VISION, DRAFT)]
+
+    def total(self, kind: str) -> int:
+        return sum(t.nbytes for t in self.kinds.get(kind, []))
 
 
-def file_weights(files: list[Path]) -> tuple[list[WeightRow], dict[str, int]]:
-    """The model's weights by kind (its first file), and one row each for a vision projector
-    (GGUF architecture "clip") and a draft model (any other file). Also {VISION, DRAFT: bytes}."""
-    rows: list[WeightRow] = []
-    extra: dict[str, int] = {}
+def read_files(files: list[Path]) -> ModelFiles:
+    """The first file is the model (unless it is a vision projector: GGUF architecture "clip");
+    the others are its vision projector or a draft model."""
+    out = ModelFiles()
     for i, path in enumerate(files):
         try:
             h = gguf.header(path)
         except (OSError, gguf.GGUFError, ValueError) as e:
             log.warning("Memory report: cannot read %s: %s", path, e)
             continue
-        if i == 0 and h.metadata.get("general.architecture") != "clip":
-            rows += weights_of(h)
-            continue
-        kind = VISION if h.metadata.get("general.architecture") == "clip" else DRAFT
-        size = sum(t.nbytes for t in h.tensors)
-        extra[kind] = extra.get(kind, 0) + size
-        rows.append(WeightRow(f"{kind} ({Path(h.paths[0]).name})", size, len(h.tensors)))
-    return rows, extra
+        out.files += [p for p in h.paths if p not in out.files]
+        out.size += h.file_size
+        clip = h.metadata.get("general.architecture") == "clip"
+        if i == 0 and not clip:
+            for t in h.tensors:
+                out.kinds.setdefault(weight_kind(t.name), []).append(t)
+        else:
+            out.kinds.setdefault(VISION if clip else DRAFT, []).extend(h.tensors)
+    return out
+
+
+def file_weights(files: list[Path]) -> tuple[list[WeightRow], dict[str, int]]:
+    """The weights by kind of `files` (read_files), and {VISION, DRAFT: bytes}."""
+    m = read_files(files)
+    return m.weights(), {k: m.total(k) for k in (VISION, DRAFT) if k in m.kinds}
 
 
 # ----- what the tools report --------------------------------------------------------------------------
@@ -153,18 +217,16 @@ def llama_rows(memory: dict, args: list[str], vision: int) -> tuple[list[MemoryR
     if n_ctx and kv:
         kv_note += f", {kv / n_ctx / 1024:.1f} KiB per token"
     rows = [
-        MemoryRow("Model weights", vram["model"] or None, ram["model"] or None, Source.REPORTED,
-                  "in RAM: weights llama.cpp keeps on the CPU (memory-mapped ones count once read)"
-                  if ram["model"] else ""),
-        MemoryRow("KV cache (context)", vram["context"] or None, ram["context"] or None, Source.REPORTED,
-                  kv_note.lstrip(", ")),
-        MemoryRow("Compute buffers", vram["compute"] or None, ram["compute"] or None, Source.REPORTED,
+        MemoryRow("Model weights", vram["model"], ram["model"], Source.REPORTED,
+                  "in RAM: weights llama.cpp keeps on the CPU (memory-mapped ones count once read)"),
+        MemoryRow("KV cache (context)", vram["context"], ram["context"], Source.REPORTED, kv_note.lstrip(", ")),
+        MemoryRow("Compute buffers", vram["compute"], ram["compute"], Source.REPORTED,
                   "scratch memory for one batch of tokens"),
         *others,
     ]
     if vision:
         on_cpu = "--no-mmproj-offload" in args
-        rows.append(MemoryRow(VISION, None if on_cpu else vision, vision if on_cpu else None, Source.FILE,
+        rows.append(MemoryRow(VISION, 0 if on_cpu else vision, vision if on_cpu else 0, Source.FILE,
                               "its file size: llama.cpp leaves it out of its report"))
     return rows, []
 
@@ -174,7 +236,9 @@ _IN_VRAM = re.compile(r"(\d+) of (\d+) routed experts in VRAM \(([\d.]+) GiB\)")
 _CACHE = re.compile(r"the expert cache \d+ -> (\d+) experts \(([\d.]+) GiB\)")
 _PINNED = re.compile(r"the (\d+) experts outside VRAM in ([\d.]+) GiB of pinned memory")
 _REPACK = re.compile(r"repacked \d+ cold experts .*?\(([\d.]+) GiB -> ([\d.]+) GiB")
+_KV = re.compile(r"KV resident: (\d+) cells in VRAM, (\d+) in pinned RAM")
 _STARTED = "engine started:"
+CACHED, OUTSIDE = "Routed experts cached in VRAM", "Routed experts outside VRAM"
 
 
 def strata_rows(log_text: str) -> tuple[list[MemoryRow], list[str]]:
@@ -189,48 +253,156 @@ def strata_rows(log_text: str) -> tuple[list[MemoryRow], list[str]]:
         held, total, gib = in_vram[-1]
         if resized:  # the cache grew or shrank since loading: the latest size counts
             held, gib = resized[-1]
-        rows.append(MemoryRow("Routed experts cached in VRAM", int(float(gib) * GiB), None, Source.REPORTED,
+        rows.append(MemoryRow(CACHED, int(float(gib) * GiB), 0, Source.REPORTED,
                               f"{int(held):,} of {int(total):,} experts"))
     if pinned := _PINNED.findall(text):
         count, gib = pinned[-1]
-        size = int(float(gib) * GiB)
         note = f"{int(count):,} experts, pinned (never paged out)"
         if repack := _REPACK.findall(text):
             before, after = repack[-1]
             note += f"; repacked for the CPU from {before} to {after} GiB"
-        rows.append(MemoryRow("Routed experts outside VRAM", None, size, Source.REPORTED, note))
+        rows.append(MemoryRow(OUTSIDE, 0, int(float(gib) * GiB), Source.REPORTED, note))
+    if kv := _KV.findall(text):
+        in_vram_cells, in_ram_cells = kv[-1]
+        notes.append(f"KV cache: {int(in_vram_cells):,} cells in VRAM and {int(in_ram_cells):,} in pinned RAM "
+                     "(PolyStrata does not report their size; they are in 'not accounted for').")
     if pool := _POOL.findall(text):
         notes.append(f"The engine claimed a VRAM pool of {int(pool[-1]):,} MiB for the run (its weights, KV cache "
                      "and buffers are allocated from it).")
     return rows, notes
 
 
-# ----- the report ---------------------------------------------------------------------------------
+# ----- where the weights are ---------------------------------------------------------------------------
 
 
-def _measured(orch, sid: str) -> tuple[int | None, int | None]:
+def llama_placement(m: ModelFiles, pids, args: list[str]) -> list[WeightPlace] | None:
+    """From the memory map of the llama.cpp process that loaded the model; the vision projector
+    (read into buffers, not mapped) where --no-mmproj-offload says."""
+    mapped = [t for kind, ts in m.kinds.items() if kind != VISION for t in ts]
+    where = weight_placement.placement(pids, mapped)
+    if where is None:
+        return None
+    out = []
+    for kind, ts in m.kinds.items():
+        total = sum(t.nbytes for t in ts)
+        if kind == VISION:
+            on_cpu = "--no-mmproj-offload" in args
+            out.append(WeightPlace(kind, total, 0 if on_cpu else total, total if on_cpu else 0, 0, len(ts),
+                                   Source.FILE))
+            continue
+        vram = ram = disk = 0
+        for t in ts:
+            v, r, d = where.get((t.file, t.name), (0, 0, 0))
+            vram, ram, disk = vram + v, ram + r, disk + d
+        out.append(WeightPlace(kind, total, vram, ram, disk, len(ts), Source.MAP))
+    return out
+
+
+def unknown_placement(m: ModelFiles) -> list[WeightPlace]:
+    return [WeightPlace(k, sum(t.nbytes for t in ts), None, None, None, len(ts), Source.FILE)
+            for k, ts in m.kinds.items()]
+
+
+def strata_placement(m: ModelFiles, rows: list[MemoryRow]) -> list[WeightPlace]:
+    """The routed experts, where the engine says; the other weights: not reported (None)."""
+    parts = {r.label: r for r in rows}
+    out = unknown_placement(m)
+    for place in out:
+        if place.label == EXPERTS and (CACHED in parts or OUTSIDE in parts):
+            place.vram = parts[CACHED].vram if CACHED in parts else 0
+            place.ram = parts[OUTSIDE].ram if OUTSIDE in parts else 0
+            place.disk = max(0, place.total - place.vram - place.ram)
+            place.source = Source.REPORTED
+    return out
+
+
+def _sort_placement(places: list[WeightPlace]) -> list[WeightPlace]:
+    model = sorted((p for p in places if p.label not in (VISION, DRAFT)), key=lambda p: -p.total)
+    return model + [p for p in places if p.label in (VISION, DRAFT)]
+
+
+# ----- the machine ------------------------------------------------------------------------------------
+
+
+@dataclass
+class Measured:
+    vram: int | None  # the service's processes
+    ram: int | None
+    disk_rate: int | None  # bytes/s the service reads now
+    card_used: int | None
+    card_total: int | None
+    ram_used: int
+    ram_total: int
+    disk_now: int | None  # bytes/s the whole machine reads now
+    disk_limit: int | None
+
+
+def measure(orch, sid: str) -> Measured:
     st = orch.proc_status.get(sid)
-    if st is None or not st.pids:
-        return None, None
+    pids = set(st.pids) if st is not None else set()
     snap = orch.gpu.snapshot()
-    vram = sum(snap.per_pid.get(pid, 0) for pid in st.pids) if snap.available else None
-    return vram, orch.rss(set(st.pids)) or None
+    vram = sum(snap.per_pid.get(pid, 0) for pid in pids) if snap.available and pids else None
+    vm = psutil.virtual_memory()
+    now = time.monotonic()
+    recent = orch.timeline.window(now - 1.5, now)
+    last = recent[-1] if recent else None
+    service = last.services.get(sid) if last is not None else None
+    limit = orch.timeline.limits.disk
+    return Measured(
+        vram=vram, ram=(orch.rss(pids) or None) if pids else None,
+        disk_rate=int(service.values.get("disk", 0)) if service is not None else None,
+        card_used=snap.used if snap.available else None, card_total=snap.total if snap.available else None,
+        ram_used=vm.total - vm.available, ram_total=vm.total,
+        disk_now=int(last.system.get("disk", 0)) if last is not None else None,
+        disk_limit=int(limit) if limit else None,
+    )
 
 
-def _finish(report: MemoryReport, vram: int | None, ram: int | None, derived_note: str) -> MemoryReport:
-    """Add what the parts do not explain, and the measured totals."""
-    known_vram = sum(r.vram or 0 for r in report.placement)
-    known_ram = sum(r.ram or 0 for r in report.placement)
-    if report.placement and (vram or ram):
-        rest_vram = vram - known_vram if vram is not None else None
-        rest_ram = ram - known_ram if ram is not None else None
-        report.placement.append(MemoryRow("Not accounted for", rest_vram, rest_ram, Source.DERIVED, derived_note))
-        if (rest_vram or 0) < 0 or (rest_ram or 0) < 0:
-            report.notes.append("A negative 'not accounted for' means the tool reports more than the system counts: "
-                                "memory it reserved but has not touched yet, or model pages not read into RAM.")
-    report.placement.append(MemoryRow("Total (measured)", vram, ram, Source.MEASURED,
-                                      "the service's processes, as the driver and the system count them"))
-    return report
+def resources(name: str, parts: list[MemoryRow], m: Measured, files: ModelFiles | None,
+              places: list[WeightPlace], derived_note: str) -> list[Resource]:
+    """VRAM, RAM and Disk, each with the service's parts, what they leave unexplained, and the
+    other programs."""
+    out = []
+    for res, measured, used, total, attr in (
+        ("VRAM", m.vram, m.card_used, m.card_total, "vram"),
+        ("RAM", m.ram, m.ram_used, m.ram_total, "ram"),
+    ):
+        rows = [UsageRow(p.label, getattr(p, attr), p.source, p.note) for p in parts if getattr(p, attr) is not None]
+        known = sum(r.size or 0 for r in rows)
+        if rows and measured is not None:
+            rows.append(UsageRow("Not accounted for", measured - known, Source.DERIVED, derived_note))
+        elif measured is not None:
+            rows.append(UsageRow(f"{name} (all of it)", measured, Source.MEASURED,
+                                 "it does not report its memory in parts"))
+        if used is not None and measured is not None:
+            rows.append(UsageRow("Other programs and services", max(0, used - measured), Source.MEASURED,
+                                 "everything else in use" + (" (RAM: the page cache, which the system can "
+                                                             "reclaim, is not counted as in use)"
+                                                             if res == "RAM" else "")))
+        note = f"{name}: {_size(measured)} of it (measured)" if measured is not None else f"{name} holds none"
+        out.append(Resource(res, used, total, False, rows, note))
+    disk_rows = []
+    if m.disk_rate is not None:
+        disk_rows.append(UsageRow(f"Read by {name} now", m.disk_rate, Source.MEASURED, rate=True))
+    if m.disk_now is not None:
+        disk_rows.append(UsageRow("Read by other programs now", max(0, m.disk_now - (m.disk_rate or 0)),
+                                  Source.MEASURED, rate=True))
+    if files is not None and files.files:
+        disk_rows.append(UsageRow("Model files", files.size, Source.FILE,
+                                  ", ".join(Path(f).name for f in files.files)))
+    if any(p.disk is not None for p in places):
+        disk_rows.append(UsageRow("Weights only on disk (read when first used)", sum(p.disk or 0 for p in places),
+                                  Source.MAP, "memory-mapped weights whose pages have not been read yet"))
+    out.append(Resource("Disk", m.disk_now, m.disk_limit, True, disk_rows,
+                        "read bandwidth now, of the fastest disk interface's"))
+    return out
+
+
+def _size(n: int | None) -> str:
+    return "?" if n is None else f"{n / GiB:.2f} GB" if abs(n) >= GiB else f"{n / MiB:.0f} MB"
+
+
+# ----- the report ---------------------------------------------------------------------------------
 
 
 def build(orch, sid: str) -> list[MemoryReport]:
@@ -240,44 +412,61 @@ def build(orch, sid: str) -> list[MemoryReport]:
         return []
     cfg = proc.cfg
     adapter = orch.adapters.get(sid)
-    vram, ram = _measured(orch, sid)
+    m = measure(orch, sid)
     loaded = adapter.loaded_models() if isinstance(adapter, RouterAdapter) else []
     if not loaded:
         report = MemoryReport(cfg.name, "")
-        if cfg.kind not in (ServiceKind.LLAMACPP, ServiceKind.POLYSTRATA) and (vram or ram):
+        if cfg.kind not in (ServiceKind.LLAMACPP, ServiceKind.POLYSTRATA):
             report.notes.append(f"{cfg.name} does not report its memory in parts: only the totals are known.")
-        elif vram or ram:
+        elif m.vram or m.ram:
             report.notes.append("No model is loaded; this is what the service holds without one.")
-        return [_finish(report, vram, ram, "")] if (vram or ram) else []
+        report.resources = resources(cfg.name, [], m, None, [], "")
+        return [report]
     reports = []
     for model in loaded:
         if cfg.kind == ServiceKind.LLAMACPP:
-            reports.append(_llama(adapter, cfg, model, vram, ram))
+            reports.append(_llama(adapter, cfg, model, m, orch.proc_status.get(sid)))
         elif cfg.kind == ServiceKind.POLYSTRATA:
-            reports.append(_strata(adapter, cfg, model, vram, ram))
+            reports.append(_strata(adapter, cfg, model, m))
     if len(reports) > 1:
         for r in reports:
-            r.notes.append(f"{len(reports)} models are loaded: the measured totals are the service's, for all of them.")
+            r.notes.append(f"{len(reports)} models are loaded: the measured figures are the service's, for all of them.")
     return reports
 
 
-def _llama(adapter, cfg, model: str, vram, ram) -> MemoryReport:
+def _llama(adapter, cfg, model: str, m: Measured, status) -> MemoryReport:
     report = MemoryReport(cfg.name, model)
     args = adapter.model_args(model)
-    files = [Path(p) for p in (arg_value(args, "--model", "-m"), arg_value(args, "--mmproj", "-mm"),
-                               arg_value(args, "--model-draft", "-md")) if p]
-    report.weights, extra = file_weights(files)
+    files = read_files([Path(p) for p in (arg_value(args, "--model", "-m"), arg_value(args, "--mmproj", "-mm"),
+                                          arg_value(args, "--model-draft", "-md")) if p])
+    report.weights = files.weights()
+    pids = sorted(status.pids) if status is not None else []
+    places = llama_placement(files, pids, args)
+    if places is None:
+        places = unknown_placement(files)
+        report.notes.append("Where each weight is cannot be read: llama.cpp does not map the model file "
+                            "(started with --no-mmap), or the model is not loaded by this service's processes.")
+    report.placement = _sort_placement(places)
     memory = adapter.memory_reported(model)
+    parts: list[MemoryRow] = []
     if memory is None:
         report.notes.append(
             "llama.cpp reports a model's memory when it loads it, and this orchestrator was not following then "
             "(or this llama.cpp does not report it). Unload the model and load it again to see where its memory goes."
         )
-        return _finish(report, vram, ram, "")
-    report.placement, notes = llama_rows(memory, args, extra.get(VISION, 0))
-    report.notes += notes
-    return _finish(report, vram, ram, "in VRAM: the CUDA context and driver, and memory reserved but not in use; "
-                                      "in RAM: the program, its libraries and the runtime")
+    else:
+        parts, notes = llama_rows(memory, args, files.total(VISION))
+        report.notes += notes
+        reported = next(p.vram for p in parts if p.label == "Model weights")
+        mapped = sum(p.vram or 0 for p in places if p.label != VISION and p.source == Source.MAP)
+        if places and mapped and abs(mapped - reported) > max(0.05 * reported, 256 * MiB):
+            report.notes.append(
+                f"The memory map puts {_size(mapped)} of weights in VRAM, llama.cpp reports {_size(reported)}: "
+                "weights it repacked for the CPU (no longer mapped) count as VRAM in the table on the left.")
+    report.resources = resources(cfg.name, parts, m, files, places,
+                                 "in VRAM: the CUDA context and driver, and memory reserved but not in use; "
+                                 "in RAM: the program, its libraries and the runtime")
+    return report
 
 
 def strata_log(config: Path) -> Path:
@@ -285,7 +474,7 @@ def strata_log(config: Path) -> Path:
     return config.with_suffix(".log")
 
 
-def _strata(adapter, cfg, model: str, vram, ram) -> MemoryReport:
+def _strata(adapter, cfg, model: str, m: Measured) -> MemoryReport:
     from . import strata_presets as S
 
     report = MemoryReport(cfg.name, model)
@@ -297,15 +486,22 @@ def _strata(adapter, cfg, model: str, vram, ram) -> MemoryReport:
     config = Path(str(entry.get("config"))) if entry and entry.get("config") else None
     if config is None:
         report.notes.append("PolyStrata did not say which profile it runs.")
-        return _finish(report, vram, ram, "")
-    report.weights, _extra = file_weights(S.gguf_files(config))
+        report.resources = resources(cfg.name, [], m, None, [], "")
+        return report
+    files = read_files(S.gguf_files(config))
+    report.weights = files.weights()
     try:
         text = strata_log(config).read_text(errors="replace")[-2_000_000:]
     except OSError:
         text = ""
-    report.placement, notes = strata_rows(text)
+    parts, notes = strata_rows(text)
     report.notes += notes
-    if not report.placement:
+    if not parts:
         report.notes.append(f"The engine's log ({strata_log(config).name}) says nothing about its memory yet.")
-    return _finish(report, vram, ram, "dense weights, the KV cache and buffers (PolyStrata does not report them "
-                                      "apart), the CUDA context; in RAM also the program and the model's mapped files")
+    report.placement = _sort_placement(strata_placement(files, parts))
+    report.notes.append("PolyStrata reports where its routed experts are; for its other weights it does not "
+                        "(shown as ?).")
+    report.resources = resources(cfg.name, parts, m, files, report.placement,
+                                 "dense weights, the KV cache and buffers (PolyStrata does not report them apart), "
+                                 "the CUDA context; in RAM also the program and the model's mapped files")
+    return report

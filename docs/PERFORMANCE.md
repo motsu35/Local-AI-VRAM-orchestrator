@@ -133,25 +133,34 @@ on the right.
 
 ![Performance → Memory](images/performance_memory.png)
 
-Where the memory of a service's loaded model goes, refreshed every few seconds while the tab shows.
-Each figure says where it comes from, and none is guessed:
+Where a service's loaded model puts its VRAM, RAM and disk, updated every 3 s while the tab shows
+(**Refresh** asks at once; **Clear** empties the tab and stops the updates until Refresh).
+
+- **Top**: VRAM, RAM and Disk, each with how much of the whole is in use (the card, the PC; for the
+  disk, its read bandwidth now of the most its interface can do), and what takes it: the model's
+  weights, KV cache and compute buffers, the vision projector, what the tool holds but does not
+  report, and other programs. Every place is listed, empty ones too.
+- **Bottom left**: each kind of weight and where it is: in VRAM, in RAM, or still only on disk.
+- **Bottom right**: the kinds of weights in the model files: token embeddings, per-layer
+  embeddings (PLE), attention, dense feed-forward, routed and shared experts, the expert router,
+  recurrent (SSM) layers, hyper-connections, built-in draft (MTP) layers, the output head and
+  norms, and a row each for a vision projector and a draft model.
+
+Each figure says where it comes from, and none is guessed (`?`: the tool does not say):
 
 | Source | What |
 |---|---|
 | reported | What the tool says. llama.cpp reports, when it loads a model, per device the bytes of its weights, its context (the KV cache) and its compute buffers. PolyStrata's engine writes in its log how many experts it keeps in VRAM and how much pinned RAM holds the others |
+| memory map | Where each weight is, read from the memory map of the llama.cpp process that loaded it: llama.cpp maps the model file and unmaps what it copies to the GPU, so a weight no longer mapped is in VRAM, a mapped one is in RAM where its pages have been read, and still only on disk where they have not |
 | model file | Read from the GGUF files: the weights by kind, and the vision projector, which llama.cpp leaves out of its report |
-| measured | The service's processes, as the driver (VRAM) and the system (RAM) count them |
+| measured | The service's processes and the whole machine, as the driver and the system count them |
 | measured − reported | What the tool holds but does not report: the CUDA context and driver, memory its allocator reserved but does not use, the program and its libraries |
-
-**Weights by kind** sums the model's tensors: token embeddings, per-layer embeddings (PLE),
-attention, dense feed-forward, routed and shared experts, the expert router, recurrent (SSM)
-layers, hyper-connections, built-in draft (MTP) layers, the output head and norms; and a row each
-for a vision projector and a draft model.
 
 - **llama.cpp** reports a model's memory only when it loads it (on its event stream,
   `GET /models/sse`, which the orchestrator follows with the service's API key). A model that
-  loaded before the orchestrator started shows its files and measured totals until it is loaded
-  again. llama.cpp older than this stream reports nothing; the rest still shows.
-- **PolyStrata** does not report its dense weights, KV cache and buffers apart: they are in "not
-  accounted for", next to the experts it does report.
+  loaded before the orchestrator started shows the rest until it is loaded again. With `--no-mmap`
+  where each weight is cannot be read. Weights llama.cpp repacks for the CPU are no longer mapped
+  either and count as VRAM; the tab says when the two disagree.
+- **PolyStrata** reports where its routed experts are, not its other weights, KV cache and
+  buffers: those are `?` on the left and in "not accounted for" at the top.
 - Other tools show their measured totals only.

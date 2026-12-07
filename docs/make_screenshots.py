@@ -349,28 +349,44 @@ def _expand_for_docs(items):
 
 
 def _demo_memory(sid):
-    """Performance → Memory for the demo's llama.cpp: a 30B MoE with its experts on the CPU."""
+    """Performance → Memory for the demo's llama.cpp: a 30B MoE with most of its experts on the CPU."""
     from vram_orchestrator import memory_report as M
 
     if sid != "llama":
         return []
-    row, src = M.MemoryRow, M.Source
-    return [M.MemoryReport("llama.cpp", "Qwen3-30B-A3B-Q4_K_M", placement=[
-        row("Model weights", int(4.6 * GB), int(10.9 * GB), src.REPORTED,
-            "in RAM: weights llama.cpp keeps on the CPU (memory-mapped ones count once read)"),
-        row("KV cache (context)", int(1.1 * GB), None, src.REPORTED,
-            "65,536 tokens of context, cache types q8_0 / q8_0, 17.6 KiB per token"),
-        row("Compute buffers", int(0.45 * GB), 20 * MB, src.REPORTED, "scratch memory for one batch of tokens"),
-        row("Not accounted for", int(0.25 * GB), int(0.58 * GB), src.DERIVED,
-            "in VRAM: the CUDA context and driver, and memory reserved but not in use; "
-            "in RAM: the program, its libraries and the runtime"),
-        row("Total (measured)", int(6.4 * GB), int(11.5 * GB), src.MEASURED,
-            "the service's processes, as the driver and the system count them"),
-    ], weights=[
-        M.WeightRow("Routed experts (MoE)", int(15.24 * GB), 144), M.WeightRow("Attention", int(0.92 * GB), 192),
-        M.WeightRow("Output head", int(0.31 * GB), 1), M.WeightRow("Token embeddings", int(0.31 * GB), 1),
-        M.WeightRow("Expert router", int(0.02 * GB), 48), M.WeightRow("Norms", 2 * MB, 193),
-    ], notes=["--n-cpu-moe keeps the routed experts on the CPU: they are most of the model weights in RAM."])]
+    U, src = M.UsageRow, M.Source
+    g = lambda x: int(x * GB)  # noqa: E731
+    vram = M.Resource("VRAM", g(11.6), g(12), False, [
+        U("Model weights", g(4.6), src.REPORTED), U("KV cache (context)", g(1.1), src.REPORTED,
+                                                    "65,536 tokens of context, cache types q8_0 / q8_0, 17.6 KiB per token"),
+        U("Compute buffers", g(0.45), src.REPORTED, "scratch memory for one batch of tokens"),
+        U("Not accounted for", g(0.25), src.DERIVED, "the CUDA context and driver, and memory reserved but not in use"),
+        U("Other programs and services", g(5.2), src.MEASURED, "everything else in use"),
+    ], "llama.cpp: 6.40 GB of it (measured)")
+    ram = M.Resource("RAM", g(38), g(64), False, [
+        U("Model weights", g(10.9), src.REPORTED, "weights llama.cpp keeps on the CPU"),
+        U("KV cache (context)", 0, src.REPORTED), U("Compute buffers", 20 * MB, src.REPORTED),
+        U("Not accounted for", g(0.58), src.DERIVED, "the program, its libraries and the runtime"),
+        U("Other programs and services", g(26.5), src.MEASURED, "everything else in use"),
+    ], "llama.cpp: 11.50 GB of it (measured)")
+    disk = M.Resource("Disk", g(0.18), g(7.88), True, [
+        U("Read by llama.cpp now", g(0.12), src.MEASURED, rate=True),
+        U("Read by other programs now", g(0.06), src.MEASURED, rate=True),
+        U("Model files", g(17.3), src.FILE, "Qwen3-30B-A3B-Q4_K_M.gguf"),
+        U("Weights only on disk (read when first used)", g(1.35), src.MAP,
+          "memory-mapped weights whose pages have not been read yet"),
+    ], "read bandwidth now, of the fastest disk interface's")
+    P = M.WeightPlace
+    placement = [
+        P("Routed experts (MoE)", g(15.24), g(3.3), g(10.59), g(1.35), 144),
+        P("Attention", g(0.92), g(0.92), 0, 0, 192), P("Output head", g(0.31), g(0.31), 0, 0, 1),
+        P("Token embeddings", g(0.31), 0, g(0.31), 0, 1), P("Expert router", g(0.02), g(0.02), 0, 0, 48),
+        P("Norms", 2 * MB, 2 * MB, 0, 0, 193),
+    ]
+    weights = [M.WeightRow(p.label, p.total, p.tensors) for p in placement]
+    return [M.MemoryReport("llama.cpp", "Qwen3-30B-A3B-Q4_K_M", [vram, ram, disk], placement, weights,
+                           ["--n-cpu-moe keeps most routed experts on the CPU; 1.35 GB of them have not been read "
+                            "from disk yet."])]
 
 
 ORCH = fake_view(
@@ -628,10 +644,10 @@ def shoot_settings() -> None:
     mem = perf.memory
     mem.service.setCurrentIndex(mem.service.findData("llama"))
     deadline = time.monotonic() + 5
-    while mem.placement.topLevelItemCount() == 0 and time.monotonic() < deadline:
+    while mem.usage.topLevelItemCount() == 0 and time.monotonic() < deadline:
         app.processEvents()
         time.sleep(0.02)
-    dlg.resize(1250, 600)
+    dlg.resize(1250, 760)
     save(dlg, "performance_memory.png")
 
     # Timeline, profiler closed: a minute of ComfyUI and llama.cpp

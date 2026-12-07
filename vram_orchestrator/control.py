@@ -96,7 +96,8 @@ def _register_defaults() -> None:
         cuda_profiler.Capture, cuda_profiler.KernelStat, cuda_profiler.CopyStat, cuda_profiler.ProfEvent,
         gguf.Header, gguf.TensorInfo, gguf.ArrayInfo,
         completion.Entry, benchmark.Result,
-        memory_report.MemoryRow, memory_report.WeightRow, memory_report.MemoryReport,
+        memory_report.UsageRow, memory_report.Resource, memory_report.WeightPlace, memory_report.WeightRow,
+        memory_report.MemoryReport,
         gpu_counters.CounterCapture, gpu_counters.Series,
     )
 

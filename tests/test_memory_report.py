@@ -5,6 +5,7 @@ import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 import shiboken6
@@ -54,7 +55,7 @@ def test_files_give_weights_by_kind_and_the_projector_and_draft(tmp_path):
     rows, extra = M.file_weights([tmp_path / "m.gguf", tmp_path / "mmproj.gguf", tmp_path / "draft.gguf"])
     assert [(r.label, r.tensors) for r in rows] == [
         ("Dense feed-forward", 2), ("Token embeddings", 1), ("Attention", 1),
-        ("Vision projector (mmproj.gguf)", 1), ("Draft model (draft.gguf)", 1)]
+        ("Vision projector", 1), ("Draft model", 1)]
     assert rows[0].size >= 8192 and extra[M.VISION] >= 512 and extra[M.DRAFT] >= 256
 
 
@@ -77,12 +78,12 @@ def test_llama_report_rows():
     rows = by_label(M.llama_rows(LLAMA_MEMORY, ["--cache-type-k", "q8_0", "-ctv", "q8_0"], vision=600 * MiB)[0])
     assert (rows["Model weights"].vram, rows["Model weights"].ram) == (6 * GiB, 1 * GiB)
     kv = rows["KV cache (context)"]
-    assert kv.vram == 2 * GiB and kv.ram is None and "32,768 tokens" in kv.note and "q8_0 / q8_0" in kv.note
+    assert kv.vram == 2 * GiB and kv.ram == 0 and "32,768 tokens" in kv.note and "q8_0 / q8_0" in kv.note
     assert "64.0 KiB per token" in kv.note
     assert rows["Compute buffers"].vram == 300 * MiB and rows["Other buffers (CUDA_Host)"].ram == 8 * MiB
     assert rows[M.VISION].vram == 600 * MiB and rows[M.VISION].source == M.Source.FILE
     on_cpu = by_label(M.llama_rows(LLAMA_MEMORY, ["--no-mmproj-offload"], vision=600 * MiB)[0])
-    assert (on_cpu[M.VISION].vram, on_cpu[M.VISION].ram) == (None, 600 * MiB)
+    assert (on_cpu[M.VISION].vram, on_cpu[M.VISION].ram) == (0, 600 * MiB)
 
 
 STRATA_LOG = """\
@@ -109,12 +110,45 @@ def test_strata_report_rows_from_the_last_start():
     assert M.strata_rows("nothing about memory") == ([], [])
 
 
-def test_totals_and_what_is_not_accounted_for():
-    report = M.MemoryReport("S", "m", placement=[M.MemoryRow("Model weights", 6 * GiB, 1 * GiB)])
-    M._finish(report, 7 * GiB, 512 * MiB, "the rest")
-    rows = by_label(report.placement)
-    assert (rows["Not accounted for"].vram, rows["Not accounted for"].ram) == (1 * GiB, -512 * MiB)
-    assert rows["Total (measured)"].vram == 7 * GiB and "negative" in report.notes[0]
+def measured(**over):
+    m = M.Measured(vram=7 * GiB, ram=512 * MiB, disk_rate=50 * MiB, card_used=11 * GiB, card_total=12 * GiB,
+                   ram_used=40 * GiB, ram_total=64 * GiB, disk_now=200 * MiB, disk_limit=7 * GiB)
+    m.__dict__.update(over)
+    return m
+
+
+def test_resources_add_what_is_not_accounted_for_and_other_programs():
+    parts = [M.MemoryRow("Model weights", 6 * GiB, 1 * GiB), M.MemoryRow("KV cache (context)", 0, 0)]
+    places = [M.WeightPlace("Attention", 2 * GiB, 1 * GiB, 0, 1 * GiB, 3)]
+    vram, ram, disk = M.resources("llama", parts, measured(), None, places, "the rest")
+    assert (vram.name, vram.used, vram.total) == ("VRAM", 11 * GiB, 12 * GiB)
+    rows = {r.label: r for r in vram.rows}
+    assert rows["KV cache (context)"].size == 0  # every place shows, empty ones too
+    assert rows["Not accounted for"].size == 1 * GiB and rows["Not accounted for"].source == M.Source.DERIVED
+    assert rows["Other programs and services"].size == 4 * GiB
+    assert {r.label: r.size for r in ram.rows}["Not accounted for"] == -512 * MiB
+    assert (disk.used, disk.total, disk.rate) == (200 * MiB, 7 * GiB, True)
+    drows = {r.label: r for r in disk.rows}
+    assert drows["Read by llama now"].size == 50 * MiB and drows["Read by other programs now"].size == 150 * MiB
+    assert drows["Weights only on disk (read when first used)"].size == 1 * GiB
+
+
+def test_a_service_without_parts_shows_its_totals():
+    vram, _ram, _disk = M.resources("comfy", [], measured(), None, [], "")
+    assert [(r.label, r.size) for r in vram.rows] == [("comfy (all of it)", 7 * GiB),
+                                                      ("Other programs and services", 4 * GiB)]
+
+
+def test_strata_placement_has_the_experts_and_unknowns():
+    files = M.ModelFiles(kinds={
+        M.EXPERTS: [SimpleNamespace(nbytes=25 * GiB, name="e", file="f")],
+        "Attention": [SimpleNamespace(nbytes=1 * GiB, name="a", file="f")]})
+    rows, _notes = M.strata_rows(STRATA_LOG)
+    places = {p.label: p for p in M.strata_placement(files, rows)}
+    experts = places[M.EXPERTS]
+    assert (experts.vram, experts.ram) == (int(5.10 * GiB), int(15.4 * GiB)) and experts.source == M.Source.REPORTED
+    assert experts.disk == 25 * GiB - int(5.10 * GiB) - int(15.4 * GiB)
+    assert (places["Attention"].vram, places["Attention"].ram, places["Attention"].disk) == (None, None, None)
 
 
 # ----- llama.cpp's event stream ----------------------------------------------------------------------
@@ -213,15 +247,17 @@ def test_report_for_a_loaded_llama_model_through_the_api(tmp_path, monkeypatch):
         monkeypatch.setattr(orch.gpu, "snapshot", lambda: GpuSnapshot(12 * GiB, 3 * GiB, per_pid={4242: 9 * GiB}))
         monkeypatch.setattr(orch, "rss", lambda pids: 2 * GiB)
         [report] = InProcess(control.ControlService(orch, headless=False)).call("memory_report", "llama")
-        assert report.model == "m" and isinstance(report.placement[0], M.MemoryRow)
-        rows = by_label(report.placement)
-        assert rows["Not accounted for"].vram == 9 * GiB - (6 * GiB + 2 * GiB + 300 * MiB)
-        assert rows["Total (measured)"].ram == 2 * GiB and rows["Total (measured)"].source == M.Source.MEASURED
+        assert report.model == "m" and [r.name for r in report.resources] == ["VRAM", "RAM", "Disk"]
+        vram = {r.label: r for r in report.resources[0].rows}
+        assert vram["Not accounted for"].size == 9 * GiB - (6 * GiB + 2 * GiB + 300 * MiB)
+        assert report.resources[0].used == 9 * GiB and report.resources[0].total == 12 * GiB
         assert [w.label for w in report.weights] == ["Routed experts (MoE)", "Attention"]
+        # nobody maps the file here: where each weight is cannot be read, and the tab says so
+        assert all(p.vram is None for p in report.placement) and "cannot be read" in " ".join(report.notes)
 
         adapter.events.take(json.dumps({"model": "m", "event": "status_change", "data": {"status": "unloaded"}}))
         [report] = M.build(orch, "llama")  # loaded, not reported: say how to get it
-        assert "Unload the model and load it again" in report.notes[0]
+        assert "Unload the model and load it again" in " ".join(report.notes)
     finally:
         orch.shutdown()
 
@@ -231,10 +267,14 @@ def test_tab_shows_the_report(qapp):
     from vram_orchestrator.config import ServiceConfig
     from vram_orchestrator.memory_tab import MemoryView
 
-    report = M.MemoryReport("llama.cpp", "Qwen", placement=[
-        M.MemoryRow("Model weights", 6 * GiB, None), M.MemoryRow("Not accounted for", -50 * MiB, None, M.Source.DERIVED),
-        M.MemoryRow("Total (measured)", 6 * GiB, 1 * GiB, M.Source.MEASURED)],
-        weights=[M.WeightRow("Attention", 1 * GiB, 10), M.WeightRow("Dense feed-forward", 3 * GiB, 20)],
+    report = M.MemoryReport("llama.cpp", "Qwen", resources=[
+        M.Resource("VRAM", 11 * GiB, 12 * GiB, False, [M.UsageRow("Model weights", 6 * GiB),
+                                                        M.UsageRow("Not accounted for", -50 * MiB, M.Source.DERIVED)]),
+        M.Resource("Disk", 120 * MiB, 7 * GiB, True, [M.UsageRow("Read by llama.cpp now", 20 * MiB, M.Source.MEASURED,
+                                                                 rate=True)]),
+    ], placement=[M.WeightPlace("Attention", 1 * GiB, 1 * GiB, 0, 0, 10),
+                  M.WeightPlace("Dense feed-forward", 3 * GiB, None, None, None, 20, M.Source.FILE)],
+        weights=[M.WeightRow("Dense feed-forward", 3 * GiB, 20), M.WeightRow("Attention", 1 * GiB, 10)],
         notes=["a note"])
     svc = ServiceConfig("llama", "llama.cpp", "llamacpp", "x")
     asked = []
@@ -244,17 +284,31 @@ def test_tab_shows_the_report(qapp):
     try:
         view.show()
         wait_until = time.monotonic() + 5
-        while view.placement.topLevelItemCount() == 0:
+        while view.usage.topLevelItemCount() == 0:
             assert time.monotonic() < wait_until
             qapp.processEvents()
             time.sleep(0.02)
         assert asked[0] == "llama" and "Qwen" in view.title.text()
-        cells = [[view.placement.topLevelItem(i).text(c) for c in range(4)] for i in range(3)]
-        assert cells[0][:2] == ["Model weights", "6.00 GB"] and cells[1][1] == "−50 MB"
-        assert cells[2][3] == "measured"
-        weights = [view.weights.topLevelItem(i).text(0) for i in range(view.weights.topLevelItemCount())]
-        assert weights == ["Attention", "Dense feed-forward", "Total"]
-        assert view.weights.topLevelItem(0).text(2) == "25.0%" and "a note" in view.notes.text()
+        vram, disk = view.usage.topLevelItem(0), view.usage.topLevelItem(1)
+        assert (vram.text(0), vram.text(1)) == ("VRAM", "11.00 GB / 12.00 GB") and vram.isExpanded()
+        assert vram.child(1).text(1) == "−50 MB" and vram.child(1).font(0).italic()
+        assert disk.text(1) == "120 MB/s / 7.00 GB/s" and disk.child(0).text(1) == "20 MB/s"
+        cells = [[view.placement.topLevelItem(i).text(c) for c in range(7)] for i in range(3)]
+        assert cells[0] == ["Attention", "1.00 GB", "1.00 GB", "0 MB", "0 MB", "25.0%", "10"]
+        assert cells[1][2:5] == ["?", "?", "?"] and cells[2][0] == "Total" and cells[2][2] == "1.00 GB + ?"
+        assert view.weights.topLevelItem(2).text(0) == "Total" and "a note" in view.notes.text()
+
+        view.clear()  # empties the tab, and it stays empty until Refresh
+        for _ in range(20):
+            qapp.processEvents()
+            time.sleep(0.02)
+        assert view.usage.topLevelItemCount() == 0 and "Refresh" in view.notes.text()
+        view.refresh()
+        wait_until = time.monotonic() + 5
+        while view.usage.topLevelItemCount() == 0:
+            assert time.monotonic() < wait_until
+            qapp.processEvents()
+            time.sleep(0.02)
     finally:
         view.close()
         shiboken6.delete(view)

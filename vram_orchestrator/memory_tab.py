@@ -1,9 +1,12 @@
-"""Performance → Memory: where a loaded model's VRAM and RAM go (memory_report.py).
+"""Performance → Memory: where a loaded model's VRAM, RAM and disk go (memory_report.py).
 
-Two tables per model: where its memory lives (VRAM and RAM, each figure with its source), and what
-its weights are (by kind, from its files). The report comes from the orchestrator over the control
-API, on a background thread (the call may read model files or ask the tool), every few seconds
-while the tab shows.
+Top: a tree with VRAM, RAM and Disk, each with how much of the whole is in use (Disk: its read
+bandwidth now, of the most it can do) and the parts that take it. Bottom left: each kind of
+weight and where it is (VRAM, RAM, only on disk); bottom right: the kinds of weights.
+
+The report comes from the orchestrator over the control API, on a background thread (it reads
+model files and process maps), every few seconds while the tab shows. Clear empties the tab and
+stops the updates; Refresh asks at once and starts them again.
 """
 
 from __future__ import annotations
@@ -27,29 +30,35 @@ from PySide6.QtWidgets import (
 )
 
 from .background import background
-from .memory_report import MemoryReport, Source
+from .memory_report import MemoryReport, Resource, Source
 from .table_tools import inspectable
 
 log = logging.getLogger(__name__)
 
 REFRESH_MS = 3000
 RIGHT = Qt.AlignRight | Qt.AlignVCenter
-TOTAL_ROWS = ("Total (measured)",)
+UNKNOWN = "?"
 
 
-def size_text(n: int | None) -> str:
+def size_text(n: int | None, rate: bool = False) -> str:
     if n is None:
-        return ""
+        return UNKNOWN
     sign = "−" if n < 0 else ""
     n = abs(n)
-    return f"{sign}{n / 1024**3:.2f} GB" if n >= 1024**3 else f"{sign}{n / 1024**2:.0f} MB"
+    text = f"{n / 1024**3:.2f} GB" if n >= 1024**3 else f"{n / 1024**2:.0f} MB"
+    return sign + text + ("/s" if rate else "")
 
 
-def _table(columns: list[str], right: list[int], stretch_last: bool = True) -> QTreeWidget:
+def usage_text(r: Resource) -> str:
+    """"11.20 GB / 12.00 GB": in use of the whole."""
+    return f"{size_text(r.used, r.rate)} / {size_text(r.total, r.rate)}"
+
+
+def _table(columns: list[str], right: list[int], stretch_last: bool = True, tree: bool = False) -> QTreeWidget:
     """`stretch_last`: the last column takes the rest of the width (notes); else the figures stay
     next to their labels."""
     t = QTreeWidget()
-    t.setRootIsDecorated(False)
+    t.setRootIsDecorated(tree)
     t.setUniformRowHeights(True)
     t.setHeaderLabels(columns)
     t.header().setSectionResizeMode(QHeaderView.ResizeToContents)
@@ -57,6 +66,14 @@ def _table(columns: list[str], right: list[int], stretch_last: bool = True) -> Q
     for col in right:
         t.headerItem().setTextAlignment(col, RIGHT)
     return inspectable(t)
+
+
+def _style(item: QTreeWidgetItem, columns: int, bold: bool = False, italic: bool = False) -> None:
+    font = item.font(0)
+    font.setBold(bold)
+    font.setItalic(italic)
+    for col in range(columns):
+        item.setFont(col, font)
 
 
 class _Fetch:
@@ -75,38 +92,59 @@ class MemoryView(QWidget):
         self.orch = orch
         self._fetch: _Fetch | None = None
         self._reports: list[MemoryReport] = []
+        self._paused = False  # after Clear, until Refresh
+        self._collapsed: set[str] = set()  # resources the user closed in the tree
 
         self.service = QComboBox()
         self.service.currentIndexChanged.connect(lambda _i: self.refresh())
         self.model = QComboBox()
         self.model.currentIndexChanged.connect(lambda _i: self._show())
         self.model.setVisible(False)
-        refresh = QPushButton("Refresh")
-        refresh.clicked.connect(self.refresh)
+        self.refresh_button = QPushButton("Refresh")
+        self.refresh_button.setToolTip(f"The tab updates every {REFRESH_MS // 1000} s while it shows; this asks now "
+                                       "(and starts the updates again after Clear).")
+        self.refresh_button.clicked.connect(self.refresh)
+        self.clear_button = QPushButton("Clear")
+        self.clear_button.setToolTip("Empty the tables and stop updating them until you press Refresh.")
+        self.clear_button.clicked.connect(self.clear)
         top = QHBoxLayout()
         top.addWidget(QLabel("Service:"))
         top.addWidget(self.service)
         top.addWidget(self.model)
         top.addStretch(1)
-        top.addWidget(refresh)
+        top.addWidget(self.refresh_button)
+        top.addWidget(self.clear_button)
 
         self.title = QLabel()
         self.title.setTextFormat(Qt.RichText)
-        self.placement = _table(["Part", "VRAM", "RAM", "Source", "Notes"], [1, 2])
-        self.placement.setToolTip(
-            "Where the model's memory lives. Source: <b>reported</b> by the tool, read from the <b>model file</b>, "
-            "<b>measured</b> for the service's processes, or <b>measured − reported</b>: what the tool holds but "
-            "does not report (CUDA context, driver, memory reserved but unused).")
+        self.usage = _table(["Resource", "Size", "Source", "Notes"], [1], tree=True)
+        self.usage.setToolTip(
+            "What takes VRAM, RAM and disk, and how much of each is in use. Source: <b>reported</b> by the tool, "
+            "read from the <b>model file</b> or the process's <b>memory map</b>, <b>measured</b>, or "
+            "<b>measured − reported</b>: what the tool holds but does not report (CUDA context, driver, memory "
+            "reserved but unused).")
+        self.usage.itemExpanded.connect(lambda item: self._collapsed.discard(item.text(0)))
+        self.usage.itemCollapsed.connect(lambda item: self._collapsed.add(item.text(0)))
+        self.placement = _table(["Weights", "Total", "VRAM", "RAM", "Disk", "Share", "Tensors"],
+                                [1, 2, 3, 4, 5, 6], stretch_last=False)
+        self.placement.setToolTip("Each kind of weight and where it is: in VRAM, in RAM, or still only on disk "
+                                  "(memory-mapped, not read yet). ? : the tool does not say.")
         self.weights = _table(["Weights by kind", "Size", "Share", "Tensors"], [1, 2, 3], stretch_last=False)
-        self.weights.setToolTip("What the model's weights are, from its GGUF files (size on disk; the same in "
-                                "memory, wherever each part is placed).")
+        self.weights.setToolTip("What the model's weights are, from its GGUF files.")
         self.notes = QLabel()
         self.notes.setWordWrap(True)
         self.notes.setTextFormat(Qt.RichText)
 
+        bottom = QSplitter(Qt.Horizontal)
+        bottom.addWidget(self.placement)
+        bottom.addWidget(self.weights)
+        bottom.setStretchFactor(0, 3)
+        bottom.setStretchFactor(1, 2)
         split = QSplitter(Qt.Vertical)
-        split.addWidget(self.placement)
-        split.addWidget(self.weights)
+        split.addWidget(self.usage)
+        split.addWidget(bottom)
+        split.setStretchFactor(0, 3)  # the tree has the most rows
+        split.setStretchFactor(1, 2)
         layout = QVBoxLayout(self)
         layout.addLayout(top)
         layout.addWidget(self.title)
@@ -132,7 +170,7 @@ class MemoryView(QWidget):
         self.service.blockSignals(False)
 
     def _first_up(self) -> int:
-        """Start on a service that runs (the first one with a model, else any up)."""
+        """Start on a service that runs."""
         for i in range(self.service.count()):
             proc = self.orch.procs.get(self.service.itemData(i))
             if proc is not None and proc.is_up():
@@ -142,6 +180,8 @@ class MemoryView(QWidget):
     # ----- fetching --------------------------------------------------------------------------------
 
     def refresh(self) -> None:
+        """Ask now, and keep updating (after Clear too)."""
+        self._paused = False
         sid = self.service.currentData()
         if not sid or (self._fetch is not None and not self._fetch.done):
             return
@@ -158,13 +198,19 @@ class MemoryView(QWidget):
 
         background(run, name="memory-report")
 
+    def clear(self) -> None:
+        """Empty the tab and stop updating it until Refresh."""
+        self._paused = True
+        self._reports = []
+        self._clear("Cleared. Press Refresh to show the memory again.")
+
     def _tick(self) -> None:
         fetch = self._fetch
         if fetch is not None and fetch.done:
             self._fetch = None
-            if fetch.sid == self.service.currentData():  # not one for a service no longer shown
+            if fetch.sid == self.service.currentData() and not self._paused:
                 self._take(fetch)
-        if self.isVisible() and self._fetch is None and time.monotonic() >= self._next_at:
+        if self.isVisible() and not self._paused and self._fetch is None and time.monotonic() >= self._next_at:
             self._next_at = time.monotonic() + REFRESH_MS / 1000
             if self.service.count() != len(self.orch.service_configs()):
                 self._fill_services()
@@ -189,36 +235,59 @@ class MemoryView(QWidget):
 
     def _clear(self, message: str) -> None:
         self.title.setText("")
-        self.placement.clear()
-        self.weights.clear()
+        for table in (self.usage, self.placement, self.weights):
+            table.clear()
         self.notes.setText(html.escape(message))
 
     def _show(self) -> None:
         if not self._reports:
             name = self.service.currentText()
-            self._clear(f"{name} holds no memory now (it is not running)." if name else "")
+            self._clear(f"{name} is not running." if name else "")
             return
         report = self._reports[max(0, self.model.currentIndex())]
         self.title.setText(f"<b>{html.escape(report.model)}</b> on {html.escape(report.service)}" if report.model
                            else f"<b>{html.escape(report.service)}</b>, no model loaded")
+        self._fill_usage(report)
         self._fill_placement(report)
         self._fill_weights(report)
         self.notes.setText("<br>".join(html.escape(n) for n in report.notes))
 
+    def _fill_usage(self, report: MemoryReport) -> None:
+        keep = self.usage.verticalScrollBar().value()
+        self.usage.clear()
+        for res in report.resources:
+            top = QTreeWidgetItem([res.name, usage_text(res), "", res.note])
+            top.setTextAlignment(1, RIGHT)
+            _style(top, 4, bold=True)
+            self.usage.addTopLevelItem(top)
+            for row in res.rows:
+                item = QTreeWidgetItem([row.label, size_text(row.size, row.rate), str(row.source), row.note])
+                item.setTextAlignment(1, RIGHT)
+                item.setToolTip(3, row.note)
+                _style(item, 4, italic=row.source == Source.DERIVED)
+                top.addChild(item)
+            top.setExpanded(res.name not in self._collapsed)
+        self.usage.verticalScrollBar().setValue(keep)
+
     def _fill_placement(self, report: MemoryReport) -> None:
         keep = self.placement.verticalScrollBar().value()
         self.placement.clear()
-        for row in report.placement:
-            item = QTreeWidgetItem([row.label, size_text(row.vram), size_text(row.ram), str(row.source), row.note])
-            for col in (1, 2):
+        total = sum(p.total for p in report.placement) or 1
+        for p in report.placement:
+            item = QTreeWidgetItem([p.label, size_text(p.total), size_text(p.vram), size_text(p.ram), size_text(p.disk),
+                                    f"{100 * p.total / total:.1f}%", f"{p.tensors:,}" if p.tensors else ""])
+            for col in range(1, 7):
                 item.setTextAlignment(col, RIGHT)
-            item.setToolTip(4, row.note)
-            if row.label in TOTAL_ROWS or row.source == Source.DERIVED:
-                font = item.font(0)
-                font.setBold(row.label in TOTAL_ROWS)
-                font.setItalic(row.source == Source.DERIVED)
-                for col in range(5):
-                    item.setFont(col, font)
+            item.setToolTip(0, f"Where it is: from the {p.source}")
+            self.placement.addTopLevelItem(item)
+        if report.placement:
+            sums = [sum(getattr(p, k) or 0 for p in report.placement) for k in ("total", "vram", "ram", "disk")]
+            unknown = [any(getattr(p, k) is None for p in report.placement) for k in ("total", "vram", "ram", "disk")]
+            item = QTreeWidgetItem(["Total", *(size_text(s) + (" + ?" if u else "") for s, u in zip(sums, unknown)),
+                                    "", ""])
+            for col in range(1, 5):
+                item.setTextAlignment(col, RIGHT)
+            _style(item, 7, bold=True)
             self.placement.addTopLevelItem(item)
         self.placement.verticalScrollBar().setValue(keep)
 
@@ -234,10 +303,7 @@ class MemoryView(QWidget):
             self.weights.addTopLevelItem(item)
         if report.weights:
             item = QTreeWidgetItem(["Total", size_text(sum(r.size for r in report.weights)), "", ""])
-            font = item.font(0)
-            font.setBold(True)
-            for col in range(4):
-                item.setFont(col, font)
             item.setTextAlignment(1, RIGHT)
+            _style(item, 4, bold=True)
             self.weights.addTopLevelItem(item)
         self.weights.verticalScrollBar().setValue(keep)

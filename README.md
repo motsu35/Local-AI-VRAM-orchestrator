@@ -84,9 +84,10 @@ More in [Performance](docs/PERFORMANCE.md#timeline) and [Profiling](docs/PROFILI
 
 ![Performance → Memory](docs/images/performance_memory.png)
 
-Where a loaded model's VRAM and RAM go: its weights, KV cache and compute buffers as the tool
-reports them, what the driver holds beyond that, and what the weights are (embeddings, per-layer
-embeddings, attention, feed-forward, experts, vision projector, draft model). More in
+Where a loaded model's VRAM, RAM and disk go: its weights, KV cache and compute buffers as the
+tool reports them, what the driver holds beyond that, how full the card and the PC are, and each
+kind of weight (embeddings, per-layer embeddings, attention, feed-forward, experts, vision
+projector, draft model) with how much of it is in VRAM, in RAM and still only on disk. More in
 [Performance](docs/PERFORMANCE.md#memory).
 
 ### Logs
