@@ -54,13 +54,15 @@ class Source(StrEnum):
 
 @dataclass
 class UsageRow:
-    """One part of a resource: bytes, or bytes/s for a rate."""
+    """One part of a resource: bytes, or bytes/s for a rate; `children` break it down."""
 
     label: str
     size: int | None
     source: Source = Source.REPORTED
     note: str = ""
     rate: bool = False
+    flags: str = ""  # the engine flags that change it, and how they are set (flags_text)
+    children: list[UsageRow] = field(default_factory=list)
 
 
 @dataclass
@@ -231,12 +233,12 @@ def llama_rows(memory: dict, args: list[str], vision: int) -> tuple[list[MemoryR
     return rows, []
 
 
-_POOL = re.compile(r"VRAM pool: (\d+) MiB claimed")
-_IN_VRAM = re.compile(r"(\d+) of (\d+) routed experts in VRAM \(([\d.]+) GiB\)")
-_CACHE = re.compile(r"the expert cache \d+ -> (\d+) experts \(([\d.]+) GiB\)")
-_PINNED = re.compile(r"the (\d+) experts outside VRAM in ([\d.]+) GiB of pinned memory")
-_REPACK = re.compile(r"repacked \d+ cold experts .*?\(([\d.]+) GiB -> ([\d.]+) GiB")
-_KV = re.compile(r"KV resident: (\d+) cells in VRAM, (\d+) in pinned RAM")
+_LOG_POOL = re.compile(r"VRAM pool: (\d+) MiB claimed")
+_LOG_IN_VRAM = re.compile(r"(\d+) of (\d+) routed experts in VRAM \(([\d.]+) GiB\)")
+_LOG_CACHE = re.compile(r"the expert cache \d+ -> (\d+) experts \(([\d.]+) GiB\)")
+_LOG_PINNED = re.compile(r"the (\d+) experts outside VRAM in ([\d.]+) GiB of pinned memory")
+_LOG_REPACK = re.compile(r"repacked \d+ cold experts .*?\(([\d.]+) GiB -> ([\d.]+) GiB")
+_LOG_KV = re.compile(r"KV resident: (\d+) cells in VRAM, (\d+) in pinned RAM")
 _STARTED = "engine started:"
 CACHED, OUTSIDE = "Routed experts cached in VRAM", "Routed experts outside VRAM"
 
@@ -247,29 +249,126 @@ def strata_rows(log_text: str) -> tuple[list[MemoryRow], list[str]]:
     text = log_text[log_text.rfind(_STARTED):] if _STARTED in log_text else log_text
     rows: list[MemoryRow] = []
     notes: list[str] = []
-    in_vram = _IN_VRAM.findall(text)
-    resized = _CACHE.findall(text)
+    in_vram = _LOG_IN_VRAM.findall(text)
+    resized = _LOG_CACHE.findall(text)
     if in_vram:
         held, total, gib = in_vram[-1]
         if resized:  # the cache grew or shrank since loading: the latest size counts
             held, gib = resized[-1]
         rows.append(MemoryRow(CACHED, int(float(gib) * GiB), 0, Source.REPORTED,
                               f"{int(held):,} of {int(total):,} experts"))
-    if pinned := _PINNED.findall(text):
+    if pinned := _LOG_PINNED.findall(text):
         count, gib = pinned[-1]
         note = f"{int(count):,} experts, pinned (never paged out)"
-        if repack := _REPACK.findall(text):
+        if repack := _LOG_REPACK.findall(text):
             before, after = repack[-1]
             note += f"; repacked for the CPU from {before} to {after} GiB"
         rows.append(MemoryRow(OUTSIDE, 0, int(float(gib) * GiB), Source.REPORTED, note))
-    if kv := _KV.findall(text):
+    if kv := _LOG_KV.findall(text):
         in_vram_cells, in_ram_cells = kv[-1]
         notes.append(f"KV cache: {int(in_vram_cells):,} cells in VRAM and {int(in_ram_cells):,} in pinned RAM "
                      "(PolyStrata does not report their size; they are in 'not accounted for').")
-    if pool := _POOL.findall(text):
+    if pool := _LOG_POOL.findall(text):
         notes.append(f"The engine claimed a VRAM pool of {int(pool[-1]):,} MiB for the run (its weights, KV cache "
                      "and buffers are allocated from it).")
     return rows, notes
+
+
+# ----- the engine flags that change each part ---------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Flag:
+    names: tuple[str, ...]  # the first is how it is shown; the rest are its other spellings
+    switch: bool = False  # on or off by being there (no value); its names include the opposite
+
+
+def _f(*names: str) -> Flag:
+    return Flag(names)
+
+
+def _switch(*names: str) -> Flag:
+    return Flag(names, True)
+
+
+def flags_text(flags: list[Flag], args: list[str]) -> str:
+    """"Flags set: --ctx-size 65536, --cache-type-k q8_0; not set: --parallel" from the arguments
+    the engine runs with."""
+    given, missing = [], []
+    for flag in flags:
+        if flag.switch:
+            present = next((n for n in flag.names if n in args), None)
+            (given if present else missing).append(present or flag.names[0])
+            continue
+        value = arg_value(args, *flag.names)
+        if value is None:
+            present = next((n for n in flag.names if n in args), None)  # an optional value left out
+            (given if present else missing).append(present or flag.names[0])
+        else:
+            given.append(f"{flag.names[0]} {value}" if not value.startswith("-") else flag.names[0])
+    parts = ([f"set: {', '.join(given)}"] if given else []) + ([f"not set: {', '.join(missing)}"] if missing else [])
+    return "Flags " + "; ".join(parts) if parts else ""
+
+
+# llama-server's spellings, as its --help gives them.
+_NGL = _f("--n-gpu-layers", "-ngl", "--gpu-layers")
+_NCMOE, _CMOE = _f("--n-cpu-moe", "-ncmoe"), _switch("--cpu-moe", "-cmoe")
+_OT, _FIT, _FITT = _f("--override-tensor", "-ot"), _f("--fit", "-fit"), _f("--fit-target", "-fitt")
+_TS, _SM, _MG, _DEV = _f("--tensor-split", "-ts"), _f("--split-mode", "-sm"), _f("--main-gpu", "-mg"), _f("--device", "-dev")
+_LM, _LZM = _f("--load-mode", "-lm"), _f("--lazy-mode", "-lzm")
+_REPACK = _switch("--no-repack", "-nr", "--repack")
+_CTX, _CTK, _CTV = _f("--ctx-size", "-c"), _f("--cache-type-k", "-ctk"), _f("--cache-type-v", "-ctv")
+_NP = _f("--parallel", "-np")
+_KVU = _switch("--kv-unified", "-kvu", "--no-kv-unified", "-no-kvu")
+_SWA = _switch("--swa-full")
+_KVO = _switch("--no-kv-offload", "-nkvo", "--kv-offload", "-kvo")
+_B, _UB, _FA = _f("--batch-size", "-b"), _f("--ubatch-size", "-ub"), _f("--flash-attn", "-fa")
+_M, _MM, _MMO = _f("--model", "-m"), _f("--mmproj", "-mm"), _switch("--no-mmproj-offload", "--mmproj-offload")
+_MD = _f("--model-draft", "-md", "--spec-draft-model")
+_NGLD = _f("--n-gpu-layers-draft", "-ngld", "--gpu-layers-draft", "--spec-draft-ngl")
+_KV_FLAGS = [_CTX, _CTK, _CTV, _NP, _KVU, _SWA, _KVO]
+
+# (resource or "*", part) -> the flags that change it. Disk parts by key: read, files, disk, drop.
+LLAMA_FLAGS: dict[tuple[str, str], list[Flag]] = {
+    ("VRAM", "Model weights"): [_NGL, _NCMOE, _CMOE, _OT, _FIT, _FITT, _TS, _SM, _MG, _DEV, _MD, _NGLD],
+    ("RAM", "Model weights"): [_NCMOE, _CMOE, _OT, _NGL, _LM, _LZM, _REPACK],
+    ("*", "KV cache (context)"): _KV_FLAGS,
+    ("*", "Compute buffers"): [_B, _UB, _FA, _CTX],
+    ("*", VISION): [_MM, _MMO],
+    ("Disk", "read"): [_LM, _LZM],
+    ("Disk", "files"): [_M, _MM, _MD],
+    ("Disk", "disk"): [_LM, _LZM, _NGL, _NCMOE, _CMOE, _OT],
+    ("Disk", "drop"): [_LM],
+}
+
+# PolyStrata's engine (strata-poly --help).
+_VRES, _VPOOL = _f("--vram-reserve-mib"), _switch("--vram-pool")
+_PROFILE, _SWAPS = _f("--expert-profile"), _f("--expert-swaps")
+_LOCK, _STAGE = _switch("--lock-experts"), _f("--stage-mib")
+_SKV, _SKVR, _SCTX = _f("--kv"), _f("--kv-resident"), _f("--max-context")
+_SPB, _SBATCH, _SCONV = _f("--prompt-batch"), _f("--batch"), _f("--conversation-cache-mib")
+STRATA_FLAGS: dict[tuple[str, str], list[Flag]] = {
+    ("*", CACHED): [_VRES, _VPOOL, _PROFILE, _SWAPS],
+    ("*", OUTSIDE): [_LOCK, _SWAPS, _STAGE],
+    # PolyStrata does not report its dense weights, KV cache and buffers apart: they are in here.
+    ("*", "Not accounted for"): [_SKV, _SKVR, _SCTX, _SPB, _SBATCH, _SCONV, _VRES],
+    ("Disk", "read"): [_LOCK, _SWAPS],
+    ("Disk", "files"): [_f("--model")],
+    ("Disk", "disk"): [_LOCK, _SWAPS],
+}
+
+
+def flag_lookup(table: dict[tuple[str, str], list[Flag]], args: list[str]):
+    """(resource, part) -> the flags text for that part, from `table`."""
+    def lookup(resource: str, part: str) -> str:
+        flags = table.get((resource, part)) or table.get(("*", part))
+        return flags_text(flags, args) if flags else ""
+
+    return lookup
+
+
+def _no_flags(_resource: str, _part: str) -> str:
+    return ""
 
 
 # ----- where the weights are ---------------------------------------------------------------------------
@@ -359,18 +458,23 @@ def measure(orch, sid: str) -> Measured:
 
 
 def resources(name: str, parts: list[MemoryRow], m: Measured, files: ModelFiles | None,
-              places: list[WeightPlace], derived_note: str) -> list[Resource]:
+              places: list[WeightPlace], derived_note: str, flags=_no_flags,
+              locked: bool | None = None) -> list[Resource]:
     """VRAM, RAM and Disk, each with the service's parts, what they leave unexplained, and the
-    other programs."""
+    other programs. `flags(resource, part)`: the engine flags that change a part. `locked`: the
+    weights in RAM are locked there (True), may go back to disk when RAM is short (False), or the
+    tool does not say (None)."""
     out = []
     for res, measured, used, total, attr in (
         ("VRAM", m.vram, m.card_used, m.card_total, "vram"),
         ("RAM", m.ram, m.ram_used, m.ram_total, "ram"),
     ):
-        rows = [UsageRow(p.label, getattr(p, attr), p.source, p.note) for p in parts if getattr(p, attr) is not None]
+        rows = [UsageRow(p.label, getattr(p, attr), p.source, p.note, flags=flags(res, p.label))
+                for p in parts if getattr(p, attr) is not None]
         known = sum(r.size or 0 for r in rows)
         if rows and measured is not None:
-            rows.append(UsageRow("Not accounted for", measured - known, Source.DERIVED, derived_note))
+            rows.append(UsageRow("Not accounted for", measured - known, Source.DERIVED, derived_note,
+                                 flags=flags(res, "Not accounted for")))
         elif measured is not None:
             rows.append(UsageRow(f"{name} (all of it)", measured, Source.MEASURED,
                                  "it does not report its memory in parts"))
@@ -383,19 +487,41 @@ def resources(name: str, parts: list[MemoryRow], m: Measured, files: ModelFiles 
         out.append(Resource(res, used, total, False, rows, note))
     disk_rows = []
     if m.disk_rate is not None:
-        disk_rows.append(UsageRow(f"Read by {name} now", m.disk_rate, Source.MEASURED, rate=True))
+        disk_rows.append(UsageRow(f"Read by {name} now", m.disk_rate, Source.MEASURED, rate=True,
+                                  flags=flags("Disk", "read")))
     if m.disk_now is not None:
         disk_rows.append(UsageRow("Read by other programs now", max(0, m.disk_now - (m.disk_rate or 0)),
                                   Source.MEASURED, rate=True))
     if files is not None and files.files:
         disk_rows.append(UsageRow("Model files", files.size, Source.FILE,
-                                  ", ".join(Path(f).name for f in files.files)))
-    if any(p.disk is not None for p in places):
-        disk_rows.append(UsageRow("Weights only on disk (read when first used)", sum(p.disk or 0 for p in places),
-                                  Source.MAP, "memory-mapped weights whose pages have not been read yet"))
+                                  ", ".join(Path(f).name for f in files.files), flags=flags("Disk", "files")))
+    if places:
+        disk_rows.append(_by_kind(
+            "Weights only on disk (read when first used)", places, "disk",
+            "weights not in VRAM or RAM: read from the model file when a request needs them (slow)",
+            flags("Disk", "disk")))
+        if locked:
+            disk_rows.append(UsageRow("Weights in RAM that could go back to disk", 0, Source.REPORTED,
+                                      "none: the weights in RAM are locked there", flags=flags("Disk", "drop")))
+        elif locked is False:
+            disk_rows.append(_by_kind(
+                "Weights in RAM that could go back to disk", places, "ram",
+                "memory-mapped weights in RAM: when RAM runs short the system drops them, and they are read "
+                "from disk again when needed", flags("Disk", "drop")))
     out.append(Resource("Disk", m.disk_now, m.disk_limit, True, disk_rows,
                         "read bandwidth now, of the fastest disk interface's"))
     return out
+
+
+def _by_kind(label: str, places: list[WeightPlace], attr: str, note: str, flags: str) -> UsageRow:
+    """A group row: the weights by kind with their bytes in `attr` (None for a kind: not known)."""
+    children = [UsageRow(p.label, getattr(p, attr), p.source) for p in places if getattr(p, attr) != 0]
+    known = [c.size for c in children if c.size is not None]
+    size = sum(known) if known or not children else None
+    source = Source.MAP if any(p.source == Source.MAP for p in places) else Source.REPORTED
+    return UsageRow(label, size, source, note + ("; ? for weights the tool does not place"
+                                                if any(c.size is None for c in children) else ""),
+                    flags=flags, children=children)
 
 
 def _size(n: int | None) -> str:
@@ -463,9 +589,12 @@ def _llama(adapter, cfg, model: str, m: Measured, status) -> MemoryReport:
             report.notes.append(
                 f"The memory map puts {_size(mapped)} of weights in VRAM, llama.cpp reports {_size(reported)}: "
                 "weights it repacked for the CPU (no longer mapped) count as VRAM in the table on the left.")
+    load_mode = arg_value(args, "--load-mode", "-lm") or "auto"
+    locked = "mlock" in load_mode if places and any(p.source == Source.MAP for p in places) else None
     report.resources = resources(cfg.name, parts, m, files, places,
                                  "in VRAM: the CUDA context and driver, and memory reserved but not in use; "
-                                 "in RAM: the program, its libraries and the runtime")
+                                 "in RAM: the program, its libraries and the runtime",
+                                 flag_lookup(LLAMA_FLAGS, args), locked)
     return report
 
 
@@ -501,7 +630,9 @@ def _strata(adapter, cfg, model: str, m: Measured) -> MemoryReport:
     report.placement = _sort_placement(strata_placement(files, parts))
     report.notes.append("PolyStrata reports where its routed experts are; for its other weights it does not "
                         "(shown as ?).")
+    args = [str(a) for a in (S.read(config) or {}).get("args", [])]
     report.resources = resources(cfg.name, parts, m, files, report.placement,
                                  "dense weights, the KV cache and buffers (PolyStrata does not report them apart), "
-                                 "the CUDA context; in RAM also the program and the model's mapped files")
+                                 "the CUDA context; in RAM also the program and the model's mapped files",
+                                 flag_lookup(STRATA_FLAGS, args))  # it says where its experts are, no more
     return report

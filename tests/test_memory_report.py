@@ -2,9 +2,11 @@
 stream llama.cpp reports on, the report through the control API, and the tab."""
 
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -309,6 +311,86 @@ def test_tab_shows_the_report(qapp):
             assert time.monotonic() < wait_until
             qapp.processEvents()
             time.sleep(0.02)
+    finally:
+        view.close()
+        shiboken6.delete(view)
+
+
+# ----- engine flags, and the weights under Disk -----------------------------------------------------------
+
+
+def test_flags_text_shows_what_is_set_and_what_is_not():
+    args = ["llama-server", "-c", "65536", "--cache-type-k=q8_0", "-nkvo", "--fit", "--port", "1"]
+    text = M.flags_text([M._CTX, M._CTK, M._CTV, M._KVO, M._KVU, M._FIT], args)
+    assert text == ("Flags set: --ctx-size 65536, --cache-type-k q8_0, -nkvo, --fit; "
+                    "not set: --cache-type-v, --kv-unified")
+    assert M.flags_text([], args) == ""
+
+
+def test_every_flag_in_the_tables_is_spelled_as_the_tools_help_says():
+    fixtures = Path(__file__).resolve().parent / "fixtures"
+    llama = (fixtures / "llama-server-help.txt").read_text()
+    strata = (fixtures / "strata-poly-help.txt").read_text()
+    for table, text in ((M.LLAMA_FLAGS, llama), (M.STRATA_FLAGS, strata)):
+        for flags in table.values():
+            for flag in flags:
+                assert any(re.search(rf"(^|[\s,]){re.escape(n)}([\s,=]|$)", text, re.M) for n in flag.names), flag
+
+
+def test_disk_lists_weights_not_read_and_those_that_could_go_back():
+    places = [M.WeightPlace(M.EXPERTS, 15 * GiB, 3 * GiB, 10 * GiB, 2 * GiB, 144),
+              M.WeightPlace("Attention", 1 * GiB, 1 * GiB, 0, 0, 10),
+              M.WeightPlace("Token embeddings", 300 * MiB, 0, 300 * MiB, 0, 1)]
+    flags = M.flag_lookup(M.LLAMA_FLAGS, ["llama-server", "--n-cpu-moe", "30"])
+    parts = [M.MemoryRow("KV cache (context)", 1 * GiB, 0)]
+    vram, _ram, disk = M.resources("llama", parts, measured(), None, places, "", flags, locked=False)
+    assert "--n-cpu-moe" not in vram.rows[0].flags and "--ctx-size" in vram.rows[0].flags  # KV: its own flags
+    rows = {r.label: r for r in disk.rows}
+    only = rows["Weights only on disk (read when first used)"]
+    assert only.size == 2 * GiB and [(c.label, c.size) for c in only.children] == [(M.EXPERTS, 2 * GiB)]
+    assert "set: --n-cpu-moe 30" in only.flags
+    back = rows["Weights in RAM that could go back to disk"]
+    assert back.size == 10 * GiB + 300 * MiB
+    assert [c.label for c in back.children] == [M.EXPERTS, "Token embeddings"]
+
+    _v, _r, disk = M.resources("llama", parts, measured(), None, places, "", flags, locked=True)  # --load-mode mlock
+    back = {r.label: r for r in disk.rows}["Weights in RAM that could go back to disk"]
+    assert back.size == 0 and back.children == [] and "locked" in back.note
+
+
+def test_weights_a_tool_does_not_place_show_as_unknown_on_disk():
+    places = [M.WeightPlace(M.EXPERTS, 25 * GiB, 5 * GiB, 15 * GiB, 5 * GiB, 1, M.Source.REPORTED),
+              M.WeightPlace("Attention", 1 * GiB, None, None, None, 1, M.Source.FILE)]
+    _v, _r, disk = M.resources("poly", [], measured(), None, places, "")
+    only = {r.label: r for r in disk.rows}["Weights only on disk (read when first used)"]
+    assert [(c.label, c.size) for c in only.children] == [(M.EXPERTS, 5 * GiB), ("Attention", None)]
+    assert only.size == 5 * GiB and "? for weights the tool does not place" in only.note
+    assert "Weights in RAM that could go back to disk" not in {r.label for r in disk.rows}  # it does not say
+
+
+def test_tab_shows_nested_rows_and_flags_under_the_note(qapp):
+    from tests.fakes import fake_view
+    from vram_orchestrator.config import ServiceConfig
+    from vram_orchestrator.memory_tab import MemoryView
+
+    group = M.UsageRow("Weights only on disk (read when first used)", 2 * GiB, M.Source.MAP, "not read yet",
+                       flags="Flags set: --load-mode mmap",
+                       children=[M.UsageRow(M.EXPERTS, 2 * GiB, M.Source.MAP)])
+    report = M.MemoryReport("llama.cpp", "Qwen", resources=[M.Resource("Disk", 0, 7 * GiB, True, [group])])
+    orch = fake_view(service_configs=lambda: [ServiceConfig("llama", "llama.cpp", "llamacpp", "x")], procs={},
+                     memory_report=lambda sid: [report])
+    view = MemoryView(orch)
+    try:
+        view.show()
+        deadline = time.monotonic() + 5
+        while view.usage.topLevelItemCount() == 0:
+            assert time.monotonic() < deadline
+            qapp.processEvents()
+            time.sleep(0.02)
+        row = view.usage.topLevelItem(0).child(0)
+        assert row.text(3) == "not read yet\nFlags set: --load-mode mmap" and row.isExpanded()
+        assert (row.child(0).text(0), row.child(0).text(1)) == (M.EXPERTS, "2.00 GB")
+        assert view.usage.wordWrap()
     finally:
         view.close()
         shiboken6.delete(view)

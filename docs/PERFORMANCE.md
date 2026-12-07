@@ -139,7 +139,11 @@ Where a service's loaded model puts its VRAM, RAM and disk, updated every 3 s wh
 - **Top**: VRAM, RAM and Disk, each with how much of the whole is in use (the card, the PC; for the
   disk, its read bandwidth now of the most its interface can do), and what takes it: the model's
   weights, KV cache and compute buffers, the vision projector, what the tool holds but does not
-  report, and other programs. Every place is listed, empty ones too.
+  report, and other programs. Every place is listed, empty ones too. Under Disk, by kind of weight:
+  the weights only on disk (not read yet: a request that needs them reads them, slowly), and the
+  memory-mapped weights in RAM that the system can drop back to disk when RAM runs short (none
+  with `--load-mode mlock`). Each part's notes end with the engine flags that change it, with
+  their values where they are set (`Flags set: --ctx-size 65536; not set: --parallel, ...`).
 - **Bottom left**: each kind of weight and where it is: in VRAM, in RAM, or still only on disk.
 - **Bottom right**: the kinds of weights in the model files: token embeddings, per-layer
   embeddings (PLE), attention, dense feed-forward, routed and shared experts, the expert router,

@@ -15,7 +15,8 @@ import html
 import logging
 import time
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -23,6 +24,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSplitter,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -30,7 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from .background import background
-from .memory_report import MemoryReport, Resource, Source
+from .memory_report import MemoryReport, Resource, Source, UsageRow
 from .table_tools import inspectable
 
 log = logging.getLogger(__name__)
@@ -76,6 +79,37 @@ def _style(item: QTreeWidgetItem, columns: int, bold: bool = False, italic: bool
         item.setFont(col, font)
 
 
+class WrapDelegate(QStyledItemDelegate):
+    """A column whose text wraps at its width, rows as tall as it needs (a tree view does not
+    measure wrapped text by itself: it keeps rows one line per line break, and cuts the rest)."""
+
+    def __init__(self, view: QTreeWidget):
+        super().__init__(view)
+        self.view = view
+
+    def initStyleOption(self, option, index) -> None:
+        super().initStyleOption(option, index)
+        option.features |= QStyleOptionViewItem.WrapText
+        option.textElideMode = Qt.ElideNone
+
+    def sizeHint(self, option, index) -> QSize:
+        size = super().sizeHint(option, index)
+        width = max(50, self.view.header().sectionSize(index.column()) - 8)
+        text = str(index.data() or "")
+        font = index.data(Qt.FontRole) or option.font
+        height = QFontMetrics(font).boundingRect(QRect(0, 0, width, 100_000), Qt.TextWordWrap, text).height()
+        return QSize(size.width(), max(size.height(), height + 4))
+
+
+def _path(item: QTreeWidgetItem) -> str:
+    """"Disk/Weights only on disk": which row, to keep it open or closed across refreshes."""
+    names = []
+    while item is not None:
+        names.insert(0, item.text(0))
+        item = item.parent()
+    return "/".join(names)
+
+
 class _Fetch:
     """A report being fetched: plain data the thread fills and the timer reads."""
 
@@ -118,13 +152,19 @@ class MemoryView(QWidget):
         self.title = QLabel()
         self.title.setTextFormat(Qt.RichText)
         self.usage = _table(["Resource", "Size", "Source", "Notes"], [1], tree=True)
+        # Notes wrap, and rows grow to fit them: the note, then on its own line the flags that change it.
+        self.usage.setWordWrap(True)
+        self.usage.setUniformRowHeights(False)
+        self.usage.header().setSectionResizeMode(3, QHeaderView.Stretch)
+        self.usage.setItemDelegateForColumn(3, WrapDelegate(self.usage))
+        self.usage.header().sectionResized.connect(lambda *_: self.usage.doItemsLayout())
         self.usage.setToolTip(
             "What takes VRAM, RAM and disk, and how much of each is in use. Source: <b>reported</b> by the tool, "
             "read from the <b>model file</b> or the process's <b>memory map</b>, <b>measured</b>, or "
             "<b>measured − reported</b>: what the tool holds but does not report (CUDA context, driver, memory "
             "reserved but unused).")
-        self.usage.itemExpanded.connect(lambda item: self._collapsed.discard(item.text(0)))
-        self.usage.itemCollapsed.connect(lambda item: self._collapsed.add(item.text(0)))
+        self.usage.itemExpanded.connect(lambda item: self._collapsed.discard(_path(item)))
+        self.usage.itemCollapsed.connect(lambda item: self._collapsed.add(_path(item)))
         self.placement = _table(["Weights", "Total", "VRAM", "RAM", "Disk", "Share", "Tensors"],
                                 [1, 2, 3, 4, 5, 6], stretch_last=False)
         self.placement.setToolTip("Each kind of weight and where it is: in VRAM, in RAM, or still only on disk "
@@ -143,7 +183,7 @@ class MemoryView(QWidget):
         split = QSplitter(Qt.Vertical)
         split.addWidget(self.usage)
         split.addWidget(bottom)
-        split.setStretchFactor(0, 3)  # the tree has the most rows
+        split.setStretchFactor(0, 5)  # the tree has the most rows, and wrapped notes
         split.setStretchFactor(1, 2)
         layout = QVBoxLayout(self)
         layout.addLayout(top)
@@ -261,13 +301,20 @@ class MemoryView(QWidget):
             _style(top, 4, bold=True)
             self.usage.addTopLevelItem(top)
             for row in res.rows:
-                item = QTreeWidgetItem([row.label, size_text(row.size, row.rate), str(row.source), row.note])
-                item.setTextAlignment(1, RIGHT)
-                item.setToolTip(3, row.note)
-                _style(item, 4, italic=row.source == Source.DERIVED)
-                top.addChild(item)
-            top.setExpanded(res.name not in self._collapsed)
+                self._add_row(top, row)
+            top.setExpanded(_path(top) not in self._collapsed)
         self.usage.verticalScrollBar().setValue(keep)
+
+    def _add_row(self, parent: QTreeWidgetItem, row: UsageRow) -> None:
+        notes = "\n".join(t for t in (row.note, row.flags) if t)
+        item = QTreeWidgetItem([row.label, size_text(row.size, row.rate), str(row.source), notes])
+        item.setTextAlignment(1, RIGHT)
+        item.setToolTip(3, notes)
+        _style(item, 4, italic=row.source == Source.DERIVED)
+        parent.addChild(item)
+        for child in row.children:
+            self._add_row(item, child)
+        item.setExpanded(_path(item) not in self._collapsed)
 
     def _fill_placement(self, report: MemoryReport) -> None:
         keep = self.placement.verticalScrollBar().value()
