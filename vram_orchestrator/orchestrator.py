@@ -100,6 +100,7 @@ class Orchestrator:
         self.watcher = Watcher(self._files_changed)
         self._watching = False
         self._restarts_pending: set[str] = set()
+        self._ungated_why: dict[str, str] = {}  # service -> why its requests are not gated (said once)
 
     # ----- configuration ----------------------------------------------------------------
 
@@ -123,6 +124,7 @@ class Orchestrator:
                 else:
                     self.procs[svc.id] = ManagedProcess(svc)
                 proc = self.procs[svc.id]
+                proc.api_url = g.api_url()
                 proc.log.full = g.full_tool_logs
                 proc.log.on_line = lambda line, sid=svc.id: self.perf.feed(sid, line)
                 adapter = self.adapters.get(svc.id)
@@ -222,6 +224,9 @@ class Orchestrator:
     # ----- lifecycle ------------------------------------------------------------------
 
     def start(self) -> None:
+        if not self.gpu.snapshot().available:
+            self.notify("error", "The GPU cannot be read (NVML): model loads are not gated, nothing is unloaded "
+                                 "to make room. Check the NVIDIA driver and the GPU index in Settings → General.")
         for svc in self.service_configs():
             if svc.autostart:
                 try:
@@ -494,12 +499,17 @@ class Orchestrator:
             return Decision("unmanaged", message=f"{sid!r} is not a memory-managed service")
         if isinstance(adapter, RouterAdapter):
             # HTTP calls happen outside the lock.
-            resolved = adapter.resolve(model)
+            try:
+                resolved = adapter.resolve(model)
+            except AdapterError as e:
+                return self._ungated(sid, f"{adapter.cfg.name} did not say which models it serves ({e}); "
+                                          "its model loads are not gated")
             if resolved is None:
                 return Decision("unmanaged", message=f"{model!r} is not served by {adapter.cfg.name}")
             model = resolved  # an alias or config name queues as the model it names
             with self.lock:
                 state = self.scheduler.services.get(sid)
+                self._ungated_why.pop(sid, None)  # it answers again
                 if adapter.is_loaded(model) and state is not None and state.unload is None:
                     self.scheduler.activity(sid, time.monotonic())
                     self._granted_at[sid] = time.monotonic()
@@ -516,6 +526,17 @@ class Orchestrator:
             if decision.status in ("granted", "wait"):
                 self._gate_note(sid, "gated", "model loads are gated")
             return decision
+
+    def _ungated(self, sid: str, why: str) -> Decision:
+        """A request this orchestrator should gate but cannot: said in the log and the tray (once
+        until gating works again), and answered "error", which a plugin passes on to its user."""
+        with self.lock:
+            first = self._ungated_why.get(sid) != why
+            self._ungated_why[sid] = why
+        if first:
+            log.warning("Not gated: %s", why)
+            self.notify("error", why)
+        return Decision("error", message=why)
 
     def loaded(self, sid: str) -> None:
         with self.lock:

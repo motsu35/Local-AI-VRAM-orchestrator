@@ -1,7 +1,7 @@
 """
 title: VRAM Orchestrator gate
 description: Waits for the VRAM Orchestrator to approve loading a llama.cpp / PolyStrata model before the request is sent.
-version: 0.2.0
+version: 0.3.0
 requirements:
 """
 
@@ -81,8 +81,16 @@ class Filter:
                     services = [service]  # keep polling the service that claimed it
                     break
             status = (resp or {}).get("status")
-            if resp is None or status != "wait":
-                break  # granted, unmanaged, or orchestrator not running: send as usual
+            if resp is None or status == "error":
+                # Not gated: say so in the chat (the request still goes, as without an orchestrator),
+                # so a model that fails to load is not a mystery.
+                why = (f"VRAM Orchestrator not reachable at {self.valves.orchestrator_url}" if resp is None
+                       else f"VRAM Orchestrator could not gate this request: {resp.get('message', '')}")
+                if __event_emitter__:
+                    await __event_emitter__({"type": "status", "data": {"description": why, "done": True}})
+                break
+            if status != "wait":
+                break  # granted, or no service serves this model: send as usual
             if time.monotonic() - started > self.valves.max_wait_seconds:
                 break
             if __event_emitter__:

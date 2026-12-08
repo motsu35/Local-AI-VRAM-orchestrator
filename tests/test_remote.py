@@ -424,3 +424,24 @@ def test_gpu_processes_tab_over_the_api(server, qapp, monkeypatch):
     finally:
         if victim.poll() is None:
             victim.kill()
+
+
+def test_client_follows_a_restarted_orchestrator(server):
+    """A new run of the orchestrator (it restarted, or its machine rebooted and its clock started
+    again near zero): the client forgets what it kept of the old run, so the timeline goes on."""
+    from vram_orchestrator.client import InProcess, OrchestratorClient
+
+    orch, _srv, _path = server
+    transport = InProcess(control.ControlService(orch))
+    ro = OrchestratorClient(transport, transport.call("hello"))
+    old = ro.instance
+    orch.timeline.samples.append(Sample(time.monotonic(), {"gpu": 1.0}, {}))
+    ro.poll()
+    ro.timeline.samples[-1].t += 10_000  # the old run's clock, far ahead of the new one's
+    ro.profiler.version = 7
+    transport.service = control.ControlService(orch)  # the new run
+    orch.timeline.samples.append(Sample(time.monotonic(), {"gpu": 2.0}, {}))
+    ro.poll()
+    assert ro.instance != old and ro.timeline.samples and ro.timeline.samples[-1].system == {"gpu": 2.0}
+    assert all(s.t < time.monotonic() + 1 for s in ro.timeline.samples)  # nothing of the old run
+    assert ro.profiler.version != 7

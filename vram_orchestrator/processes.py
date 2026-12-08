@@ -103,6 +103,8 @@ class ManagedProcess:
     def __init__(self, cfg: ServiceConfig):
         self.cfg = cfg
         self.proc: subprocess.Popen | None = None
+        # The plugin API, for the plugins in the service (VRAM_ORCH_URL; set by the orchestrator).
+        self.api_url: str | None = None
         # A service started elsewhere, seen listening on the service's port: (pid, its start time).
         # The start time tells it from a later process that reuses the pid.
         self.adopted: tuple[int, float] | None = None
@@ -207,6 +209,8 @@ class ManagedProcess:
         self._log_file = self.log.open_raw()
         env = self.cfg.resolved_env()
         env["VRAM_ORCH_SERVICE"] = self.cfg.id
+        if self.api_url:
+            env["VRAM_ORCH_URL"] = self.api_url
         cwd = self.cfg.workdir()
         if self.profile_argv is not None:
             argv = self.profile_argv(argv)

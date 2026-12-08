@@ -8,10 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from vram_orchestrator import cuda_profiler as cp
 from vram_orchestrator.client import ProcView
 from vram_orchestrator.config import ServiceConfig
-
-from vram_orchestrator import cuda_profiler as cp
 
 MB = 1024**2
 BASE = 1_000_000_000_000  # session start on CLOCK_MONOTONIC, ns
@@ -145,8 +144,8 @@ def app(qapp):
 
 def test_rows_and_dots_select_each_other(tmp_path, app):
     from tests.test_timeline import fake_orch
-    from vram_orchestrator.timeline import TimelineRecorder
     from vram_orchestrator.profiler_panel import ProfilerPanel
+    from vram_orchestrator.timeline import TimelineRecorder
     from vram_orchestrator.timeline_graph import TimelineGraph
 
     cap = cp.analyze(make_capture(tmp_path / "c.sqlite"), "svc")
@@ -276,8 +275,8 @@ def test_manual_stop_during_auto_recording_waits_for_the_next_request(monkeypatc
 
 def test_clear_empties_the_table_and_the_graph(tmp_path, app):
     from tests.test_timeline import fake_orch
-    from vram_orchestrator.timeline import TimelineRecorder
     from vram_orchestrator.profiler_panel import ProfilerPanel
+    from vram_orchestrator.timeline import TimelineRecorder
     from vram_orchestrator.timeline_graph import TimelineGraph
 
     cap = cp.analyze(make_capture(tmp_path / "c.sqlite"), "svc")

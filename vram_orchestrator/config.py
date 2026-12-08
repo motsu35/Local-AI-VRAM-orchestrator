@@ -202,6 +202,12 @@ class GlobalConfig:
     # The tray icon's look (tray.ICON_STYLES); a different one per machine tells their icons apart.
     tray_icon: str = "chip"
 
+    def api_url(self) -> str:
+        """Where the plugins (in the services this orchestrator starts) reach its plugin API."""
+        host = "127.0.0.1" if self.api_host in ("", "0.0.0.0", "::") else self.api_host
+        host = f"[{host}]" if ":" in host else host
+        return f"http://{host}:{self.api_port}"
+
 
 @dataclass
 class Config:

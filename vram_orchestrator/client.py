@@ -51,11 +51,17 @@ class Transport(Protocol):
 
     def call(self, method: str, *args, timeout: float = control.CALL_TIMEOUT): ...
 
+    def reset(self) -> None:
+        """Forget what was learnt of the orchestrator's clock (it restarted)."""
+
 
 class InProcess:
     """Calls a ControlService in this process, through the codec both ways."""
 
     offset = 0.0
+
+    def reset(self) -> None:
+        pass  # the same clock
 
     def __init__(self, service: control.ControlService):
         control._register_defaults()
@@ -86,6 +92,10 @@ class SocketTransport:
         self.path = str(path)
         self.offset = 0.0
         self._samples: deque[tuple[float, float]] = deque(maxlen=20)  # (round trip, offset)
+
+    def reset(self) -> None:
+        self._samples.clear()
+        self.offset = 0.0
 
     def call(self, method: str, *args, timeout: float = control.CALL_TIMEOUT):
         body = json.dumps({"method": method, "args": control.encode(list(args))}).encode()
@@ -318,6 +328,7 @@ class OrchestratorClient:
         self.tunnel = tunnel
         self.local = not target
         self.host = target
+        self.instance = hello.get("instance")  # the run of the orchestrator this client follows
         self.headless = bool(hello.get("headless"))
         self.server_host = hello.get("host", target)
         self.features = frozenset(Feature(f) for f in hello.get("features", ()))
@@ -409,6 +420,9 @@ class OrchestratorClient:
 
     def poll(self) -> None:
         snap = self.call("snapshot", self.timeline.last_t, self.profiler.version, self.gpu_counters.version)
+        if snap.get("instance") != self.instance:  # it restarted: start over with the new one
+            self._new_instance()
+            snap = self.call("snapshot", self.timeline.last_t, self.profiler.version, self.gpu_counters.version)
         with self._lock:
             self._status = snap["status"]
             self._events += [(e.level, e.message) for e in snap["events"]]
@@ -429,6 +443,27 @@ class OrchestratorClient:
             self.profiler._update(snap["profiler"])
             self.gpu_counters._update(snap["counters"])
             self.file_versions = snap["file_versions"]
+
+    def _new_instance(self) -> None:
+        """The orchestrator restarted (or its machine did): what was kept of the old run is
+        forgotten. Its timeline samples carry the old clock, which a rebooted machine starts again
+        from near zero; asking for samples after the last old one would never get any."""
+        hello = self.call("hello")
+        if hello.get("protocol") != control.PROTOCOL:
+            raise RpcError(f"the orchestrator there now speaks version {hello.get('protocol')} of the control API, "
+                           f"this one {control.PROTOCOL}; update both to the same version")
+        self.transport.reset()
+        with self._lock:
+            self.instance = hello.get("instance")
+            self.features = frozenset(Feature(f) for f in hello.get("features", ()))
+            self.headless = bool(hello.get("headless"))
+            self.timeline.samples.clear()
+            self.profiler.version, self.profiler.captures = -1, {}
+            self.gpu_counters.version, self.gpu_counters.captures = -1, []
+            self._pids.clear()
+        if self.timeline.hold:  # a paused graph keeps the new run's history too
+            self.in_background("set_hold", True)
+        log.info("%s restarted: following its new run", self.host or "The orchestrator")
 
     def _event(self, level: str, message: str) -> None:
         with self._lock:
