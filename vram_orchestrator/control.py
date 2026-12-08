@@ -87,7 +87,7 @@ def _register_defaults() -> None:
         timeline,
     )
     from .config import Config, GlobalConfig, ServiceConfig
-    from .orchestrator import Event
+    from .events import Event
 
     register(
         Config, GlobalConfig, ServiceConfig, Event,

@@ -34,6 +34,7 @@ from . import control
 from .background import background
 from .config import STATE_DIR, Config, ServiceConfig
 from .control import CALLS, Feature, RpcError
+from .events import Event, EventLevel
 from .processes import ProcState
 
 log = logging.getLogger(__name__)
@@ -379,7 +380,7 @@ class OrchestratorClient:
             try:
                 self.call(method, *args)
             except (RpcError, ConnectionError) as e:
-                self._event("error", f"{self.host or 'Orchestrator'}: {e}")
+                self._event(EventLevel.ERROR, f"{self.host or 'Orchestrator'}: {e}")
 
         background(run, name=f"call-{method}")
 
@@ -412,10 +413,10 @@ class OrchestratorClient:
                 self.poll()
                 if not self.connected:
                     self.connected, self.error = True, ""
-                    self._event("info", f"Connected to {self.host} again.")
+                    self._event(EventLevel.SUCCESS, f"Connected to {self.host} again.")
             except (ConnectionError, TunnelError, RpcError, OSError, ValueError) as e:
                 if self.connected:
-                    self._event("error", f"Lost the connection to {self.host or 'the orchestrator'}: {e}")
+                    self._event(EventLevel.WARNING, f"Lost the connection to {self.host or 'the orchestrator'}: {e}")
                     log.warning("Lost %s: %s", self.host or "the orchestrator", e)
                 self.connected, self.error = False, str(e)
                 retry_at = time.monotonic() + 3.0
@@ -491,8 +492,6 @@ class OrchestratorClient:
         return status
 
     def drain_events(self) -> list:
-        from .orchestrator import Event
-
         with self._lock:
             events, self._events = self._events, []
         return [Event(level, message) for level, message in events]
