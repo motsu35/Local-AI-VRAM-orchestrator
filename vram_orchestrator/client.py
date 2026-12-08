@@ -403,8 +403,12 @@ class OrchestratorClient:
             if not self.connected and time.monotonic() < retry_at:
                 continue
             try:
-                if not self.connected and self.tunnel is not None:
-                    self.tunnel.start()  # again, after the connection dropped
+                if not self.connected:
+                    if self.tunnel is not None:
+                        self.tunnel.start()  # again, after the connection dropped
+                    # The clocks may have drifted apart meanwhile (this machine asleep, its clock
+                    # stopped): measure their offset afresh rather than trust the old round trips.
+                    self.transport.reset()
                 self.poll()
                 if not self.connected:
                     self.connected, self.error = True, ""
