@@ -22,8 +22,8 @@ from .processes import (
     ProcState,
     ProcStatus,
     describe_addresses,
+    listening,
     listening_sockets,
-    port_open,
 )
 from .proxy import ProxyManager, parse_listen
 from .scheduler import RESERVATION_TTL, Decision, Load, MiB, Scheduler, Unload
@@ -45,6 +45,10 @@ MAX_EVENTS = 100
 class Event:
     level: str  # info | warning | error
     message: str
+
+
+# A router that has not answered at its URL this long after it was started does not answer there.
+STARTING_TOO_LONG = 120.0
 
 
 class Orchestrator:
@@ -209,7 +213,7 @@ class Orchestrator:
 
     def _reload_llama(self, svc) -> None:
         """Have a running llama-server re-read its models folder and presets (GET /models?reload=1)."""
-        if not svc.url or not port_open(svc.port()):
+        if not svc.url or not listening(svc):
             return
         from .adapters import service_json
 
@@ -438,13 +442,12 @@ class Orchestrator:
         proc = self.procs.get(sid)
         if proc is None:
             return False
-        port = proc.cfg.port()
         deadline = time.monotonic() + ON_DEMAND_START_TIMEOUT
         with self._start_locks[sid]:
             # An idle stop may be in progress; let it finish before starting again.
             while proc.status().state == ProcState.STOPPING and time.monotonic() < deadline:
                 time.sleep(0.2)
-            if port_open(port):
+            if listening(proc.cfg):
                 return True
             if not proc.is_up():
                 log.info("Starting %s on demand", proc.cfg.name)
@@ -456,7 +459,7 @@ class Orchestrator:
                     return False
                 self._up_since[sid] = time.monotonic()
             while time.monotonic() < deadline:
-                if port_open(port):
+                if listening(proc.cfg):
                     return True
                 if not proc.is_up():
                     self.notify("error", f"{proc.cfg.name} exited while starting; see {proc.log_path}")
@@ -502,8 +505,7 @@ class Orchestrator:
             try:
                 resolved = adapter.resolve(model)
             except AdapterError as e:
-                return self._ungated(sid, f"{adapter.cfg.name} did not say which models it serves ({e}); "
-                                          "its model loads are not gated")
+                return self._unanswered(sid, e)
             if resolved is None:
                 return Decision("unmanaged", message=f"{model!r} is not served by {adapter.cfg.name}")
             model = resolved  # an alias or config name queues as the model it names
@@ -526,6 +528,28 @@ class Orchestrator:
             if decision.status in ("granted", "wait"):
                 self._gate_note(sid, "gated", "model loads are gated")
             return decision
+
+    def _unanswered(self, sid: str, error: AdapterError) -> Decision:
+        """A router the orchestrator cannot ask which models it serves. Not running: one started on
+        demand is started (the request waits for it), any other cannot load a model (not ours to
+        gate). Starting: the request waits, for a while. Up, and refusing or failing: an error."""
+        proc = self.procs[sid]
+        name = proc.cfg.name
+        state = proc.status().state
+        if state == ProcState.STOPPED:
+            if proc.cfg.on_demand:
+                background(self.ensure_running, sid, name=f"start-{sid}")
+                return Decision("wait", retry_after=1.0, message=f"starting {name}")
+            return Decision("unmanaged", message=f"{name} is not running")
+        if state == ProcState.STARTING:
+            since = time.monotonic() - (proc.started_at or time.monotonic())
+            if since < STARTING_TOO_LONG:
+                return Decision("wait", retry_after=1.0, message=f"{name} is starting")
+            return self._ungated(sid, f"{name} was started {since:.0f} s ago and nothing answers at {proc.cfg.url}: "
+                                      "the URL in its service settings must be where it listens (its --host and "
+                                      "--port); its model loads are not gated")
+        return self._ungated(sid, f"{name} did not say which models it serves ({error}); "
+                                  "its model loads are not gated")
 
     def _ungated(self, sid: str, why: str) -> Decision:
         """A request this orchestrator should gate but cannot: said in the log and the tray (once

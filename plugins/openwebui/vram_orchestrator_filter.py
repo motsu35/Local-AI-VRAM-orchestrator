@@ -1,7 +1,7 @@
 """
 title: VRAM Orchestrator gate
 description: Waits for the VRAM Orchestrator to approve loading a llama.cpp / PolyStrata model before the request is sent.
-version: 0.3.0
+version: 0.3.1
 requirements:
 """
 
@@ -72,20 +72,25 @@ class Filter:
         waited = False
         while True:
             resp = None
+            errors = []  # services that should gate the model and cannot: said if no other takes it
             for service in services:
                 resp = await asyncio.to_thread(_post, url, {"service": service, "model": model_id})
                 if resp is None:
                     break  # orchestrator not running
-                if resp.get("status") != "unmanaged":
+                status = resp.get("status")
+                if status == "error":
+                    errors.append(resp.get("message", ""))
+                    continue  # it may be another service's model: ask the next one
+                if status != "unmanaged":
                     self._service_of[model_id] = service
                     services = [service]  # keep polling the service that claimed it
                     break
             status = (resp or {}).get("status")
-            if resp is None or status == "error":
+            if resp is None or (status in ("unmanaged", "error") and errors):
                 # Not gated: say so in the chat (the request still goes, as without an orchestrator),
                 # so a model that fails to load is not a mystery.
                 why = (f"VRAM Orchestrator not reachable at {self.valves.orchestrator_url}" if resp is None
-                       else f"VRAM Orchestrator could not gate this request: {resp.get('message', '')}")
+                       else "VRAM Orchestrator could not gate this request: " + "; ".join(dict.fromkeys(errors)))
                 if __event_emitter__:
                     await __event_emitter__({"type": "status", "data": {"description": why, "done": True}})
                 break
@@ -98,8 +103,8 @@ class Filter:
                     {
                         "type": "status",
                         "data": {
-                            "description": f"Waiting for GPU memory (queue position {resp.get('position')}): "
-                            f"{resp.get('message', '')}",
+                            "description": (f"Waiting for GPU memory (queue position {resp.get('position')}): "
+                                            if resp.get("position") else "Waiting: ") + resp.get("message", ""),
                             "done": False,
                         },
                     }

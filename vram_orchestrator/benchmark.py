@@ -387,11 +387,11 @@ class _ServiceBackend(Backend):
         self.stop = threading.Event()
 
     def _ensure_running(self) -> None:
-        from .processes import port_open
+        from .processes import listening
 
         if not self.url:
             raise BenchError(f"{self.svc.name} has no URL in its service settings")
-        if port_open(self.svc.port()):
+        if listening(self.svc):
             return
         procs = self.orch.procs
         if self.svc.id not in procs:
@@ -399,7 +399,7 @@ class _ServiceBackend(Backend):
         log.info("Benchmark: starting %s", self.svc.name)
         self.orch.start_service(self.svc.id)
         deadline = time.monotonic() + START_TIMEOUT
-        while not port_open(self.svc.port()):
+        while not listening(self.svc):
             if time.monotonic() > deadline:
                 raise BenchError(f"{self.svc.name} did not start within {START_TIMEOUT:.0f} s")
             _wait(self.stop, 0.5)

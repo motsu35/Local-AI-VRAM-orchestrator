@@ -172,6 +172,15 @@ class ServiceConfig:
         except ValueError:
             return None
 
+    def host(self) -> str:
+        """Where the service answers, from its URL (every check and call goes there)."""
+        from urllib.parse import urlparse
+
+        try:
+            return urlparse(self.url).hostname or "127.0.0.1"
+        except ValueError:
+            return "127.0.0.1"
+
 
 @dataclass
 class GlobalConfig:
