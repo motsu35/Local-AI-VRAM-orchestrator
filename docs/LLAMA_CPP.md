@@ -7,8 +7,9 @@ stays `http://<host>:8081/v1`, and its model dropdown lists every model in the f
   one model** (plus an optional `mmproj`).
 - Keep the context size fixed in `llama-presets.ini` so the memory estimate stays accurate. After a
   model's first load, its measured size replaces the estimate (`state/llama_measured.json`).
-- Loads are gated through the Open WebUI filter. A client talking to llama-server directly is not
-  gated; the service log says so once.
+- Loads are gated for clients of the [VRAM gate proxy](SERVICES.md#vram-gate-proxy) (any client,
+  no plugin), and for Open WebUI through its filter. A client talking to llama-server directly is
+  not gated; the service log says so once.
 
 ## Presets
 

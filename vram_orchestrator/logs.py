@@ -5,7 +5,8 @@ headless orchestrator (control.ControlService.read_logs).
 Each service has two logs (toollog.py): the consolidated one people read
 (state/logs/<id>.log: start / stop, errors with tracebacks, gating changes, each line stamped
 [YYYY-MM-DD HH:MM:SS]) and its raw console output (state/logs/raw/<id>.out, no stamps, emptied
-at each start). The orchestrator's own log (state/orchestrator.log) is a source too.
+at each start). The orchestrator's own log (state/orchestrator.log) is a source too, and so are the
+requests through the gate proxies (REQUESTS: every one when raw, else the first of each kind).
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from .toollog import clean
 
 LEVELS = ("debug", "info", "warning", "error", "critical")
 ORCHESTRATOR = "orchestrator"  # the orchestrator's own log, listed first
+REQUESTS = "@requests"  # the gate proxies' requests (request_log.py); "@" is in no service ID
 INITIAL_BYTES = 1024 * 1024  # the end of a log read when it is opened
 CHUNK_BYTES = 4 * 1024 * 1024  # most read at once afterwards; more than that and the view starts over
 
@@ -121,6 +123,8 @@ def sources(orch) -> list[dict]:
 def path_of(orch, sid: str, raw: bool, state_dir: Path) -> Path | None:
     if sid == ORCHESTRATOR:
         return state_dir / "orchestrator.log"  # one log, whichever kind is asked for
+    if sid == REQUESTS:
+        return orch.request_log.raw_path if raw else orch.request_log.path
     proc = orch.procs.get(sid)
     if proc is None:
         return None

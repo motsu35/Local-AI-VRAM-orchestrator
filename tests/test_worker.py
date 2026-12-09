@@ -121,6 +121,9 @@ def test_settings_buttons_only_for_a_remote_worker(qapp, monkeypatch):
         def benchmark_running(self):
             return False
 
+        def has_changes(self):
+            return False
+
     for name in ("LlamaPresetsTab", "StrataPresetsTab", "GpuProcessesTab", "PerformanceTab", "LogsTab"):
         monkeypatch.setattr(sd, name, Blank)
     orch = fake_remote(Config())

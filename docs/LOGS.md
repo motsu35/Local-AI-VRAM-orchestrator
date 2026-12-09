@@ -23,6 +23,21 @@ each line. The view follows the logs while the tab is open, reading only what is
   line into the empty file. With **All logs** it reads **Clear all logs**, empties every service's
   logs and the orchestrator's own, and asks first.
 
+## Request logs
+
+Below a line under **All logs**, **Request logs** lists the requests that came through the
+[VRAM gate proxies](SERVICES.md#vram-gate-proxy), one line each:
+
+```
+[2026-12-09 14:02:11] Gate proxy (llama.cpp): From: 127.0.0.1	POST /v1/chat/completions	Qwen3-30B (waited 12 s)
+```
+
+the client's address, the API it called, the model it asked for and how long it waited for room
+(or **client gave up after …** when it hung up first). By default each kind of request (client and
+API) shows once, the first time it comes after the service started: which tools talk to it, and
+how. A restart of the service, by the orchestrator or not, shows each kind once more. **Raw logs**
+shows every request.
+
 ## Show log
 
 **Show log** in a service's tray menu opens Settings on the Logs tab, showing that service's log.
@@ -38,6 +53,8 @@ program gets a copy of the log.
 | `state/logs/<service>.log` | The consolidated log |
 | `state/logs/raw/<service>.out` | The whole console output; emptied each time the service starts and once it passes 16 MB |
 | `state/orchestrator.log` | The orchestrator's own log (rotated at 2 MB) |
+| `state/logs/requests.log` | Request logs: the first request of each kind since the service started |
+| `state/logs/raw/requests.out` | Request logs: every request (started over at 8 MB, the previous one kept as `.1`) |
 
 **Write the full console output of services to their logs** (General tab) writes every line to the
 consolidated log as well, for debugging.

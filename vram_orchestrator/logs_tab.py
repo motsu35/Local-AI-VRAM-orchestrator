@@ -1,8 +1,9 @@
 """Settings tab: the services' logs, one at a time or all together, by level.
 
-The list on the left has the orchestrator's own log, each service, and "All logs" at the bottom
-(every log merged by time). "Raw logs" switches from the consolidated logs to the tools' console
-output. The view follows the logs once a second while the tab is showing, reading only what is
+The list on the left has the orchestrator's own log, each service, "All logs" (every log merged by
+time), and below a line "Request logs" (the requests through the VRAM gate proxies). "Raw logs"
+switches from the consolidated logs to the tools' console output; for the request logs, from the
+first request of each kind (client and API) since the service started to every request. The view follows the logs once a second while the tab is showing, reading only what is
 new (logs.py), so it works the same for an orchestrator on another machine.
 """
 
@@ -15,6 +16,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QFontDatabase, QPalette, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -37,6 +39,8 @@ MAX_LINES = 20000  # kept per view; older ones drop off the top
 NAME_WIDTH = 18  # the service column in All logs
 LEVEL_COLORS = {"warning": "#d9822b", "error": "#e5484d", "critical": "#e5484d"}
 RAW_TIP = "By default, consolidated logs are shown. Check this to see the raw output from the tool."
+REQUESTS_TIP = ("The requests through the VRAM gate proxies (Settings → Services). The first of each kind (client "
+                "and API) since the service started; with Raw logs, every request.")
 REPEAT_TIP = ("A line the same as the one above it (apart from its time) is shown once, followed by how many "
               "times it repeated.")
 
@@ -136,6 +140,18 @@ class LogsTab(QWidget):
         all_logs.setFont(font)
         all_logs.setToolTip("Every log above, merged by time.")
         self.sources.addItem(all_logs)
+        line = QListWidgetItem()  # a line between the logs of the tools and the requests
+        line.setFlags(Qt.NoItemFlags)
+        self.sources.addItem(line)
+        rule = QFrame()
+        rule.setFrameShape(QFrame.HLine)
+        rule.setFrameShadow(QFrame.Sunken)
+        line.setSizeHint(rule.sizeHint())
+        self.sources.setItemWidget(line, rule)
+        requests = QListWidgetItem("Request logs")
+        requests.setData(Qt.UserRole, logs.REQUESTS)
+        requests.setToolTip(REQUESTS_TIP)
+        self.sources.addItem(requests)
         keys = [self.sources.item(i).data(Qt.UserRole) for i in range(self.sources.count())]
         self.sources.setCurrentRow(keys.index(current) if current in keys else 0)
         self.sources.blockSignals(False)
@@ -155,6 +171,7 @@ class LogsTab(QWidget):
         self.clear.setEnabled(self._key() is not None)
         self.clear.setToolTip(
             "Empty every service's log files (consolidated and raw) and the orchestrator's own log." if all_logs
+            else "Empty the request logs, the first of each kind and every request." if self._key() == logs.REQUESTS
             else "Empty this log's files, consolidated and raw. A running tool writes its next line into "
                  "the empty file."
         )

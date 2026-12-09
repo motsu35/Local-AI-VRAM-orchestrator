@@ -43,6 +43,10 @@ idle_timeout = 300
 enabled = true
 listen = ""
 switch_compositor = false
+# VRAM gate proxy: point your tools at this port instead of 8081 and their requests wait for room in
+# VRAM, with no plugin (Settings → Services). A port alone listens on the URL's host.
+gate_proxy = false
+gate_listen = "8082"
 
 [services.env]
 

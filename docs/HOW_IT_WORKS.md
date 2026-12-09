@@ -36,7 +36,7 @@
 | ComfyUI | Custom node that wraps `load_models_gpu` |
 | Forge Neo | Extension that wraps the same `load_models_gpu` code |
 | InvokeAI | Node pack that gates its model cache |
-| llama.cpp | Through the Open WebUI filter; llama-server runs in router mode |
+| llama.cpp | Through the orchestrator's [VRAM gate proxy](SERVICES.md#vram-gate-proxy) (any client), or the Open WebUI filter; llama-server runs in router mode |
 | PolyStrata | `plugins/polystrata/launch.py` wraps its server, so every client is gated |
 | Open WebUI | Filter function that gates chat requests to llama.cpp and PolyStrata |
 

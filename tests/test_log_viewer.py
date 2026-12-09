@@ -67,7 +67,7 @@ def test_general_tab_log_viewer_choice(qapp, tmp_path, monkeypatch):
         box.setCurrentIndex(box.findData(CUSTOM))
         assert not d.log_command_row.isHidden()
         d.log_command.setText("/usr/bin/mousepad")
-        d._accept()
+        d._save()
         assert d.config.general.log_viewer == "custom" and d.config.general.log_viewer_command == "/usr/bin/mousepad"
     finally:
         d.reject()
@@ -170,6 +170,6 @@ def test_repeated_lines_collapse_in_all_logs_too(qapp, tmp_path):
     orch.read_logs = lambda reqs: logs.read_logs(orch, reqs, tmp_path)
     (tmp_path / "orchestrator.log").write_text("2026-12-04 10:00:05,000 INFO a: later\n")
     tab = LogsTab(orch)
-    tab.sources.setCurrentRow(tab.sources.count() - 1)  # All logs
+    tab.sources.setCurrentRow([tab.sources.item(i).text() for i in range(tab.sources.count())].index("All logs"))
     lines = tab.text.toPlainText().splitlines()
     assert len(lines) == 3 and lines[1] == "    ↳ repeated 2 more times" and lines[2].startswith("VRAM Orchestrator")

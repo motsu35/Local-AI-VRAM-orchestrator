@@ -23,8 +23,8 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from . import apps
 from .client import OrchestratorClient
 from .config import ROUTER_KINDS
-from .control import RpcError
 from .events import EventLevel
+from .form_tools import SAVED_COLOR
 from .perf import format_live
 from .processes import ProcState
 from .settings_dialog import SettingsDialog
@@ -165,7 +165,7 @@ def _ring(p: QPainter, used: float, accent: QColor) -> None:
 _DRAW = {"chip": _chip, "cloud": _cloud, "server": _server, "monitor": _monitor, "ring": _ring}
 
 
-SUCCESS_GREEN = "#3aa655"
+SUCCESS_GREEN = SAVED_COLOR
 _CHECK: list[QIcon] = []  # drawn once, when first needed (a QApplication must exist)
 
 
@@ -488,16 +488,11 @@ class Tray:
         if logs is not None:
             dialog.show_logs(logs)
         try:
-            if dialog.exec():
-                try:
-                    self.orch.apply_config(dialog.config)
-                    self.config = dialog.config
-                except (RpcError, ConnectionError, OSError) as e:
-                    self.icon.showMessage("VRAM Orchestrator", f"The settings were not saved: {e}",
-                                          QSystemTrayIcon.Critical, 8000)
-                self._signature = None
+            dialog.exec()  # Save applies the settings itself (and says if it could not)
         finally:
             self._settings = None
+            self.config = self.orch.config
+            self._signature = None
             # Delete it now. Its signal handlers refer back to it, so dropping the reference
             # does not free it; left to the interpreter's exit, PySide deletes the dialog and
             # its child widgets in no fixed order and crashes (SIGBUS in ~QObject).

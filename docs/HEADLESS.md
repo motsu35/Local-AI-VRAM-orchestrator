@@ -59,6 +59,10 @@ filter is set by hand, in its valves:
   and the filter's URL to it (`http://host.docker.internal:9555` with
   `--add-host=host.docker.internal:host-gateway`).
 
+Simpler for llama.cpp: turn on its [VRAM gate proxy](SERVICES.md#vram-gate-proxy) on an address
+Open WebUI reaches (e.g. `0.0.0.0:8082`, behind a firewall) and point Open WebUI's connection at
+it. No filter, and no plugin API to open up.
+
 A request that cannot be gated is said, never silent: the chat shows **VRAM Orchestrator not
 reachable at ...** or **could not gate this request: ...** (filter 0.3.0 and later: paste it into
 Open WebUI again after updating), and the orchestrator notifies the tray when it cannot ask a tool

@@ -40,6 +40,10 @@ class _Row(QTreeWidgetItem):
         return self.text(col).lower() < other.text(col).lower()
 
 
+STOP_HINT = ("Stopping a service sends SIGTERM to its process group; nothing is force-killed unless you "
+             "choose Force stop.")
+
+
 class GpuProcessesTab(QWidget):
     def __init__(self, orch, parent=None):
         super().__init__(parent)
@@ -74,8 +78,14 @@ class GpuProcessesTab(QWidget):
         self.kill_force.setToolTip("End the process immediately (SIGKILL). Unsaved work in it is lost.")
         self.kill_force.clicked.connect(lambda: self._kill(force=True))
 
+        # How stopping works, above the totals.
+        self.stop_hint = QLabel(STOP_HINT)
+        self.stop_hint.setWordWrap(True)
+        notes = QVBoxLayout()
+        notes.addWidget(self.stop_hint)
+        notes.addWidget(self.summary)
         buttons = QHBoxLayout()
-        buttons.addWidget(self.summary, 1)
+        buttons.addLayout(notes, 1)
         buttons.addWidget(self.kill_nice)
         buttons.addWidget(self.kill_force)
 

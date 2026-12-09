@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from vram_orchestrator import api, gpu_counters
-from vram_orchestrator.proxy import parse_listen
+from vram_orchestrator.config import parse_listen
 from vram_orchestrator.scheduler import Decision
 
 ROOT = Path(__file__).resolve().parent.parent

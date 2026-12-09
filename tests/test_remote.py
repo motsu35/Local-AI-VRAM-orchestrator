@@ -326,14 +326,15 @@ def test_ssh_never_asks_for_a_password():
 
 def test_settings_gray_out_what_is_for_the_desktop(server, qapp):
     from vram_orchestrator.client import OrchestratorClient, SocketTransport
-    from vram_orchestrator.settings_dialog import DESKTOP_ONLY, SettingsDialog
+    from vram_orchestrator.form_tools import DESKTOP_ONLY
+    from vram_orchestrator.settings_dialog import SettingsDialog
 
     transport = SocketTransport(server[2])
     ro = OrchestratorClient(transport, transport.call("hello"), "me@vm")
     d = SettingsDialog(ro.config, ro)
     try:
         assert d.windowTitle().endswith("— me@vm")
-        for box in (d.login, d.stop_on_quit, d.auto_compositor, d.compositor_exit, d.f_compositor):
+        for box in (d.login, d.stop_on_quit, d.auto_compositor, d.compositor_exit, d.services.f_compositor):
             assert not box.isEnabled() and box.toolTip().startswith(DESKTOP_ONLY), box.text()
         assert d.speed_seconds.isEnabled() and d.margin.isEnabled()
         assert d.presets_tab.store.__class__.__name__ == "Store"  # over the control API
@@ -381,7 +382,10 @@ def test_logs_tab_reads_a_remote_orchestrators_logs(server, qapp):
     orch.procs["sleeper"].log.write("===== starting: sleeper")
     tab = LogsTab(connect(server, "socket"))
     names = [tab.sources.item(i).text() for i in range(tab.sources.count())]
-    assert names == ["VRAM Orchestrator", "Sleeper", "All logs"]
+    assert names == ["VRAM Orchestrator", "Sleeper", "All logs", "", "Request logs"]
+    orch.log_request("sleeper", "10.0.0.2", "POST", "/v1/chat/completions", "Qwen", 1.0)
+    tab.sources.setCurrentRow(4)  # the request logs, read where the orchestrator runs
+    assert "From: 10.0.0.2\tPOST /v1/chat/completions\tQwen (waited 1 s)" in tab.text.toPlainText()
     tab.sources.setCurrentRow(1)
     assert tab.text.toPlainText().endswith("===== starting: sleeper")
     orch.procs["sleeper"].log.write("===== stopped (exit code 0)")

@@ -230,7 +230,7 @@ def test_icon_choice_is_saved_and_followed(qapp, monkeypatch):
     try:
         assert d.tray_icon.currentData() == "chip" and d.tray_icon.count() == len(tray_mod.ICON_STYLES)
         d.tray_icon.setCurrentIndex(d.tray_icon.findData("cloud"))
-        d._accept()
+        d._save()
         assert d.config.general.tray_icon == "cloud"
     finally:
         d.reject()
