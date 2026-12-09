@@ -49,6 +49,12 @@ def port_open(port: int | None, host: str = "127.0.0.1", timeout: float = 0.3) -
         return False
 
 
+def listening(cfg: ServiceConfig) -> bool:
+    """The service accepts connections where its URL says (host and port): the one check of
+    whether it is up, so the tray, the gate and every call to it agree."""
+    return port_open(cfg.port(), cfg.host())
+
+
 def pid_listening_on(port: int | None) -> int | None:
     if not port:
         return None
@@ -103,10 +109,13 @@ class ManagedProcess:
     def __init__(self, cfg: ServiceConfig):
         self.cfg = cfg
         self.proc: subprocess.Popen | None = None
+        # The plugin API, for the plugins in the service (VRAM_ORCH_URL; set by the orchestrator).
+        self.api_url: str | None = None
         # A service started elsewhere, seen listening on the service's port: (pid, its start time).
         # The start time tells it from a later process that reuses the pid.
         self.adopted: tuple[int, float] | None = None
         self.stop_requested_at: float | None = None
+        self.started_at: float | None = None  # when this orchestrator last started it
         self.crashed: int | None = None  # exit code of an unexpected exit, until reported
         self.log_path = LOG_DIR / f"{cfg.id}.log"
         # Short log for people; the console output itself goes to LOG_DIR/raw (see toollog).
@@ -144,7 +153,7 @@ class ManagedProcess:
 
     def _status(self) -> ProcStatus:
         port = self.cfg.port()
-        reachable = port_open(port)
+        reachable = listening(self.cfg)
         if self._own_alive():
             pid = self.proc.pid
             if self.stop_requested_at is not None:
@@ -207,6 +216,8 @@ class ManagedProcess:
         self._log_file = self.log.open_raw()
         env = self.cfg.resolved_env()
         env["VRAM_ORCH_SERVICE"] = self.cfg.id
+        if self.api_url:
+            env["VRAM_ORCH_URL"] = self.api_url
         cwd = self.cfg.workdir()
         if self.profile_argv is not None:
             argv = self.profile_argv(argv)
@@ -223,6 +234,7 @@ class ManagedProcess:
             start_new_session=True,  # own process group: survives us, and stops as a unit
         )
         self.stop_requested_at = None
+        self.started_at = time.monotonic()
         self._was_up = True
         self.log.attach(from_start=True)
 

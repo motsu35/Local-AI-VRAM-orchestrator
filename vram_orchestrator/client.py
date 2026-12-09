@@ -34,6 +34,7 @@ from . import control
 from .background import background
 from .config import STATE_DIR, Config, ServiceConfig
 from .control import CALLS, Feature, RpcError
+from .events import Event, EventLevel
 from .processes import ProcState
 
 log = logging.getLogger(__name__)
@@ -51,11 +52,17 @@ class Transport(Protocol):
 
     def call(self, method: str, *args, timeout: float = control.CALL_TIMEOUT): ...
 
+    def reset(self) -> None:
+        """Forget what was learnt of the orchestrator's clock (it restarted)."""
+
 
 class InProcess:
     """Calls a ControlService in this process, through the codec both ways."""
 
     offset = 0.0
+
+    def reset(self) -> None:
+        pass  # the same clock
 
     def __init__(self, service: control.ControlService):
         control._register_defaults()
@@ -86,6 +93,10 @@ class SocketTransport:
         self.path = str(path)
         self.offset = 0.0
         self._samples: deque[tuple[float, float]] = deque(maxlen=20)  # (round trip, offset)
+
+    def reset(self) -> None:
+        self._samples.clear()
+        self.offset = 0.0
 
     def call(self, method: str, *args, timeout: float = control.CALL_TIMEOUT):
         body = json.dumps({"method": method, "args": control.encode(list(args))}).encode()
@@ -318,6 +329,7 @@ class OrchestratorClient:
         self.tunnel = tunnel
         self.local = not target
         self.host = target
+        self.instance = hello.get("instance")  # the run of the orchestrator this client follows
         self.headless = bool(hello.get("headless"))
         self.server_host = hello.get("host", target)
         self.features = frozenset(Feature(f) for f in hello.get("features", ()))
@@ -368,7 +380,7 @@ class OrchestratorClient:
             try:
                 self.call(method, *args)
             except (RpcError, ConnectionError) as e:
-                self._event("error", f"{self.host or 'Orchestrator'}: {e}")
+                self._event(EventLevel.ERROR, f"{self.host or 'Orchestrator'}: {e}")
 
         background(run, name=f"call-{method}")
 
@@ -392,15 +404,19 @@ class OrchestratorClient:
             if not self.connected and time.monotonic() < retry_at:
                 continue
             try:
-                if not self.connected and self.tunnel is not None:
-                    self.tunnel.start()  # again, after the connection dropped
+                if not self.connected:
+                    if self.tunnel is not None:
+                        self.tunnel.start()  # again, after the connection dropped
+                    # The clocks may have drifted apart meanwhile (this machine asleep, its clock
+                    # stopped): measure their offset afresh rather than trust the old round trips.
+                    self.transport.reset()
                 self.poll()
                 if not self.connected:
                     self.connected, self.error = True, ""
-                    self._event("info", f"Connected to {self.host} again.")
+                    self._event(EventLevel.SUCCESS, f"Connected to {self.host} again.")
             except (ConnectionError, TunnelError, RpcError, OSError, ValueError) as e:
                 if self.connected:
-                    self._event("error", f"Lost the connection to {self.host or 'the orchestrator'}: {e}")
+                    self._event(EventLevel.WARNING, f"Lost the connection to {self.host or 'the orchestrator'}: {e}")
                     log.warning("Lost %s: %s", self.host or "the orchestrator", e)
                 self.connected, self.error = False, str(e)
                 retry_at = time.monotonic() + 3.0
@@ -409,6 +425,9 @@ class OrchestratorClient:
 
     def poll(self) -> None:
         snap = self.call("snapshot", self.timeline.last_t, self.profiler.version, self.gpu_counters.version)
+        if snap.get("instance") != self.instance:  # it restarted: start over with the new one
+            self._new_instance()
+            snap = self.call("snapshot", self.timeline.last_t, self.profiler.version, self.gpu_counters.version)
         with self._lock:
             self._status = snap["status"]
             self._events += [(e.level, e.message) for e in snap["events"]]
@@ -429,6 +448,27 @@ class OrchestratorClient:
             self.profiler._update(snap["profiler"])
             self.gpu_counters._update(snap["counters"])
             self.file_versions = snap["file_versions"]
+
+    def _new_instance(self) -> None:
+        """The orchestrator restarted (or its machine did): what was kept of the old run is
+        forgotten. Its timeline samples carry the old clock, which a rebooted machine starts again
+        from near zero; asking for samples after the last old one would never get any."""
+        hello = self.call("hello")
+        if hello.get("protocol") != control.PROTOCOL:
+            raise RpcError(f"the orchestrator there now speaks version {hello.get('protocol')} of the control API, "
+                           f"this one {control.PROTOCOL}; update both to the same version")
+        self.transport.reset()
+        with self._lock:
+            self.instance = hello.get("instance")
+            self.features = frozenset(Feature(f) for f in hello.get("features", ()))
+            self.headless = bool(hello.get("headless"))
+            self.timeline.samples.clear()
+            self.profiler.version, self.profiler.captures = -1, {}
+            self.gpu_counters.version, self.gpu_counters.captures = -1, []
+            self._pids.clear()
+        if self.timeline.hold:  # a paused graph keeps the new run's history too
+            self.in_background("set_hold", True)
+        log.info("%s restarted: following its new run", self.host or "The orchestrator")
 
     def _event(self, level: str, message: str) -> None:
         with self._lock:
@@ -452,8 +492,6 @@ class OrchestratorClient:
         return status
 
     def drain_events(self) -> list:
-        from .orchestrator import Event
-
         with self._lock:
             events, self._events = self._events, []
         return [Event(level, message) for level, message in events]

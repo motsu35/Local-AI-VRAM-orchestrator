@@ -24,6 +24,7 @@ from . import apps
 from .client import OrchestratorClient
 from .config import ROUTER_KINDS
 from .control import RpcError
+from .events import EventLevel
 from .perf import format_live
 from .processes import ProcState
 from .settings_dialog import SettingsDialog
@@ -164,6 +165,38 @@ def _ring(p: QPainter, used: float, accent: QColor) -> None:
 _DRAW = {"chip": _chip, "cloud": _cloud, "server": _server, "monitor": _monitor, "ring": _ring}
 
 
+SUCCESS_GREEN = "#3aa655"
+_CHECK: list[QIcon] = []  # drawn once, when first needed (a QApplication must exist)
+
+
+def check_icon() -> QIcon:
+    """A green circle with a white check: a notification that something went well."""
+    if not _CHECK:
+        pm = QPixmap(64, 64)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(SUCCESS_GREEN))
+        p.drawEllipse(QRectF(4, 4, 56, 56))
+        pen = QPen(QColor("white"), 7)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        p.drawPolyline([QPointF(19, 33), QPointF(28, 42), QPointF(45, 23)])
+        p.end()
+        _CHECK.append(QIcon(pm))
+    return _CHECK[0]
+
+
+def toast_icon(level: EventLevel) -> QIcon | QSystemTrayIcon.MessageIcon:
+    """The icon a notification of `level` shows with."""
+    if level == EventLevel.SUCCESS:
+        return check_icon()
+    return {EventLevel.ERROR: QSystemTrayIcon.Critical, EventLevel.WARNING: QSystemTrayIcon.Warning}.get(
+        level, QSystemTrayIcon.Information)
+
+
 def draw_icon(used_fraction: float, waiting: bool, loaded: bool, style: str = "chip") -> QIcon:
     size = 64
     pix = QPixmap(size, size)
@@ -215,8 +248,7 @@ class Tray:
         self.icon.setToolTip(self._tooltip(status))
 
         for event in self.orch.drain_events():
-            icon = QSystemTrayIcon.Critical if event.level == "error" else QSystemTrayIcon.Warning
-            self.icon.showMessage("VRAM Orchestrator", event.message, icon, 8000)
+            self.icon.showMessage("VRAM Orchestrator", event.message, toast_icon(event.level), 8000)
 
         # Rebuild the menu when something visible changed (the exported DBus menu updates live).
         signature = json.dumps(

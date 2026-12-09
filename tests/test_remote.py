@@ -424,3 +424,80 @@ def test_gpu_processes_tab_over_the_api(server, qapp, monkeypatch):
     finally:
         if victim.poll() is None:
             victim.kill()
+
+
+def test_client_follows_a_restarted_orchestrator(server):
+    """A new run of the orchestrator (it restarted, or its machine rebooted and its clock started
+    again near zero): the client forgets what it kept of the old run, so the timeline goes on."""
+    from vram_orchestrator.client import InProcess, OrchestratorClient
+
+    orch, _srv, _path = server
+    transport = InProcess(control.ControlService(orch))
+    ro = OrchestratorClient(transport, transport.call("hello"))
+    old = ro.instance
+    orch.timeline.samples.append(Sample(time.monotonic(), {"gpu": 1.0}, {}))
+    ro.poll()
+    ro.timeline.samples[-1].t += 10_000  # the old run's clock, far ahead of the new one's
+    ro.profiler.version = 7
+    transport.service = control.ControlService(orch)  # the new run
+    orch.timeline.samples.append(Sample(time.monotonic(), {"gpu": 2.0}, {}))
+    ro.poll()
+    assert ro.instance != old and ro.timeline.samples and ro.timeline.samples[-1].system == {"gpu": 2.0}
+    assert all(s.t < time.monotonic() + 1 for s in ro.timeline.samples)  # nothing of the old run
+    assert ro.profiler.version != 7
+
+
+def test_losing_the_worker_is_a_warning_and_getting_it_back_a_success(server):
+    """Toasts: a lost connection is a warning (the worker may just be restarting), the
+    reconnection a green check."""
+    from vram_orchestrator.client import InProcess, OrchestratorClient
+    from vram_orchestrator.events import EventLevel
+
+    class Flaky(InProcess):
+        down = False
+
+        def call(self, method, *args, timeout=None):
+            if self.down:
+                raise ConnectionError("lost the connection: refused")
+            return super().call(method, *args)
+
+    orch, _srv, _path = server
+    transport = Flaky(control.ControlService(orch))
+    ro = OrchestratorClient(transport, transport.call("hello"), "vm")
+    ro.start()
+    try:
+        transport.down = True
+        deadline = time.monotonic() + 5
+        while ro.connected and time.monotonic() < deadline:
+            time.sleep(0.05)
+        transport.down = False
+        deadline = time.monotonic() + 10  # it tries again every 3 s
+        while not ro.connected and time.monotonic() < deadline:
+            time.sleep(0.05)
+        levels = [(e.level, e.message.split(":")[0]) for e in ro.drain_events() if "vm" in e.message]
+        assert levels == [(EventLevel.WARNING, "Lost the connection to vm"), (EventLevel.SUCCESS, "Connected to vm again.")]
+    finally:
+        ro.shutdown()
+
+
+def test_each_level_has_its_toast_icon(qapp):
+    from PySide6.QtWidgets import QSystemTrayIcon
+
+    from vram_orchestrator.events import EventLevel
+    from vram_orchestrator.tray import check_icon, toast_icon
+
+    assert toast_icon(EventLevel.ERROR) == QSystemTrayIcon.Critical
+    assert toast_icon(EventLevel.WARNING) == QSystemTrayIcon.Warning
+    assert toast_icon(EventLevel.INFO) == QSystemTrayIcon.Information
+    assert toast_icon(EventLevel.SUCCESS) is check_icon() and not check_icon().isNull()
+
+
+def test_notify_logs_every_level(server, caplog):
+    import logging
+
+    from vram_orchestrator.events import EventLevel
+
+    orch, _srv, _path = server
+    with caplog.at_level(logging.INFO, logger="vram_orchestrator"):
+        orch.notify(EventLevel.SUCCESS, "it went well")
+    assert "it went well" in caplog.text and orch.drain_events()[-1].level == EventLevel.SUCCESS
