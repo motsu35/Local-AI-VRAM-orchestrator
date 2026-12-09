@@ -113,6 +113,7 @@ class Orchestrator:
             self._auto_switch.reset()
             self.scheduler.safety_margin = g.safety_margin_mb * MiB
             self.scheduler.starvation_seconds = g.starvation_seconds
+            self.scheduler.follow_up_seconds, self.scheduler.follow_up_cap = g.scheduler_follow_ups()
             services = [s for s in config.services if s.enabled]
             for sid in list(self.procs):
                 if not config.service(sid) or not config.service(sid).enabled:
@@ -528,6 +529,7 @@ class Orchestrator:
             with self.lock:
                 state = self.scheduler.services.get(sid)
                 self._ungated_why.pop(sid, None)  # it answers again
+                self.scheduler.asked(sid, time.monotonic())  # calls off an unload held for this follow-up
                 loading = self.scheduler.reserved(sid, model)  # granted, on its way in
                 if (adapter.is_loaded(model) or loading) and state is not None and state.unload is None:
                     self.scheduler.activity(sid, time.monotonic())

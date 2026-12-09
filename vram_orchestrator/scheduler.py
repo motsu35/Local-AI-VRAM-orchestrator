@@ -10,7 +10,10 @@ Rules:
 - Once the effective head of the queue is forced or has waited `starvation_seconds`,
   nothing may skip ahead of it.
 - When the head does not fit, other services are asked to unload (idle ones first). A
-  graceful unload waits for the service's current job to finish.
+  graceful unload waits for the service's current job to finish, and with `follow_up_seconds` for
+  that long without a request from it too: an agent's next tool call keeps its model loaded (the
+  unload is called off) instead of switching models between every step. A forced head does not wait,
+  nor one that has waited `follow_up_cap` (then the switch follows the current job).
 - Services idle longer than their idle_timeout are asked to unload.
 """
 
@@ -54,6 +57,9 @@ class ServiceState:
     unload: str | None = None  # None, "graceful" or "force"
     unload_reason: str = ""
     unload_sent_at: float | None = None
+    # A graceful unload making room for another service that waits for this one's follow-up requests
+    # (Scheduler.follow_up_seconds without one) before it is sent; one of them calls it off.
+    unload_after_follow_ups: bool = False
     priority_next: bool = False
 
     @property
@@ -69,6 +75,11 @@ class ServiceState:
     @property
     def loaded(self) -> bool:
         return self.held > LOADED_THRESHOLD
+
+    @property
+    def unload_held(self) -> bool:
+        """An unload decided on but not sent: it waits for this service's follow-up requests."""
+        return self.unload == "graceful" and self.unload_sent_at is None and self.unload_after_follow_ups
 
 
 @dataclass
@@ -116,6 +127,11 @@ class Load:
 class Scheduler:
     safety_margin: int = 512 * MiB
     starvation_seconds: float = 30.0
+    # How long a service whose models must make room is left loaded after its last request, in case
+    # another follows (an agent's next tool call). 0: unload as soon as its current job is done.
+    follow_up_seconds: float = 0.0
+    # The longest a request waits for other services' follow-ups (from when it asked). 0: no limit.
+    follow_up_cap: float = 0.0
     services: dict[str, ServiceState] = field(default_factory=dict)
     queue: dict[tuple[str, str], Request] = field(default_factory=dict)
     reservations: list[Reservation] = field(default_factory=list)
@@ -167,7 +183,7 @@ class Scheduler:
             s.floor = usage or None  # still 0: has not used the GPU yet
         else:
             s.floor = min(s.floor, usage)
-        if busy:
+        if busy or s.busy:  # at work, or just finished: the follow-up wait counts from here
             s.last_active = now
         s.busy = busy
 
@@ -177,11 +193,7 @@ class Scheduler:
         s = self.services.get(sid)
         if s is None:
             return Decision("unmanaged", message=f"unknown service {sid!r}")
-        s.last_active = now
-        if s.unload == "graceful" and s.unload_reason == "idle":
-            # Asking for memory means it is no longer idle: do not make it wait for its own idle unload.
-            s.unload = None
-            s.unload_sent_at = None
+        self.asked(sid, now)
         key = (sid, model)
         if self.grants.pop(key, None) is not None:
             return Decision("granted")
@@ -196,7 +208,19 @@ class Scheduler:
         if self.grants.pop(key, None) is not None:
             return Decision("granted")
         position = self._ordered().index(req) + 1 if req in self.queue.values() else 0
-        return Decision("wait", position=position, message=self._wait_reason(req))
+        return Decision("wait", position=position, message=self._wait_reason(req, now))
+
+    def asked(self, sid: str, now: float) -> None:
+        """The service asks for a model: it is active, and an unload its activity holds back is
+        called off (its idle unload; one waiting for its follow-up requests, which this is)."""
+        s = self.services.get(sid)
+        if s is None:
+            return
+        s.last_active = now
+        if (s.unload == "graceful" and s.unload_reason == "idle") or s.unload_held:
+            s.unload = None
+            s.unload_sent_at = None
+            s.unload_after_follow_ups = False
 
     def activity(self, sid: str, now: float) -> None:
         if s := self.services.get(sid):
@@ -216,7 +240,7 @@ class Scheduler:
         for key in [k for k in self.queue if k[0] == sid and not self.queue[k].internal]:
             del self.queue[key]
 
-    def request_unload(self, sid: str, force: bool, reason: str = "manual") -> None:
+    def request_unload(self, sid: str, force: bool, reason: str = "manual", after_follow_ups: bool = False) -> None:
         s = self.services.get(sid)
         if s is None or not s.running:
             return
@@ -225,6 +249,7 @@ class Scheduler:
         s.unload = "force" if force else "graceful"
         s.unload_reason = reason
         s.unload_sent_at = None
+        s.unload_after_follow_ups = after_follow_ups and not force
 
     def force_load(self, sid: str, model: str | None, nbytes: int, now: float) -> None:
         """Tray "force load". With a model, the orchestrator loads it itself once granted;
@@ -332,7 +357,7 @@ class Scheduler:
             elif head is None:
                 # First request that cannot be served is the effective head of the queue.
                 head = req
-                self._plan_eviction(req)
+                self._plan_eviction(req, now)
 
     def _grant(self, req: Request, now: float) -> None:
         del self.queue[(req.service, req.model)]
@@ -348,9 +373,19 @@ class Scheduler:
         else:
             self.grants[(req.service, req.model)] = now
 
-    def _plan_eviction(self, req: Request) -> None:
+    def _waits_for_follow_ups(self, req: Request, now: float) -> bool:
+        """Unloads that make room for `req` wait for the follow-up requests of those unloading:
+        unless that is off, the user forced `req`, or it has waited the longest it may."""
+        return (self.follow_up_seconds > 0 and not req.forced
+                and not (self.follow_up_cap > 0 and now - req.created >= self.follow_up_cap))
+
+    def _plan_eviction(self, req: Request, now: float) -> None:
         if not self.gpu_available:
             return
+        patient = self._waits_for_follow_ups(req, now)
+        if not patient:  # forced, or waited long enough: the unloads held for follow-ups go ahead
+            for s in self.services.values():
+                s.unload_after_follow_ups = False
         deficit = self._effective_bytes(req) - self._available_for(req)
         # Memory already on its way out counts toward the deficit.
         for s in self.services.values():
@@ -365,7 +400,7 @@ class Scheduler:
         for s in candidates:
             if deficit <= 0:
                 break
-            self.request_unload(s.id, force=False, reason=f"making room for {req.service}")
+            self.request_unload(s.id, force=False, reason=f"making room for {req.service}", after_follow_ups=patient)
             deficit -= s.held
 
     def _dispatch_unloads(self, now: float) -> None:
@@ -387,17 +422,28 @@ class Scheduler:
                     s.unload = None
                     s.unload_sent_at = None
                 continue
+            if s.unload_held and (s.busy or now - s.last_active < self.follow_up_seconds):
+                continue  # a follow-up request may still come (and call the unload off)
             if s.unload == "force" or s.defers_unload or not s.busy:
                 self._actions.append(Unload(s.id, force=s.unload == "force", reason=s.unload_reason))
                 s.unload_sent_at = now
 
-    def _wait_reason(self, req: Request) -> str:
+    def _wait_reason(self, req: Request, now: float) -> str:
         s = self.services[req.service]
         if s.unload is not None:
             return "waiting for this service's models to unload"
         need = self._effective_bytes(req) / 1024**3
         have = max(0, self._available_for(req)) / 1024**3
-        return f"needs {need:.1f} GB, {have:.1f} GB available"
+        reason = f"needs {need:.1f} GB, {have:.1f} GB available"
+        if held := [o.id for o in self.services.values() if o.unload_held]:
+            reason += (f"; {', '.join(held)} unload{'s' if len(held) == 1 else ''} once "
+                       f"{self.follow_up_seconds:.0f} s pass without a request from "
+                       f"{'it' if len(held) == 1 else 'them'}")
+            if self.follow_up_cap > 0 and self.queue:
+                head = min(r.created for r in self.queue.values())
+                left = max(0.0, self.follow_up_cap - (now - head))
+                reason += f" (in {left:.0f} s at the latest, then once its current job is done)"
+        return reason
 
     # ----- reporting ------------------------------------------------------------------
 
@@ -415,6 +461,7 @@ class Scheduler:
                     "idle_timeout": s.idle_timeout,
                     "unload": s.unload,
                     "unload_reason": s.unload_reason if s.unload else "",
+                    "unload_held": s.unload_held,  # waiting for follow-up requests, not unloading yet
                     "priority_next": s.priority_next,
                 }
                 for s in self.services.values()
