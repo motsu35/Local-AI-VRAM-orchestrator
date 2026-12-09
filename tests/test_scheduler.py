@@ -1,4 +1,4 @@
-from vram_orchestrator.scheduler import MiB, Load, Scheduler, Unload
+from vram_orchestrator.scheduler import Load, MiB, Scheduler, Unload
 
 GB = 1024 * MiB
 CTX = 400 * MiB  # per-process CUDA context that never goes away

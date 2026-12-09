@@ -6,7 +6,6 @@ import logging
 import threading
 import time
 from collections import defaultdict
-from dataclasses import dataclass
 from pathlib import Path
 
 from . import compositor
@@ -14,6 +13,7 @@ from .adapters import Adapter, AdapterError, PollResult, RouterAdapter, make_ada
 from .background import background
 from .config import Config, ServiceConfig, ServiceKind
 from .cuda_profiler import CudaProfiler
+from .events import LOG_LEVEL, Event, EventLevel
 from .gpu import Gpu
 from .gpu_counters import GpuCounters
 from .perf import PerfMonitor
@@ -22,8 +22,8 @@ from .processes import (
     ProcState,
     ProcStatus,
     describe_addresses,
+    listening,
     listening_sockets,
-    port_open,
 )
 from .proxy import ProxyManager, parse_listen
 from .scheduler import RESERVATION_TTL, Decision, Load, MiB, Scheduler, Unload
@@ -41,10 +41,8 @@ COMPOSITOR_REFRESH = 10.0
 MAX_EVENTS = 100
 
 
-@dataclass
-class Event:
-    level: str  # info | warning | error
-    message: str
+# A router that has not answered at its URL this long after it was started does not answer there.
+STARTING_TOO_LONG = 120.0
 
 
 class Orchestrator:
@@ -72,7 +70,7 @@ class Orchestrator:
         self._start_locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
         self._up_since: dict[str, float] = {}
         self.addresses: dict[str, str] = {}  # sid -> where it listens, e.g. "lo:8188"
-        self.proxy = ProxyManager(self.ensure_running, lambda msg: self.notify("error", msg))
+        self.proxy = ProxyManager(self.ensure_running, lambda msg: self.notify(EventLevel.ERROR, msg))
         # KWin compositing GPU (kwin-gpuswitch); None when kwin-gpu is not installed.
         self.compositor_available = not headless and compositor.available()
         self.compositor: compositor.CompositorStatus | None = None
@@ -100,6 +98,7 @@ class Orchestrator:
         self.watcher = Watcher(self._files_changed)
         self._watching = False
         self._restarts_pending: set[str] = set()
+        self._ungated_why: dict[str, str] = {}  # service -> why its requests are not gated (said once)
 
     # ----- configuration ----------------------------------------------------------------
 
@@ -123,6 +122,7 @@ class Orchestrator:
                 else:
                     self.procs[svc.id] = ManagedProcess(svc)
                 proc = self.procs[svc.id]
+                proc.api_url = g.api_url()
                 proc.log.full = g.full_tool_logs
                 proc.log.on_line = lambda line, sid=svc.id: self.perf.feed(sid, line)
                 adapter = self.adapters.get(svc.id)
@@ -143,7 +143,7 @@ class Orchestrator:
                 try:
                     wanted[s.id] = (*parse_listen(s.listen), s.port())
                 except ValueError:
-                    self.notify("error", f"{s.name}: invalid on-demand address {s.listen!r}")
+                    self.notify(EventLevel.ERROR, f"{s.name}: invalid on-demand address {s.listen!r}")
         self.proxy.sync(wanted)
         if getattr(self, "_watching", False):  # services (and so their folders) may have changed
             self.watcher.set_rules(self.watch_rules())
@@ -197,17 +197,17 @@ class Orchestrator:
         try:
             new = Config.load(self.config_path)
         except Exception as e:  # noqa: BLE001 - a half-written or broken file: keep what runs
-            self.notify("warning", f"{self.config_path.name} changed but could not be read ({e}); "
+            self.notify(EventLevel.WARNING, f"{self.config_path.name} changed but could not be read ({e}); "
                                    "the running settings stay")
             return
         if new == self.config:
             return
         self.apply_config(new)
-        self.notify("info", f"{self.config_path.name} changed on disk: its settings now apply")
+        self.notify(EventLevel.INFO, f"{self.config_path.name} changed on disk: its settings now apply")
 
     def _reload_llama(self, svc) -> None:
         """Have a running llama-server re-read its models folder and presets (GET /models?reload=1)."""
-        if not svc.url or not port_open(svc.port()):
+        if not svc.url or not listening(svc):
             return
         from .adapters import service_json
 
@@ -222,12 +222,15 @@ class Orchestrator:
     # ----- lifecycle ------------------------------------------------------------------
 
     def start(self) -> None:
+        if not self.gpu.snapshot().available:
+            self.notify(EventLevel.ERROR, "The GPU cannot be read (NVML): model loads are not gated, nothing is unloaded "
+                                 "to make room. Check the NVIDIA driver and the GPU index in Settings → General.")
         for svc in self.service_configs():
             if svc.autostart:
                 try:
                     self.start_service(svc.id)
                 except Exception as e:  # noqa: BLE001 - report any launch failure to the user
-                    self.notify("error", f"Could not start {svc.name}: {e}")
+                    self.notify(EventLevel.ERROR, f"Could not start {svc.name}: {e}")
         self._thread = background(self._loop, name="orchestrator")
         self.timeline.start()
         self.watcher.set_rules(self.watch_rules())
@@ -286,10 +289,10 @@ class Orchestrator:
             self.proc_status[sid] = st
             self.addresses[sid] = self._address(proc.cfg, st, sockets)
             if proc.crashed is not None:
-                self.notify("warning", f"{proc.cfg.name} exited unexpectedly (code {proc.crashed}); see {proc.log_path}")
+                self.notify(EventLevel.WARNING, f"{proc.cfg.name} exited unexpectedly (code {proc.crashed}); see {proc.log_path}")
                 proc.crashed = None
             if proc.stuck(self.config.general.stop_timeout):
-                self.notify("warning", f"{proc.cfg.name} has not stopped yet; use Force stop from the tray")
+                self.notify(EventLevel.WARNING, f"{proc.cfg.name} has not stopped yet; use Force stop from the tray")
                 proc.stop_requested_at = time.monotonic()  # re-arm instead of repeating every tick
             if proc.cfg.on_demand:
                 self._stop_if_idle(proc, st, now)
@@ -336,7 +339,7 @@ class Orchestrator:
             actions = self.scheduler.tick(now)
         for action in actions:
             background(self._execute, action, name=f"action-{action.service}",
-                       on_error=lambda e, a=action: self.notify("error", f"{a.service}: {e}"))
+                       on_error=lambda e, a=action: self.notify(EventLevel.ERROR, f"{a.service}: {e}"))
         self._compositor_tick(flagged_running, now)
 
     # ----- gating state in the service logs ---------------------------------------------
@@ -368,7 +371,7 @@ class Orchestrator:
         if target is not None:
             reason = f"{', '.join(flagged_running)} started" if flagged_running else "flagged services stopped"
             background(self.switch_compositor, target, reason, name="compositor-switch",
-                       on_error=lambda e: self.notify("error", f"Compositor switch failed: {e}"))
+                       on_error=lambda e: self.notify(EventLevel.ERROR, f"Compositor switch failed: {e}"))
         elif now - self._compositor_read_at >= COMPOSITOR_REFRESH and self.compositor_switching is None:
             self._compositor_read_at = now
             background(self.read_compositor, name="compositor-read")
@@ -394,7 +397,7 @@ class Orchestrator:
                 log.info("Switching compositing to the %s GPU (%s)", target, reason)
                 compositor.switch(target)
             except compositor.CompositorError as e:
-                self.notify("error", f"Could not move compositing to the {target} GPU: {e}")
+                self.notify(EventLevel.ERROR, f"Could not move compositing to the {target} GPU: {e}")
             finally:
                 self.compositor_switching = None
                 self.read_compositor()
@@ -433,13 +436,12 @@ class Orchestrator:
         proc = self.procs.get(sid)
         if proc is None:
             return False
-        port = proc.cfg.port()
         deadline = time.monotonic() + ON_DEMAND_START_TIMEOUT
         with self._start_locks[sid]:
             # An idle stop may be in progress; let it finish before starting again.
             while proc.status().state == ProcState.STOPPING and time.monotonic() < deadline:
                 time.sleep(0.2)
-            if port_open(port):
+            if listening(proc.cfg):
                 return True
             if not proc.is_up():
                 log.info("Starting %s on demand", proc.cfg.name)
@@ -447,17 +449,17 @@ class Orchestrator:
                     self._before_start(proc.cfg)
                     proc.start()
                 except Exception as e:  # noqa: BLE001 - report any launch failure to the user
-                    self.notify("error", f"Could not start {proc.cfg.name}: {e}")
+                    self.notify(EventLevel.ERROR, f"Could not start {proc.cfg.name}: {e}")
                     return False
                 self._up_since[sid] = time.monotonic()
             while time.monotonic() < deadline:
-                if port_open(port):
+                if listening(proc.cfg):
                     return True
                 if not proc.is_up():
-                    self.notify("error", f"{proc.cfg.name} exited while starting; see {proc.log_path}")
+                    self.notify(EventLevel.ERROR, f"{proc.cfg.name} exited while starting; see {proc.log_path}")
                     return False
                 time.sleep(0.2)
-        self.notify("error", f"{proc.cfg.name} did not start within {ON_DEMAND_START_TIMEOUT:.0f}s")
+        self.notify(EventLevel.ERROR, f"{proc.cfg.name} did not start within {ON_DEMAND_START_TIMEOUT:.0f}s")
         return False
 
     def _execute(self, action) -> None:
@@ -473,10 +475,10 @@ class Orchestrator:
                 log.info("Loading %s on %s", action.model, adapter.cfg.name)
                 adapter.load(action.model)
         except AdapterError as e:
-            self.notify("error", f"{adapter.cfg.name}: {e}")
+            self.notify(EventLevel.ERROR, f"{adapter.cfg.name}: {e}")
 
-    def notify(self, level: str, message: str) -> None:
-        log.log(logging.getLevelName(level.upper()), message)
+    def notify(self, level: EventLevel, message: str) -> None:
+        log.log(LOG_LEVEL.get(level, logging.INFO), message)
         with self.lock:
             self.events.append(Event(level, message))
             del self.events[:-MAX_EVENTS]  # nobody may be draining them (headless, no client)
@@ -494,12 +496,16 @@ class Orchestrator:
             return Decision("unmanaged", message=f"{sid!r} is not a memory-managed service")
         if isinstance(adapter, RouterAdapter):
             # HTTP calls happen outside the lock.
-            resolved = adapter.resolve(model)
+            try:
+                resolved = adapter.resolve(model)
+            except AdapterError as e:
+                return self._unanswered(sid, e)
             if resolved is None:
                 return Decision("unmanaged", message=f"{model!r} is not served by {adapter.cfg.name}")
             model = resolved  # an alias or config name queues as the model it names
             with self.lock:
                 state = self.scheduler.services.get(sid)
+                self._ungated_why.pop(sid, None)  # it answers again
                 if adapter.is_loaded(model) and state is not None and state.unload is None:
                     self.scheduler.activity(sid, time.monotonic())
                     self._granted_at[sid] = time.monotonic()
@@ -516,6 +522,39 @@ class Orchestrator:
             if decision.status in ("granted", "wait"):
                 self._gate_note(sid, "gated", "model loads are gated")
             return decision
+
+    def _unanswered(self, sid: str, error: AdapterError) -> Decision:
+        """A router the orchestrator cannot ask which models it serves. Not running: one started on
+        demand is started (the request waits for it), any other cannot load a model (not ours to
+        gate). Starting: the request waits, for a while. Up, and refusing or failing: an error."""
+        proc = self.procs[sid]
+        name = proc.cfg.name
+        state = proc.status().state
+        if state == ProcState.STOPPED:
+            if proc.cfg.on_demand:
+                background(self.ensure_running, sid, name=f"start-{sid}")
+                return Decision("wait", retry_after=1.0, message=f"starting {name}")
+            return Decision("unmanaged", message=f"{name} is not running")
+        if state == ProcState.STARTING:
+            since = time.monotonic() - (proc.started_at or time.monotonic())
+            if since < STARTING_TOO_LONG:
+                return Decision("wait", retry_after=1.0, message=f"{name} is starting")
+            return self._ungated(sid, f"{name} was started {since:.0f} s ago and nothing answers at {proc.cfg.url}: "
+                                      "the URL in its service settings must be where it listens (its --host and "
+                                      "--port); its model loads are not gated")
+        return self._ungated(sid, f"{name} did not say which models it serves ({error}); "
+                                  "its model loads are not gated")
+
+    def _ungated(self, sid: str, why: str) -> Decision:
+        """A request this orchestrator should gate but cannot: said in the log and the tray (once
+        until gating works again), and answered "error", which a plugin passes on to its user."""
+        with self.lock:
+            first = self._ungated_why.get(sid) != why
+            self._ungated_why[sid] = why
+        if first:
+            log.warning("Not gated: %s", why)
+            self.notify(EventLevel.ERROR, why)
+        return Decision("error", message=why)
 
     def loaded(self, sid: str) -> None:
         with self.lock:
@@ -539,11 +578,11 @@ class Orchestrator:
         try:
             presets = strata_presets.load()
             if problems := strata_presets.problems(presets):
-                self.notify("warning", f"Strata presets not applied: {problems[0]}")
+                self.notify(EventLevel.WARNING, f"Strata presets not applied: {problems[0]}")
                 return
             changed = strata_presets.apply(presets.sections.get("*", ""), strata_presets.profiles_dir(cfg))
         except OSError as e:
-            self.notify("warning", f"Strata presets not applied: {e}")
+            self.notify(EventLevel.WARNING, f"Strata presets not applied: {e}")
             return
         if changed:
             log.info("Strata presets re-applied to %s", ", ".join(changed))
@@ -567,14 +606,14 @@ class Orchestrator:
             deadline = time.monotonic() + self.config.general.stop_timeout
             while proc.is_up():
                 if time.monotonic() > deadline:
-                    self.notify("error", f"{proc.cfg.name} did not stop; not restarting. Use Force stop.")
+                    self.notify(EventLevel.ERROR, f"{proc.cfg.name} did not stop; not restarting. Use Force stop.")
                     return
                 time.sleep(0.25)
         try:
             self._before_start(proc.cfg)
             proc.start()
         except Exception as e:  # noqa: BLE001 - report any launch failure
-            self.notify("error", f"{proc.cfg.name} failed to start: {e}")
+            self.notify(EventLevel.ERROR, f"{proc.cfg.name} failed to start: {e}")
         self.tick_soon()
 
     def restart_when_idle(self, sid: str, reason: str, timeout: float = 1800.0) -> None:
@@ -597,13 +636,13 @@ class Orchestrator:
                         break
                     time.sleep(1.0)
                 log.info("Restarting %s: %s", name, reason)
-                self.notify("info", f"Restarting {name}: {reason}")
+                self.notify(EventLevel.INFO, f"Restarting {name}: {reason}")
                 self.restart_service(sid)
             finally:
                 with self.lock:
                     self._restarts_pending.discard(sid)
 
-        background(run, name=f"restart-{sid}", on_error=lambda e: self.notify("error", f"Restarting {name} failed: {e}"))
+        background(run, name=f"restart-{sid}", on_error=lambda e: self.notify(EventLevel.ERROR, f"Restarting {name} failed: {e}"))
 
     def unload(self, sid: str, force: bool) -> None:
         with self.lock:

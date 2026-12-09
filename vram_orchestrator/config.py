@@ -172,6 +172,15 @@ class ServiceConfig:
         except ValueError:
             return None
 
+    def host(self) -> str:
+        """Where the service answers, from its URL (every check and call goes there)."""
+        from urllib.parse import urlparse
+
+        try:
+            return urlparse(self.url).hostname or "127.0.0.1"
+        except ValueError:
+            return "127.0.0.1"
+
 
 @dataclass
 class GlobalConfig:
@@ -201,6 +210,12 @@ class GlobalConfig:
     log_viewer_command: str = ""
     # The tray icon's look (tray.ICON_STYLES); a different one per machine tells their icons apart.
     tray_icon: str = "chip"
+
+    def api_url(self) -> str:
+        """Where the plugins (in the services this orchestrator starts) reach its plugin API."""
+        host = "127.0.0.1" if self.api_host in ("", "0.0.0.0", "::") else self.api_host
+        host = f"[{host}]" if ":" in host else host
+        return f"http://{host}:{self.api_port}"
 
 
 @dataclass

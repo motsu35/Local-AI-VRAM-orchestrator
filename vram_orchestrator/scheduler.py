@@ -93,7 +93,7 @@ class Reservation:
 
 @dataclass
 class Decision:
-    status: str  # granted | wait | unmanaged | error
+    status: str  # granted | wait | unmanaged (not this service's) | error (should be gated, cannot be)
     position: int = 0
     retry_after: float = RETRY_AFTER
     message: str = ""

@@ -38,12 +38,33 @@ lingering so it starts at boot and keeps running when you log out (if that needs
 
 - Logs: `journalctl --user -u vram-orchestrator -f` and `state/orchestrator.log`.
 - The first start copies `config.example.toml` to `config.toml`; edit it from the desktop (below) or by hand
-  (`systemctl --user restart vram-orchestrator` after a hand edit).
+  (a hand edit applies by itself, a second after it is saved).
 - Its services stop when it stops: they run under its systemd service. "Stop all services when
   quitting" does not apply.
 - Without systemd: `./run_orchestrator.sh --headless` in a terminal or tmux does the same.
 - To uninstall: `./run_orchestrator.sh --headless --uninstall` stops and removes the systemd service
   (see [Installing → Uninstalling](INSTALL.md#uninstalling)).
+
+### The gate on the VM
+
+The plugins on the VM ask the VM's orchestrator before a model loads, at its plugin API
+(`127.0.0.1:9555`; the services it starts are told where it is, `VRAM_ORCH_URL`). The Open WebUI
+filter is set by hand, in its valves:
+
+- Open WebUI running on the VM itself (started by the orchestrator, or `uvx`/`pip`):
+  `http://127.0.0.1:9555`, the default.
+- Open WebUI in a container: `127.0.0.1` is the container, not the VM. Set the orchestrator's API
+  host (Settings → General, `api_host`) to an address the container reaches (the Docker bridge,
+  `172.17.0.1`, or `0.0.0.0`; the API then answers that network, so keep it behind a firewall),
+  and the filter's URL to it (`http://host.docker.internal:9555` with
+  `--add-host=host.docker.internal:host-gateway`).
+
+A request that cannot be gated is said, never silent: the chat shows **VRAM Orchestrator not
+reachable at ...** or **could not gate this request: ...** (filter 0.3.0 and later: paste it into
+Open WebUI again after updating), and the orchestrator notifies the tray when it cannot ask a tool
+which models it serves (down, or refusing it: an API key, see
+[Services → API keys](SERVICES.md#api-keys)). When gating works, the service's log says **model
+loads are gated** and the Performance timeline shows the unloads it makes room with.
 
 ## On the desktop
 

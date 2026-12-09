@@ -276,10 +276,11 @@ class RouterAdapter(Adapter):
         raise NotImplementedError
 
     def resolve(self, name: str) -> str | None:
-        """The model id a request's `model` names, or None if this server does not serve it."""
-        if not self.is_known(name):
-            return None
-        return name
+        """The model id a request's `model` names, or None if this server does not serve it.
+        Raises AdapterError when the server does not answer (its models cannot be known)."""
+        if name not in self._models:
+            self._refresh()
+        return name if name in self._models else None
 
     def loaded_models(self) -> list[str]:
         return [m for m in self._models if self._status(m) in ("loaded", "loading")]
@@ -510,14 +511,14 @@ class PolyStrataAdapter(RouterAdapter):
         if not name:
             return None
         if name.lower() not in self._names:
-            try:
-                self._refresh()
-            except AdapterError:
-                return None
+            self._refresh()  # AdapterError: the server does not answer
         return self._names.get(name.lower())
 
     def is_known(self, model: str) -> bool:
-        return self.resolve(model) is not None
+        try:
+            return self.resolve(model) is not None
+        except AdapterError:
+            return False
 
     def poll(self) -> PollResult:
         self._refresh()

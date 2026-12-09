@@ -29,6 +29,7 @@ import socket
 import socketserver
 import stat
 import time
+import uuid
 from collections.abc import Callable
 from enum import StrEnum
 from http.server import BaseHTTPRequestHandler
@@ -86,7 +87,7 @@ def _register_defaults() -> None:
         timeline,
     )
     from .config import Config, GlobalConfig, ServiceConfig
-    from .orchestrator import Event
+    from .events import Event
 
     register(
         Config, GlobalConfig, ServiceConfig, Event,
@@ -311,6 +312,9 @@ class ControlService:
         self.headless = headless
         self._worker_action = worker_action  # restart / stop this process (__main__.main_headless)
         self._stores = None
+        # Which run of the orchestrator this is: a client that sees it change (the orchestrator, or
+        # its machine, restarted) forgets what it kept of the old one, whose clock may have restarted.
+        self.instance = uuid.uuid4().hex
 
     def dispatch(self, method: str, args: list):
         if method.startswith("store."):
@@ -350,6 +354,7 @@ class ControlService:
     def hello(self) -> dict:
         return {
             "protocol": PROTOCOL,
+            "instance": self.instance,
             "host": socket.gethostname(),
             "headless": self.headless,
             "features": sorted(f.value for f in self.features()),
@@ -397,6 +402,7 @@ class ControlService:
         if gc.version != counters_version:
             counters["captures"] = list(gc.captures)
         return {
+            "instance": self.instance,
             "status": status,
             "events": orch.drain_events(),
             "samples": samples,

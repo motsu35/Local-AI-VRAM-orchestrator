@@ -62,6 +62,10 @@ def acquire(service: str, model: str, nbytes: int, check_abort=None) -> None:
             _set_state("unreachable", f"orchestrator unreachable at {URL}; model loads are NOT gated")
             return
         status = resp.get("status")
+        if status == "error":  # it should gate this, and cannot (the reason is in its message)
+            _set_state("error", f"the orchestrator cannot gate {service!r}: {resp.get('message', '')}; "
+                                "model loads are NOT gated")
+            return
         if status == "unmanaged":
             _set_state(
                 "unmanaged",

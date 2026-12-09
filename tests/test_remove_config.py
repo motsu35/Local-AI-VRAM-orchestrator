@@ -7,7 +7,6 @@ import json
 import pytest
 
 from tests.fakes import view_for
-
 from vram_orchestrator import presets as P
 from vram_orchestrator import strata_presets as S
 from vram_orchestrator.adapters import LlamaAdapter

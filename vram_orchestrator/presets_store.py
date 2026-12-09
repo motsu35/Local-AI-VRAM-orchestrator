@@ -218,14 +218,13 @@ class LlamaStore(Store):
         if self.svc is None or not self.svc.url:
             return
         from .adapters import AdapterError, service_json
-        from .processes import port_open
+        from .processes import listening
 
         svc = self.svc
         url = svc.url.rstrip("/") + "/models?reload=1"
-        port = svc.port()
 
         def run() -> None:
-            if not port_open(port):
+            if not listening(svc):
                 return
             try:
                 service_json(svc, "GET", url, timeout=30)
@@ -307,10 +306,10 @@ class StrataStore(Store):
         if not changed or self.orch is None or self.svc is None:
             return None
         from .adapters import AdapterError
-        from .processes import port_open
+        from .processes import listening
 
         adapter = self.orch.adapters.get(self.svc.id)
-        if adapter is None or not port_open(self.svc.port()):
+        if adapter is None or not listening(self.svc):
             return None  # not running: its next start reads the profiles as they are now
         try:
             current = adapter.current_entry()
