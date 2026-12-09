@@ -37,5 +37,15 @@ def qapp():
     return _APP[0]
 
 
+@pytest.fixture
+def root_program() -> Path:
+    """A program owned by root along its whole path, for the root helper's checks: /usr/bin/true, or
+    /bin/true where /bin is not merged into /usr/bin (Alpine). Only system folders are searched."""
+    found = shutil.which("true", path="/usr/bin:/bin")
+    if found is None:
+        pytest.skip("no root-owned 'true' in /usr/bin or /bin")
+    return Path(found)
+
+
 def pytest_sessionfinish(session, exitstatus):
     shutil.rmtree(ROOT, ignore_errors=True)

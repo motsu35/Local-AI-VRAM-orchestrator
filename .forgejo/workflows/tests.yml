@@ -1,0 +1,50 @@
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+jobs:
+  pytest:
+    runs-on: docker
+    container:
+      image: alpine:latest
+    steps:
+      - name: Tools
+        # PySide6 has no wheels for musl, so Qt and PySide6 come from Alpine's packages, and the rest
+        # from Alpine too where it has them. The plugin installer needs bash and GNU readlink (coreutils);
+        # the remote tests need socat.
+        run: |
+          apk add --no-cache git bash coreutils socat python3 py3-pip \
+            py3-pyside6 py3-psutil py3-pytest py3-tomli-w
+          # Alpine sometimes ships a py3-pyside6 built against an older Qt than its qt6-qtbase
+          # (3.25: PySide6 6.12.0 on Qt 6.12.1), and then QtCore will not load. Take PySide6 from
+          # edge only in that case; this does nothing once the release is consistent again.
+          if ! python3 -c 'import PySide6.QtCore' 2>/dev/null; then
+            echo "Alpine's PySide6 does not match its Qt; using PySide6 from edge"
+            echo "@edge https://dl-cdn.alpinelinux.org/alpine/edge/community" >> /etc/apk/repositories
+            apk add --no-cache py3-pyside6@edge py3-shiboken6@edge
+            python3 -c 'import PySide6.QtCore'
+          fi
+          apk info -v 2>/dev/null | grep -E '^(python3|qt6-qtbase|py3-pyside6)-[0-9]'
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git -c http.extraHeader="Authorization: Basic $(printf 'ci:%s' "$TOKEN" | base64 | tr -d '\n')" \
+            fetch -q --depth 1 "${{ github.server_url }}/${{ github.repository }}.git" "${{ github.ref }}"
+          git checkout -q FETCH_HEAD
+      - name: Tests
+        # As an ordinary user, as the app runs: the GPU counter helper's tests check that it refuses
+        # root where it should, and they cannot pass as root.
+        run: |
+          adduser -D ci
+          chown -R ci:ci .
+          su ci -s /bin/sh -c '
+            set -e
+            python3 -m venv --system-site-packages "$HOME/venv"
+            "$HOME/venv/bin/pip" install --quiet "nvidia-ml-py>=12.560"
+            QT_QPA_PLATFORM=offscreen "$HOME/venv/bin/python" -m pytest -q -p no:cacheprovider
+          '
