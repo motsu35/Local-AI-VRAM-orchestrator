@@ -18,6 +18,7 @@ import psutil
 from . import gguf
 from .background import background
 from .config import STATE_DIR, ServiceConfig, ServiceKind, arg_value
+from .llama_events import RouterEvents
 
 log = logging.getLogger(__name__)
 
@@ -103,6 +104,9 @@ class Adapter:
         """What the orchestrator's own calls to the service must send to be let in: the API key
         the service was started with, found the way the tool finds it ({}: none)."""
         return {}
+
+    def close(self) -> None:
+        """The orchestrator no longer uses this adapter (service removed or changed, or quitting)."""
 
     def http_json(self, method: str, url: str, body: dict | None = None, timeout: float = 3.0):
         """http_json, with the service's API key."""
@@ -338,6 +342,23 @@ class LlamaAdapter(RouterAdapter):
 
     MEASURED_PATH = STATE_DIR / "llama_measured.json"
 
+    def __init__(self, cfg: ServiceConfig):
+        super().__init__(cfg)
+        # Each model's memory as llama.cpp reports it when it loads (llama_events.py).
+        self.events = RouterEvents(self.url("/models/sse"), lambda: self.auth_headers(self.cfg))
+
+    def close(self) -> None:
+        self.events.close()
+
+    def memory_reported(self, model: str) -> dict | None:
+        """{"n_ctx", "devices": [{"kind", "name", "model", "context", "compute", ...}]} as llama.cpp
+        reported it when `model` loaded (None: not reported to this orchestrator)."""
+        return self.events.memory(model)
+
+    def model_args(self, model: str) -> list[str]:
+        """The arguments the router starts `model` with, if it has said."""
+        return [str(a) for a in self._models.get(model, {}).get("status", {}).get("args", [])]
+
     def _refresh(self) -> None:
         data = self.http_json("GET", self.url("/models"))
         self._models = {m["id"]: m for m in data.get("data", [])}
@@ -347,6 +368,7 @@ class LlamaAdapter(RouterAdapter):
 
     def poll(self) -> PollResult:
         self._refresh()
+        self.events.ensure_running()  # it answers: follow its events
         busy = False
         detail: dict = {"loaded": self.loaded_models()}
         for model in self.loaded_models():

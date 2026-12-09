@@ -82,6 +82,7 @@ def _register_defaults() -> None:
         gguf,
         gpu,
         gpu_counters,
+        memory_report,
         processes,
         scheduler,
         timeline,
@@ -96,6 +97,8 @@ def _register_defaults() -> None:
         cuda_profiler.Capture, cuda_profiler.KernelStat, cuda_profiler.CopyStat, cuda_profiler.ProfEvent,
         gguf.Header, gguf.TensorInfo, gguf.ArrayInfo,
         completion.Entry, benchmark.Result,
+        memory_report.UsageRow, memory_report.Resource, memory_report.WeightPlace, memory_report.WeightRow,
+        memory_report.MemoryReport,
         gpu_counters.CounterCapture, gpu_counters.Series,
     )
 
@@ -615,6 +618,14 @@ class ControlService:
     def counters_set_auto(self, on: bool) -> None:
         self._require(Feature.GPU_COUNTERS)
         self.orch.gpu_counters.set_auto(bool(on))
+
+    @api(timeout=30.0)
+    def memory_report(self, sid: str) -> list:
+        """Where the VRAM and RAM of each model `sid` has loaded go (memory_report.py)."""
+        self._known(sid)
+        from . import memory_report
+
+        return memory_report.build(self.orch, sid)
 
     # --- model files
 

@@ -150,6 +150,8 @@ class TensorInfo:
     shape: tuple[int, ...]
     type: str
     nbytes: int  # on disk, alignment padding included
+    offset: int = 0  # where its data starts in `file`
+    file: str = ""  # the file (the shard) it is in
 
     @property
     def n_elements(self) -> int:
@@ -190,7 +192,7 @@ def _read_one(path: str) -> tuple[int, dict, list[TensorInfo]]:
     ends = sorted({o for *_, o in raw} | {size - data_start})
     next_offset = {o: ends[i + 1] for i, o in enumerate(ends[:-1])}
     tensors = [
-        TensorInfo(name, tuple(shape), GGML_TYPES.get(t, f"type {t}"), next_offset.get(o, 0) - o)
+        TensorInfo(name, tuple(shape), GGML_TYPES.get(t, f"type {t}"), next_offset.get(o, 0) - o, data_start + o, path)
         for name, shape, t, o in raw
     ]
     return version, meta, tensors

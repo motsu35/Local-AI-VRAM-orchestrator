@@ -348,9 +348,61 @@ def _expand_for_docs(items):
     return [expand_text(t, Expansion(h)).replace(home, "/home/you") for h, t in items]
 
 
+def _demo_memory(sid):
+    """Performance → Memory for the demo's llama.cpp: a 30B MoE with most of its experts on the CPU."""
+    from vram_orchestrator import memory_report as M
+
+    if sid != "llama":
+        return []
+    U, src = M.UsageRow, M.Source
+    g = lambda x: int(x * GB)  # noqa: E731
+    args = ["llama-server", "--n-cpu-moe", "30", "-c", "65536", "-ctk", "q8_0", "-ctv", "q8_0", "-fa", "on"]
+    fl = M.flag_lookup(M.LLAMA_FLAGS, args)
+    vram = M.Resource("VRAM", g(11.6), g(12), False, [
+        U("Model weights", g(4.6), src.REPORTED, flags=fl("VRAM", "Model weights")),
+        U("KV cache (context)", g(1.1), src.REPORTED, "65,536 tokens of context, cache types q8_0 / q8_0, "
+          "17.6 KiB per token", flags=fl("VRAM", "KV cache (context)")),
+        U("Compute buffers", g(0.45), src.REPORTED, "scratch memory for one batch of tokens",
+          flags=fl("VRAM", "Compute buffers")),
+        U("Not accounted for", g(0.25), src.DERIVED, "the CUDA context and driver, and memory reserved but not in use"),
+        U("Other programs and services", g(5.2), src.MEASURED, "everything else in use"),
+    ], "llama.cpp: 6.40 GB of it (measured)")
+    ram = M.Resource("RAM", g(38), g(64), False, [
+        U("Model weights", g(10.9), src.REPORTED, "weights llama.cpp keeps on the CPU",
+          flags=fl("RAM", "Model weights")),
+        U("KV cache (context)", 0, src.REPORTED, flags=fl("RAM", "KV cache (context)")),
+        U("Compute buffers", 20 * MB, src.REPORTED, flags=fl("RAM", "Compute buffers")),
+        U("Not accounted for", g(0.58), src.DERIVED, "the program, its libraries and the runtime"),
+        U("Other programs and services", g(26.5), src.MEASURED, "everything else in use"),
+    ], "llama.cpp: 11.50 GB of it (measured)")
+    P = M.WeightPlace
+    placement = [
+        P("Routed experts (MoE)", g(15.24), g(3.3), g(10.59), g(1.35), 144),
+        P("Attention", g(0.92), g(0.92), 0, 0, 192), P("Output head", g(0.31), g(0.31), 0, 0, 1),
+        P("Token embeddings", g(0.31), 0, g(0.31), 0, 1), P("Expert router", g(0.02), g(0.02), 0, 0, 48),
+        P("Norms", 2 * MB, 2 * MB, 0, 0, 193),
+    ]
+    disk = M.Resource("Disk", g(0.18), g(7.88), True, [
+        U("Read by llama.cpp now", g(0.12), src.MEASURED, rate=True, flags=fl("Disk", "read")),
+        U("Read by other programs now", g(0.06), src.MEASURED, rate=True),
+        U("Model files", g(17.3), src.FILE, "Qwen3-30B-A3B-Q4_K_M.gguf", flags=fl("Disk", "files")),
+        M._by_kind("Weights only on disk (read when first used)", placement, "disk",
+                   "weights not in VRAM or RAM: read from the model file when a request needs them (slow)",
+                   fl("Disk", "disk")),
+        M._by_kind("Weights in RAM that could go back to disk", placement, "ram",
+                   "memory-mapped weights in RAM: when RAM runs short the system drops them, and they are read "
+                   "from disk again when needed", fl("Disk", "drop")),
+    ], "read bandwidth now, of the fastest disk interface's")
+    weights = [M.WeightRow(p.label, p.total, p.tensors) for p in placement]
+    return [M.MemoryReport("llama.cpp", "Qwen3-30B-A3B-Q4_K_M", [vram, ram, disk], placement, weights,
+                           ["--n-cpu-moe keeps most routed experts on the CPU; 1.35 GB of them have not been read "
+                            "from disk yet."])]
+
+
 ORCH = fake_view(
     config=CONFIG,
     expand_texts=_expand_for_docs,
+    memory_report=_demo_memory,
     status=status,
     service_configs=lambda: [s for s in SERVICES if s.enabled],
     procs={s.id: ProcView(s, up=True, external=False) for s in SERVICES},
@@ -596,6 +648,19 @@ def shoot_settings() -> None:
     perf.requests.refresh()
     dlg.resize(1250, 640)
     save(dlg, "performance_requests.png")
+
+    # Memory: where llama.cpp's VRAM and RAM go
+    perf.setCurrentIndex(2)
+    mem = perf.memory
+    mem.service.setCurrentIndex(mem.service.findData("llama"))
+    deadline = time.monotonic() + 5
+    while mem.usage.topLevelItemCount() == 0 and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.02)
+    dlg.resize(1250, 900)
+    mem.usage.topLevelItem(1).setExpanded(False)  # RAM closed: VRAM and Disk both show
+    settle()
+    save(dlg, "performance_memory.png")
 
     # Timeline, profiler closed: a minute of ComfyUI and llama.cpp
     dlg.resize(1400, 900)
