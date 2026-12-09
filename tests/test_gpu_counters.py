@@ -29,7 +29,7 @@ BASE = 2_000_000_000_000
 # ----- the helper -----------------------------------------------------------------------------
 
 
-def test_helper_accepts_only_root_owned_nsys(tmp_path):
+def test_helper_accepts_only_root_owned_nsys(root_program, tmp_path):
     fake = tmp_path / "nsys"
     fake.write_text("#!/bin/sh\n")
     fake.chmod(0o755)
@@ -37,7 +37,7 @@ def test_helper_accepts_only_root_owned_nsys(tmp_path):
         helper.safe_root_file(str(fake))  # yours, so a root helper must not run it
     with pytest.raises(ValueError, match="absolute"):
         helper.safe_root_file("nsys")
-    assert helper.safe_root_file("/usr/bin/true") == os.path.realpath("/usr/bin/true")
+    assert helper.safe_root_file(str(root_program)) == os.path.realpath(root_program)
 
 
 def test_helper_runs_the_session_as_the_pkexec_user(monkeypatch):
@@ -51,8 +51,8 @@ def test_helper_runs_the_session_as_the_pkexec_user(monkeypatch):
     assert helper.target_user().pw_uid == os.getuid()
 
 
-def test_helper_refuses_to_run_without_root(capsys):
-    assert helper.main(["--nsys", "/usr/bin/true"]) == 2
+def test_helper_refuses_to_run_without_root(root_program, capsys):
+    assert helper.main(["--nsys", str(root_program)]) == 2
     assert "must run as root" in capsys.readouterr().out
     assert helper.main(["--anything"]) == 2
 

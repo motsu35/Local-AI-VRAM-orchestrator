@@ -96,8 +96,8 @@ def test_host_check():
 # ----- the root helper -------------------------------------------------------------------------
 
 
-def test_helper_checks_every_directory_above_nsys(tmp_path):
-    assert helper.safe_root_file("/usr/bin/true")
+def test_helper_checks_every_directory_above_nsys(root_program, tmp_path):
+    assert helper.safe_root_file(str(root_program))
     inner = tmp_path / "bin"
     inner.mkdir()
     with pytest.raises(ValueError, match="owned by root"):
@@ -116,15 +116,14 @@ def test_helper_starts_in_isolated_mode():
     assert Path(ROOT / "helpers" / "gpu_counters_helper.py").read_text().startswith("#!/usr/bin/python3 -I\n")
 
 
-def test_orchestrator_runs_only_the_installed_root_owned_helper(tmp_path):
+def test_orchestrator_runs_only_the_installed_root_owned_helper(root_program, tmp_path):
     assert gpu_counters.helper_command("/usr/bin/nsys")[:2] == ["pkexec", str(gpu_counters.HELPER)]
     assert "not installed" in gpu_counters.helper_problem(tmp_path / "missing")
     mine = tmp_path / "gpu-counters-helper"
     mine.write_text("x")
     assert "owned and writable only by root" in gpu_counters.helper_problem(mine)  # yours: never run as root
-    true = Path("/usr/bin/true")
-    assert "another version" in gpu_counters.helper_problem(true, source=mine)
-    assert gpu_counters.helper_problem(true, source=true) == ""
+    assert "another version" in gpu_counters.helper_problem(root_program, source=mine)
+    assert gpu_counters.helper_problem(root_program, source=root_program) == ""
 
 
 # ----- nothing on the network by default --------------------------------------------------------
