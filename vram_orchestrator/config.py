@@ -223,6 +223,19 @@ class GlobalConfig:
     safety_margin_mb: int = 512
     # Once the request at the head of the queue has waited this long, nothing may skip ahead of it.
     starvation_seconds: int = 30
+    # A service whose models must make room for another is left loaded follow_up_seconds after its
+    # last request, in case a follow-up comes (an agent's next tool call): fewer model switches.
+    follow_up: bool = False
+    follow_up_seconds: int = 30
+    # ... but the request waiting for the room gets it at the latest this long after it asked.
+    follow_up_cap: bool = True
+    follow_up_cap_seconds: int = 300
+
+    def scheduler_follow_ups(self) -> tuple[float, float]:
+        """(Scheduler.follow_up_seconds, Scheduler.follow_up_cap): 0 for what is off."""
+        if not self.follow_up:
+            return 0.0, 0.0
+        return float(self.follow_up_seconds), float(self.follow_up_cap_seconds) if self.follow_up_cap else 0.0
     poll_interval: float = 2.0
     stop_timeout: int = 30
     stop_services_on_quit: bool = False

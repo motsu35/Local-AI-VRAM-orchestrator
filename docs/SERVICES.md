@@ -64,7 +64,8 @@ machine never receives it. ComfyUI and InvokeAI have no API keys of their own.
 
 Start on login, stopping services on quit, [compositing GPU switching](GPU.md#compositing-gpu),
 speed as seconds per step, full console logs, the **VRAM safety margin** (kept free on top of every
-request), **Stop line-skipping after** (see [the queue](HOW_IT_WORKS.md#the-queue)), when to warn
+request), **Stop line-skipping after** and **Wait this long for follow-up requests before a model
+switch** (see [the queue](HOW_IT_WORKS.md#the-queue)), when to warn
 about a service that does not stop, the plugin API's port, the GPU, and the
 [log viewer](LOGS.md#show-log). Below the line, **Tray icon** picks how this orchestrator looks in
 the tray: a chip (the default), a cloud, a server, a monitor or a ring, each filling up as the GPU's

@@ -230,3 +230,99 @@ def test_whole_card_request_is_not_stuck_behind_an_idle_cuda_context():
     decision = s.request("strata", "q2_0", 11 * GB, 4)
     assert decision.status == "granted", decision.message
     assert s.reservations[0].bytes <= s.free - s.safety_margin  # what was granted is really free
+
+
+# ----- waiting for follow-up requests before a model switch ------------------------------------
+
+
+def agents(follow_up=15):
+    """llama has its model loaded and is busy with an agent; polystrata waits for the card."""
+    s = make(llama=(0, False), poly=(0, False))
+    s.follow_up_seconds = follow_up
+    observe(s, 0, busy=("llama",), llama=8 * GB)
+    assert s.request("poly", "Qwen", 8 * GB, 0).status == "wait"
+    return s
+
+
+def unloads(actions) -> list[str]:
+    return [a.service for a in actions if isinstance(a, Unload)]
+
+
+def test_without_the_wait_a_finished_request_unloads_at_once():
+    s = agents(follow_up=0)
+    assert unloads(s.tick(1)) == []  # busy: its job finishes first
+    observe(s, 2, llama=8 * GB)  # the tool call ran; llama is idle
+    assert unloads(s.tick(2)) == ["llama"]
+    observe(s, 3, llama=8 * GB)
+    assert s.request("llama", "Coder", 8 * GB, 3).status == "wait"  # its next tool call queues behind
+
+
+def test_a_follow_up_within_the_wait_keeps_the_model_loaded():
+    s = agents()
+    observe(s, 2, llama=8 * GB)  # the request finished at 2
+    assert unloads(s.tick(2)) == [] and s.services["llama"].unload_held
+    observe(s, 10, llama=8 * GB)
+    assert unloads(s.tick(10)) == []  # 8 s quiet: still waiting
+    s.asked("llama", 12)  # the next tool call (its model is loaded: granted without the queue)
+    assert s.services["llama"].unload is None  # the unload is called off
+    observe(s, 13, busy=("llama",), llama=8 * GB)
+    assert unloads(s.tick(13)) == []  # planned again for poly, held again while llama works
+    assert s.services["llama"].unload_held
+    observe(s, 20, llama=8 * GB)  # its last tool call finished at 20
+    assert unloads(s.tick(30)) == []
+    assert "llama unloads once 15 s pass without a request from it" in s.request("poly", "Qwen", 8 * GB, 30).message
+    observe(s, 35, llama=8 * GB)
+    assert unloads(s.tick(35)) == ["llama"]  # 15 s without one: the switch
+    observe(s, 36, llama=CTX)
+    s.tick(36)
+    assert s.request("poly", "Qwen", 8 * GB, 36).status == "granted"
+
+
+def test_a_request_for_another_model_does_not_call_the_switch_off():
+    s = agents()
+    observe(s, 2, llama=8 * GB)
+    s.tick(2)
+    assert s.request("llama", "Other", 8 * GB, 5).status == "wait"  # behind poly, first in line
+    assert s.services["llama"].unload_held  # its own model stays for now: the wait starts again
+    observe(s, 21, llama=8 * GB)
+    assert unloads(s.tick(21)) == ["llama"]  # 15 s on, poly gets the card; llama's request is next
+
+
+def test_a_forced_request_does_not_wait_for_follow_ups():
+    s = agents()
+    observe(s, 2, llama=8 * GB)
+    s.tick(2)
+    assert s.services["llama"].unload_held
+    s.force_load("poly", None, 0, 3)
+    observe(s, 3, llama=8 * GB)
+    assert unloads(s.tick(3)) == ["llama"]
+    assert not s.services["llama"].unload_held
+
+
+def test_idle_and_manual_unloads_do_not_wait_for_follow_ups():
+    s = make(llama=(10, False))
+    s.follow_up_seconds = 15
+    observe(s, 0, llama=8 * GB)
+    assert unloads(s.tick(10)) == ["llama"]  # its idle timeout is its own setting
+    s = make(llama=(0, False))
+    s.follow_up_seconds = 15
+    observe(s, 0, llama=8 * GB)
+    s.request_unload("llama", force=False)
+    assert unloads(s.tick(1)) == ["llama"]
+
+
+def test_the_cap_ends_the_wait_for_follow_ups(cap=60):
+    s = agents()
+    s.follow_up_cap = cap
+    for t in range(2, 60, 10):  # an agent that never stops: a tool call every 10 s
+        observe(s, t, llama=8 * GB)
+        s.asked("llama", t)
+        s.request("poly", "Qwen", 8 * GB, t)  # poly keeps asking, as its client does
+        assert unloads(s.tick(t)) == [] and s.services["llama"].unload_held
+    assert "(in 2 s at the latest, then once its current job is done)" in s.request("poly", "Qwen", 8 * GB, 58).message
+    observe(s, 60, busy=("llama",), llama=8 * GB)  # 60 s after poly asked, llama is mid-call
+    assert unloads(s.tick(60)) == [] and not s.services["llama"].unload_held  # no longer held...
+    s.asked("llama", 61)
+    assert s.services["llama"].unload == "graceful"  # ...nor called off by a follow-up
+    observe(s, 62, llama=8 * GB)
+    assert unloads(s.tick(62)) == ["llama"]  # the switch, once its current job is done

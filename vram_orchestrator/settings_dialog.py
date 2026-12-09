@@ -297,6 +297,31 @@ class SettingsDialog(QDialog):
         )
         form.addRow(self.full_logs)
 
+        # Before a model switch: wait for the follow-up requests of the service that would unload.
+        self.follow_up = QCheckBox("Wait this long for follow-up requests before a model switch:")
+        self.follow_up.setChecked(g.follow_up)
+        self.follow_up.setToolTip(
+            "When a request needs another service's models out of VRAM, wait until that service has gone\n"
+            "this long without a request before unloading it. A request in the meantime (an agent's next\n"
+            "tool call) keeps its model loaded, so the models are not switched back and forth between\n"
+            "every step. The waiting request is told why it waits; Force load skips the wait.\n"
+            "Unchecked: unload as soon as the current job is done."
+        )
+        self.follow_up_seconds = spin(1, 3600, g.follow_up_seconds, " s")
+        self.follow_up_cap = QCheckBox("Switch anyway after:")
+        self.follow_up_cap.setChecked(g.follow_up_cap)
+        self.follow_up_cap.setToolTip(
+            "The longest a request waits for another service's follow-up requests, from when it asked.\n"
+            "Then the switch happens once that service's current job is done, follow-ups or not.\n"
+            "Unchecked: an agent that keeps sending requests keeps its model loaded for as long as it does."
+        )
+        self.follow_up_cap_seconds = spin(1, 86400, g.follow_up_cap_seconds, " s")
+        form.addRow(_row(0, self.follow_up, self.follow_up_seconds))
+        form.addRow(_row(24, self.follow_up_cap, self.follow_up_cap_seconds))  # indented under it
+        self.follow_up.toggled.connect(self._follow_up_toggled)
+        self.follow_up_cap.toggled.connect(self._follow_up_toggled)
+        self._follow_up_toggled()
+
         self.margin = spin(0, 8192, g.safety_margin_mb, " MB")
         form.addRow("VRAM safety margin:", self.margin)
 
@@ -363,6 +388,12 @@ class SettingsDialog(QDialog):
         form.addRow("Tray icon:", self.tray_icon)
         return w
 
+    def _follow_up_toggled(self) -> None:
+        on = self.follow_up.isChecked()
+        self.follow_up_seconds.setEnabled(on)
+        self.follow_up_cap.setEnabled(on)
+        self.follow_up_cap_seconds.setEnabled(on and self.follow_up_cap.isChecked())
+
     def _viewer_changed(self) -> None:
         self.log_command_row.setVisible(self.log_viewer.currentData() == CUSTOM)
 
@@ -376,6 +407,10 @@ class SettingsDialog(QDialog):
     def _general_into(self, g) -> None:
         g.safety_margin_mb = self.margin.value()
         g.starvation_seconds = self.starvation.value()
+        g.follow_up = self.follow_up.isChecked()
+        g.follow_up_seconds = self.follow_up_seconds.value()
+        g.follow_up_cap = self.follow_up_cap.isChecked()
+        g.follow_up_cap_seconds = self.follow_up_cap_seconds.value()
         g.stop_timeout = self.stop_timeout.value()
         g.api_port = self.api_port.value()
         g.gpu_index = self.gpu_index.value()
@@ -444,6 +479,16 @@ class SettingsDialog(QDialog):
         self._note("Settings saved successfully", SAVED_COLOR)
         QTimer.singleShot(STATUS_AFTER_SAVE_MS, self.services.refresh_help)  # once the orchestrator listens
         return True
+
+
+def _row(indent: int, *widgets) -> QHBoxLayout:
+    """Widgets side by side on one form row (a checkbox and its value), `indent` px in."""
+    row = QHBoxLayout()
+    row.setContentsMargins(indent, 0, 0, 0)
+    for w in widgets:
+        row.addWidget(w)
+    row.addStretch(1)
+    return row
 
 
 CUSTOM = "custom"  # GlobalConfig.log_viewer: the command in log_viewer_command

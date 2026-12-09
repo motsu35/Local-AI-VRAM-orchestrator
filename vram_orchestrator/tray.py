@@ -253,7 +253,7 @@ class Tray:
         # Rebuild the menu when something visible changed (the exported DBus menu updates live).
         signature = json.dumps(
             [
-                [s["id"], s["state"], s.get("address"), s.get("loaded"), s.get("unload"), s.get("busy"), s.get("stuck"),
+                [s["id"], s["state"], s.get("address"), s.get("loaded"), s.get("unload"), s.get("unload_held"), s.get("busy"), s.get("stuck"),
                  round(s.get("held", 0) / GB, 1), round(s.get("usage", 0) / GB, 1)]
                 for s in status["services"]
             ]
@@ -356,7 +356,9 @@ class Tray:
         title = f"{dot} {s['name']} — {state}"
         if vram := _vram_text(s):
             title += f" · {vram}"
-        if s.get("unload"):
+        if s.get("unload_held"):
+            title += " · unloads after its follow-up requests"
+        elif s.get("unload"):
             title += " · unloading"
         sub = QMenu(title, self.menu)
         sid = s["id"]

@@ -696,7 +696,9 @@ class TimelineRecorder:
             queued_for = {r.service: (r.model, r.bytes) for r in sched.queue.values() if hasattr(r, "service")}
             reserved = {r.service for r in sched.reservations}
             reserved_for = {r.service: (r.model, r.bytes) for r in sched.reservations if hasattr(r, "bytes")}
-            unloading = {sid: s.unload_reason or "" for sid, s in sched.services.items() if s.unload}
+            # Not yet while the unload waits for follow-up requests: the service is still at work.
+            unloading = {sid: s.unload_reason or "" for sid, s in sched.services.items()
+                         if s.unload and not s.unload_held}
             busy = {sid: s.busy for sid, s in sched.services.items()}
         live = orch.perf.live(now)
         per_unit = orch.config.general.speed_as_seconds

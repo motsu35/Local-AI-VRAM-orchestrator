@@ -9,6 +9,15 @@
   line-skipping after" seconds (30 by default), nothing may skip ahead of it.
 - When the first request in line does not fit, other services are asked to unload, idle ones
   first. A normal unload waits for the current job (prompt, image, video) to finish.
+- With **Wait this long for follow-up requests before a model switch** ticked (General tab; off by
+  default, 30 s), that unload also waits until the service has gone that long without a request. A
+  request in the meantime (an agent's next tool call) calls the unload off and is served with the
+  model still loaded; the unload comes again once the service has been quiet that long. So two
+  agents take turns at the end of their runs, not at every tool call. **Switch anyway after**
+  (ticked, 5 minutes) is the longest the request in line waits for that, from when it asked; then
+  the switch follows the service's current job, follow-ups or not. The request in line is told why
+  it waits and for how long at most; the tray shows **unloads after its follow-up requests**. A
+  forced request (tray **Force load**) does not wait.
 - Each service unloads after its own idle timeout. A new request from a service cancels its own
   pending idle unload.
 - If the orchestrator is not running, the plugins do nothing and the tools load normally.
