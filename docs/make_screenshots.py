@@ -99,7 +99,7 @@ SERVICES = [
                   url="http://127.0.0.1:8188", autostart=True, idle_timeout=60),
     ServiceConfig("llama", "llama.cpp", "llamacpp",
                   f"llama-server --models-dir {models} --models-preset {demo / 'llama-presets.ini'} --port 8081",
-                  "~/ai", url="http://127.0.0.1:8081", idle_timeout=300),
+                  "~/ai", url="http://127.0.0.1:8081", idle_timeout=300, gate_proxy=True, gate_listen="8082"),
     ServiceConfig("polystrata", "PolyStrata", "polystrata",
                   f"python plugins/polystrata/launch.py --engine strata --config {strata / 'strata-qwen3.8-flash-next-iq3_s.json'} --port 8090",
                   str(strata), url="http://127.0.0.1:8090", idle_timeout=300, switch_compositor=True),
@@ -276,7 +276,8 @@ STATUS_SERVICES = {
     "comfyui": dict(state="running", running=True, loaded=True, busy=True, usage=int(6.4 * GB), held=int(6.0 * GB),
                     live={"rate": 2.4, "unit": "step", "eta": 9.0, "phase": "", "model": "sdxl_base_1.0"},
                     detail={"running": 1, "pending": 0}, address="lo:8188"),
-    "llama": dict(state="running", running=True, loaded=True, busy=False, usage=int(4.2 * GB), held=int(3.9 * GB),
+    "llama": dict(listeners={"gate": {"address": "127.0.0.1:8082", "error": ""}},
+                  state="running", running=True, loaded=True, busy=False, usage=int(4.2 * GB), held=int(3.9 * GB),
                   detail={"loaded": ["Qwen3-30B-A3B-Q4_K_M"], "ctx": 12100, "n_ctx": 65536}, address="ALL:8081"),
     "polystrata": dict(state="running", running=True, loaded=False, busy=False, usage=0, held=0, detail={},
                        address="ALL:8090"),
@@ -611,8 +612,10 @@ def shoot_settings() -> None:
     dlg.resize(1100, 700)
     save(dlg, "settings_general.png")
     show("Services")
-    dlg.list.setCurrentRow(0)
+    dlg.resize(1100, 860)  # room for the help area under the form
+    dlg.services.list.setCurrentRow(1)  # llama.cpp, with its gate proxy
     save(dlg, "settings_services.png")
+    dlg.services.list.setCurrentRow(0)  # without the gate's rows, so the dialog can be as small as before
     dlg.resize(1400, 900)
 
     for label in dlg.findChildren(QLabel):
@@ -638,7 +641,8 @@ def shoot_settings() -> None:
     show("Logs")
     dlg.resize(1250, 560)
     dlg.logs_tab.select_source(logs_mod.ORCHESTRATOR)
-    dlg.logs_tab.sources.setCurrentRow(dlg.logs_tab.sources.count() - 1)  # All logs
+    src = dlg.logs_tab.sources
+    src.setCurrentRow([src.item(i).text() for i in range(src.count())].index("All logs"))
     save(dlg, "logs.png")
 
     dlg.resize(1400, 900)

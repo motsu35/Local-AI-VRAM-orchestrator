@@ -25,14 +25,22 @@ Each service has:
 | Name, ID | The ID is what the plugins and the Open WebUI filter use |
 | Type | llama.cpp (router mode), PolyStrata, ComfyUI, InvokeAI, Forge / Forge Neo, or Generic (start, stop and logs only) |
 | Command, Working directory, Environment | How it starts. `~`, `${VARIABLES}` and `${PATH}`-style values are expanded (see [Installing](INSTALL.md#configuration-files)). While you are not editing them they show expanded, in italics, as the orchestrator will use them (a remote one with its own variables); click into one to edit it as written |
-| URL | Where its API answers; the orchestrator polls it |
-| Start on demand at | See below |
+| URL | Where its API answers; the orchestrator polls it. Where the tool listens is set in its Command (`--host`, `--port`); the URL gives the same port |
+| Enable VRAM gate proxy, Port | llama.cpp only; see [VRAM gate proxy](#vram-gate-proxy) |
+| Start on demand at | See [below](#start-on-demand) |
 | Idle timeout | Seconds without work before its model is unloaded (or, on demand, the service stopped) |
 | Start together with the orchestrator | Autostart |
 | Auto switch to integrated GPU when started | See [Compositing GPU](GPU.md#compositing-gpu) |
 
 ↑ / ↓ set the order in the tray menu. Any program can be a **Generic** service; a tool whose model
 loads should be gated needs a plugin (see [Adding a tool](../ADDING_A_TOOL.md)).
+
+Under the form, the help area says where the orchestrator listens for the service (its gate proxy,
+its on-demand address: listening, not able to, or only once saved) and explains the harder fields.
+
+**Save** applies the settings of every tab and leaves Settings open, saying **Settings saved
+successfully** next to it. The button beside it reads **Close**, or **Cancel** while there are
+changes that leaving would lose.
 
 ### API keys
 
@@ -85,6 +93,30 @@ it on 13000 / 18931. A cold start takes about a second, since npx serves from it
 
 For a memory-managed tool this is also the only way to free the CUDA context it keeps after
 unloading (ComfyUI about 0.4 GB), at the cost of its start-up time on the next use.
+
+## VRAM gate proxy
+
+llama.cpp's model loads are gated when the request that causes them asks the orchestrator first.
+The Open WebUI filter does that for Open WebUI; the gate proxy does it for any client. With
+**Enable VRAM gate proxy** on and a port given, the orchestrator listens on that port and passes
+every request on to the service's URL. A request that names a model (`"model"` in its JSON body,
+as every OpenAI-style call and llama.cpp's own `/models/load` do) first waits until the model may
+load, unloading other tools' models to make room; anything else goes straight through, and answers,
+streamed ones too, come back as llama-server sends them.
+
+Point your tools at the gate instead of llama-server: in Open WebUI, the connection
+`http://127.0.0.1:<gate port>/v1` (API type Chat Completions). They need no plugin. A streamed chat
+completion that has to wait is answered at once with why (**Waiting for GPU memory (queue position
+1): …**, then **GPU memory ready, loading model**), as chunks with no choices whose `event` Open
+WebUI shows as the message's status, as it does the filter's: kept apart from the message, never
+sent to a model. Other clients skip such chunks; for them the request just takes longer. With the
+gate, Open WebUI needs no filter for llama.cpp. A port alone listens on the URL's host; give
+`host:port` for another address, e.g. `0.0.0.0:8082` for your network. With [Start on demand](#start-on-demand) as well, the gate
+starts llama-server too. A request waits for as long as its client does; one whose client hangs
+up while it waits is dropped, so no model loads for it. Each request is logged in
+[Logs → Request logs](LOGS.md#request-logs).
+
+PolyStrata has no gate proxy: [its launcher](POLYSTRATA.md) already gates every client.
 
 ## Tables
 

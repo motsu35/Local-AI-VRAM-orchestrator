@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import copy
-import re
+import html
 import shlex
 
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QSize, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -19,11 +19,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
-    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -31,23 +28,15 @@ from PySide6.QtWidgets import (
 
 from . import apps, compositor, desktop
 from .client import OrchestratorClient
-from .config import KINDS, Config, Expansion, ServiceConfig, ServiceKind, expand_text
-from .control import Feature
-from .expanded_edit import ExpandedView
+from .config import Config, Expansion, ServiceKind, expand_text
+from .control import Feature, RpcError
+from .form_tools import ERROR_COLOR, SAVED_COLOR, desktop_only, on_any_edit, spin
 from .gpu_tab import GpuProcessesTab
 from .logs_tab import LogsTab
 from .perf_tab import PerformanceTab
 from .presets_tab import LlamaPresetsTab
+from .services_tab import ServicesTab
 from .strata_tab import StrataPresetsTab
-
-KIND_LABELS = {
-    ServiceKind.LLAMACPP: "llama.cpp (router mode)",
-    ServiceKind.POLYSTRATA: "PolyStrata (--switch-on-request --lazy)",
-    ServiceKind.COMFYUI: "ComfyUI",
-    ServiceKind.INVOKEAI: "InvokeAI",
-    ServiceKind.FORGE: "Forge / Forge Neo",
-    ServiceKind.GENERIC: "Generic (start/stop only)",
-}
 
 
 class SettingsDialog(QDialog):
@@ -66,18 +55,24 @@ class SettingsDialog(QDialog):
         avail = screen.availableGeometry() if screen else None
         self.resize(min(1400, avail.width()) if avail else 1400, min(900, avail.height()) if avail else 900)
         self.config = copy.deepcopy(config)
-        self._current: int | None = None
 
         tabs = QTabWidget()
-        tabs.addTab(self._general_tab(), "General")
-        tabs.addTab(self._services_tab(), "Services")
+        self.general = self._general_tab()
+        tabs.addTab(self.general, "General")
+        self.services = ServicesTab(self.config, self._expand, self._offers, self.desktop, orch)
+        tabs.addTab(self.services, "Services")
         self.presets_tab = LlamaPresetsTab(self.config, orch)
-        tabs.addTab(self.presets_tab, "llama.cpp presets")
+        tabs.addTab(self.presets_tab, PRESETS_LABELS["presets_tab"])
         self.strata_tab = None
         self.logs_tab = None
-        if any(s.kind == ServiceKind.POLYSTRATA for s in self.config.services):
+        if self._has_strata():
             self.strata_tab = StrataPresetsTab(self.config, orch)
-            tabs.addTab(self.strata_tab, "Strata presets")
+            tabs.addTab(self.strata_tab, PRESETS_LABELS["strata_tab"])
+        # The presets tabs show the files of these services. Once saved services differ, a tab is
+        # filled again the next time it is shown (named here until then).
+        self._presets_for = copy.deepcopy(self.config.services)
+        self._stale_presets: set[str] = set()
+        tabs.currentChanged.connect(self._tab_shown)
         if orch is not None:
             tabs.addTab(GpuProcessesTab(orch), "GPU processes")
             tabs.addTab(PerformanceTab(orch, self.speed_seconds.isChecked), "Performance")
@@ -85,9 +80,13 @@ class SettingsDialog(QDialog):
             tabs.addTab(self.logs_tab, "Logs")
         self.tabs = tabs
 
+        # Save keeps the dialog open (and says so); the other button reads Close, or Cancel while
+        # there are changes that leaving would lose.
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self._accept)
+        buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
+        self.close_button = buttons.button(QDialogButtonBox.Cancel)
+        self.saved_note = QLabel()
 
         layout = QVBoxLayout(self)
         layout.addWidget(tabs)
@@ -106,8 +105,20 @@ class SettingsDialog(QDialog):
             bottom.addWidget(self.worker_restart)
             bottom.addWidget(self.worker_stop)
         bottom.addStretch(1)
+        bottom.addWidget(self.saved_note)
         bottom.addWidget(buttons)
         layout.addLayout(bottom)
+
+        self._remember_saved()
+        self._change_check = QTimer(self)
+        self._change_check.setSingleShot(True)
+        self._change_check.setInterval(CHANGE_CHECK_MS)
+        self._change_check.timeout.connect(self._update_changed)
+        for tab in (self.general, self.services, self.presets_tab, self.strata_tab):
+            if tab is not None:
+                on_any_edit(tab, self._change_check.start)
+        self.services.structure_changed.connect(self._change_check.start)
+        self._update_changed()
 
     def _expand(self, how: Expansion, text: str) -> str:
         """`text` as the orchestrator expands it (its variables, on its machine)."""
@@ -170,6 +181,51 @@ class SettingsDialog(QDialog):
             for tab in running:
                 tab.stop_benchmark()
         super().done(result)
+
+    # ----- presets tabs, after the services changed ----------------------------------------
+
+    def _has_strata(self) -> bool:
+        return any(s.kind == ServiceKind.POLYSTRATA for s in self.config.services)
+
+    def _services_saved(self) -> None:
+        """After a save: if the services changed since the presets tabs were filled, flag them to be
+        filled again when shown (the one on screen now), and add or drop the Strata presets tab."""
+        if self.config.services == self._presets_for:
+            return
+        self._presets_for = copy.deepcopy(self.config.services)
+        self._stale_presets = {name for name in PRESETS_LABELS if getattr(self, name) is not None}
+        if self._has_strata() and self.strata_tab is None:
+            self.strata_tab = StrataPresetsTab(self.config, self.orch)
+            self.tabs.insertTab(self.tabs.indexOf(self.presets_tab) + 1, self.strata_tab, PRESETS_LABELS["strata_tab"])
+            on_any_edit(self.strata_tab, self._change_check.start)
+            self._stale_presets.discard("strata_tab")
+        elif not self._has_strata() and self.strata_tab is not None and not self.strata_tab.benchmark_running():
+            self.tabs.removeTab(self.tabs.indexOf(self.strata_tab))
+            self.strata_tab.deleteLater()
+            self.strata_tab = None
+            self._stale_presets.discard("strata_tab")
+        self._tab_shown(self.tabs.currentIndex())
+
+    def _tab_shown(self, index: int) -> None:
+        shown = self.tabs.widget(index)
+        for name in list(self._stale_presets):
+            old = getattr(self, name)
+            if old is shown and not old.benchmark_running():  # a running benchmark keeps its tab
+                self._refill(name, old)
+
+    def _refill(self, name: str, old) -> None:
+        """Put a new presets tab in place of `old`, reading the files of the services as saved."""
+        new = type(old)(self.config, self.orch)
+        index = self.tabs.indexOf(old)
+        self.tabs.blockSignals(True)  # no _tab_shown while the tabs are swapped
+        self.tabs.removeTab(index)
+        self.tabs.insertTab(index, new, PRESETS_LABELS[name])
+        self.tabs.setCurrentIndex(index)
+        self.tabs.blockSignals(False)
+        setattr(self, name, new)
+        on_any_edit(new, self._change_check.start)
+        self._stale_presets.discard(name)
+        old.deleteLater()
 
     # ----- general --------------------------------------------------------------------
 
@@ -241,22 +297,22 @@ class SettingsDialog(QDialog):
         )
         form.addRow(self.full_logs)
 
-        self.margin = _spin(0, 8192, g.safety_margin_mb, " MB")
+        self.margin = spin(0, 8192, g.safety_margin_mb, " MB")
         form.addRow("VRAM safety margin:", self.margin)
 
-        self.starvation = _spin(0, 3600, g.starvation_seconds, " s")
+        self.starvation = spin(0, 3600, g.starvation_seconds, " s")
         self.starvation.setToolTip(
             "Once the first request in the queue has waited this long, smaller requests may no longer skip ahead of it."
         )
         form.addRow("Stop line-skipping after:", self.starvation)
 
-        self.stop_timeout = _spin(5, 600, g.stop_timeout, " s")
+        self.stop_timeout = spin(5, 600, g.stop_timeout, " s")
         form.addRow("Warn if a service has not stopped after:", self.stop_timeout)
 
-        self.api_port = _spin(1024, 65535, g.api_port, "")
+        self.api_port = spin(1024, 65535, g.api_port, "")
         form.addRow("Plugin API port (restart to apply):", self.api_port)
 
-        self.gpu_index = _spin(0, 16, g.gpu_index, "")
+        self.gpu_index = spin(0, 16, g.gpu_index, "")
         form.addRow("NVIDIA GPU index (restart to apply):", self.gpu_index)
 
         # What the tray's Show log opens.
@@ -315,217 +371,9 @@ class SettingsDialog(QDialog):
         if path:
             self.log_command.setText(shlex.quote(path) if " " in path else path)
 
-    # ----- services -------------------------------------------------------------------
+    # ----- saving -----------------------------------------------------------------------
 
-    def _services_tab(self) -> QWidget:
-        w = QWidget()
-        outer = QHBoxLayout(w)
-
-        left = QVBoxLayout()
-        self.list = QListWidget()
-        self.list.currentRowChanged.connect(self._select)
-        left.addWidget(self.list)
-        row = QHBoxLayout()
-        add = QPushButton("Add")
-        add.clicked.connect(self._add)
-        remove = QPushButton("Remove")
-        remove.clicked.connect(self._remove)
-        self.up = QPushButton("↑")
-        self.up.setToolTip("Move up (services appear in the tray menu in this order)")
-        self.up.clicked.connect(lambda: self._move(-1))
-        self.down = QPushButton("↓")
-        self.down.setToolTip("Move down (services appear in the tray menu in this order)")
-        self.down.clicked.connect(lambda: self._move(1))
-        for b in (self.up, self.down):
-            b.setFixedWidth(36)
-        row.addWidget(add)
-        row.addWidget(remove)
-        row.addStretch()
-        row.addWidget(self.up)
-        row.addWidget(self.down)
-        left.addLayout(row)
-        outer.addLayout(left, 1)
-
-        form_w = QWidget()
-        form = QFormLayout(form_w)
-        self.f_enabled = QCheckBox("Enabled")
-        self.f_name = QLineEdit()
-        self.f_id = QLineEdit()
-        self.f_id.setToolTip("Identifier plugins use to talk to the orchestrator (VRAM_ORCH_SERVICE).")
-        self.f_kind = QComboBox()
-        for kind in KINDS:
-            self.f_kind.addItem(KIND_LABELS[kind], kind)
-        self.f_command = QPlainTextEdit()
-        self.f_command.setFixedHeight(70)
-        self.f_cwd = QLineEdit()
-        self.f_env = QPlainTextEdit()
-        self.f_env.setPlaceholderText("KEY=value, one per line. $VARS and ~ are expanded.")
-        self.f_env.setFixedHeight(80)
-        self.f_url = QLineEdit()
-        self.f_listen = QLineEdit()
-        self.f_listen.setPlaceholderText(
-            "e.g. 127.0.0.1:3000 (0.0.0.0:3000 opens it to your network) — leave empty to start/stop manually"
-        )
-        self.f_listen.setToolTip(
-            "The orchestrator listens on this address and starts the service when something connects,\n"
-            "forwarding to the port in URL (the service's internal port). Stopped again after the idle timeout."
-        )
-        self.f_idle = _spin(0, 86400, 0, " s")
-        self.f_idle.setToolTip(
-            "Memory-managed services unload their models after this long without work.\n"
-            "On-demand services are stopped after this long without traffic."
-        )
-        self.f_idle.setSpecialValueText("never")
-        self.f_autostart = QCheckBox("Start together with the orchestrator")
-        self.f_compositor = QCheckBox("Auto switch to integrated GPU when started")
-        self.f_compositor.setToolTip(
-            "While this service runs (model loaded or not), KWin composites on the integrated GPU.\n"
-            "Once every service with this setting has stopped, it goes back to the discrete GPU.\n"
-            "Needs \"Auto switch compositing GPU\" on the General tab."
-        )
-        self.f_compositor.setEnabled(self._offers(Feature.COMPOSITOR))
-        if not self.desktop:
-            desktop_only(self.f_compositor, "A headless orchestrator has no desktop to composite.")
-
-        # Shown expanded while not being edited, as this orchestrator expands them.
-        self.x_command = ExpandedView(self.f_command, lambda t: self._expand(Expansion.COMMAND, t))
-        self.x_cwd = ExpandedView(self.f_cwd, lambda t: self._expand(Expansion.PATH, t))
-        self.x_env = ExpandedView(self.f_env, lambda t: self._expand(Expansion.ENV, t))
-
-        form.addRow(self.f_enabled)
-        form.addRow("Name:", self.f_name)
-        form.addRow("ID:", self.f_id)
-        form.addRow("Type:", self.f_kind)
-        form.addRow("Command:", self.f_command)
-        form.addRow("Working directory:", self.f_cwd)
-        form.addRow("Environment:", self.f_env)
-        form.addRow("URL:", self.f_url)
-        form.addRow("Start on demand at:", self.f_listen)
-        form.addRow("Idle timeout:", self.f_idle)
-        form.addRow(self.f_autostart)
-        form.addRow(self.f_compositor)
-        hint = QLabel("Stopping a service sends SIGTERM to its process group; nothing is force-killed unless you choose Force stop.")
-        hint.setWordWrap(True)
-        form.addRow(hint)
-        outer.addWidget(form_w, 2)
-
-        for svc in self.config.services:
-            self.list.addItem(svc.name)
-        if self.config.services:
-            self.list.setCurrentRow(0)
-        self._update_move_buttons()
-        return w
-
-    def _update_move_buttons(self) -> None:
-        row = self.list.currentRow()
-        self.up.setEnabled(row > 0)
-        self.down.setEnabled(0 <= row < self.list.count() - 1)
-
-    def _move(self, delta: int) -> None:
-        """Swap the selected service with its neighbour; the tray menu follows this order."""
-        row = self.list.currentRow()
-        new = row + delta
-        if row < 0 or not 0 <= new < len(self.config.services):
-            return
-        if not self._store_current():
-            return
-        services = self.config.services
-        services[row], services[new] = services[new], services[row]
-        self.list.blockSignals(True)
-        self.list.insertItem(new, self.list.takeItem(row))
-        self.list.setCurrentRow(new)
-        self.list.blockSignals(False)
-        self._current = new  # the form still shows the same service, now at its new row
-        self._update_move_buttons()
-
-    def _store_current(self) -> bool:
-        if self._current is None or self._current >= len(self.config.services):
-            return True
-        svc = self.config.services[self._current]
-        sid = self.f_id.text().strip()
-        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", sid):
-            QMessageBox.warning(self, "Invalid ID", "Service IDs use lowercase letters, digits, '-' and '_'.")
-            return False
-        listen = self.f_listen.text().strip()
-        if listen:
-            from .proxy import parse_listen
-
-            try:
-                _host, listen_port = parse_listen(listen)
-            except ValueError:
-                QMessageBox.warning(self, "Invalid address", "On-demand address must look like host:port.")
-                return False
-            if listen_port == ServiceConfig(id="x", name="x", url=self.f_url.text().strip()).port():
-                QMessageBox.warning(
-                    self, "Port clash", "The on-demand port must differ from the service's own port in URL."
-                )
-                return False
-        svc.enabled = self.f_enabled.isChecked()
-        svc.name = self.f_name.text().strip() or sid
-        svc.id = sid
-        svc.kind = self.f_kind.currentData()
-        svc.command = " ".join(line.strip() for line in self.x_command.raw().splitlines() if line.strip())
-        svc.cwd = self.x_cwd.raw().strip()
-        svc.env = _parse_env(self.x_env.raw())
-        svc.url = self.f_url.text().strip()
-        svc.listen = listen
-        svc.idle_timeout = self.f_idle.value()
-        svc.autostart = self.f_autostart.isChecked()
-        svc.switch_compositor = self.f_compositor.isChecked()
-        self.list.item(self._current).setText(svc.name)
-        return True
-
-    def _select(self, row: int) -> None:
-        self._update_move_buttons()
-        if row == self._current:
-            return
-        if not self._store_current():
-            self.list.blockSignals(True)
-            self.list.setCurrentRow(self._current)
-            self.list.blockSignals(False)
-            return
-        self._current = row
-        if row < 0:
-            return
-        svc = self.config.services[row]
-        self.f_enabled.setChecked(svc.enabled)
-        self.f_name.setText(svc.name)
-        self.f_id.setText(svc.id)
-        self.f_kind.setCurrentIndex(max(0, self.f_kind.findData(svc.kind)))
-        self.x_command.set_raw(svc.command)
-        self.x_cwd.set_raw(svc.cwd)
-        self.x_env.set_raw("\n".join(f"{k}={v}" for k, v in svc.env.items()))
-        self.f_url.setText(svc.url)
-        self.f_listen.setText(svc.listen)
-        self.f_idle.setValue(svc.idle_timeout)
-        self.f_autostart.setChecked(svc.autostart)
-        self.f_compositor.setChecked(svc.switch_compositor)
-
-    def _add(self) -> None:
-        if not self._store_current():
-            return
-        n = len(self.config.services) + 1
-        self.config.services.append(ServiceConfig(id=f"service{n}", name=f"New service {n}"))
-        self.list.addItem(f"New service {n}")
-        self.list.setCurrentRow(len(self.config.services) - 1)
-
-    def _remove(self) -> None:
-        row = self.list.currentRow()
-        if row < 0:
-            return
-        self._current = None
-        del self.config.services[row]
-        self.list.takeItem(row)
-        self._update_move_buttons()
-
-    def _accept(self) -> None:
-        if not self._store_current():
-            return
-        ids = [s.id for s in self.config.services]
-        if len(ids) != len(set(ids)):
-            QMessageBox.warning(self, "Duplicate IDs", "Every service needs a unique ID.")
-            return
-        g = self.config.general
+    def _general_into(self, g) -> None:
         g.safety_margin_mb = self.margin.value()
         g.starvation_seconds = self.starvation.value()
         g.stop_timeout = self.stop_timeout.value()
@@ -539,41 +387,66 @@ class SettingsDialog(QDialog):
         g.tray_icon = self.tray_icon.currentData() or "chip"
         g.log_viewer = self.log_viewer.currentData() or ""
         g.log_viewer_command = self.log_command.text().strip()
-        if g.log_viewer == CUSTOM and not g.log_viewer_command:
+
+    def _shown(self) -> Config:
+        """The settings as the dialog shows them now (unchecked), to compare with what was saved."""
+        shown = copy.deepcopy(self.config)
+        self.services.form_into(shown)
+        self._general_into(shown.general)
+        return shown
+
+    def _remember_saved(self) -> None:
+        self._saved = self._shown()
+        self._saved_login = self.login.isChecked()
+
+    def has_changes(self) -> bool:
+        return (self._shown() != self._saved or self.login.isChecked() != self._saved_login
+                or any(t.has_changes() for t in (self.presets_tab, self.strata_tab) if t is not None))
+
+    def _update_changed(self) -> None:
+        """The button that leaves says Cancel while there is something to lose, else Close."""
+        changed = self.has_changes()
+        self.close_button.setText("Cancel" if changed else "Close")
+        if changed:
+            self.saved_note.clear()
+
+    def _note(self, text: str, color: str) -> None:
+        self.saved_note.setText(f'<span style="color:{color}"><b>{html.escape(text)}</b></span>')
+
+    def _save(self) -> bool:
+        """Save every tab and apply the settings; the dialog stays open. False when something is
+        wrong (said) or the orchestrator could not take them."""
+        if not self.services.store_current():
+            return False
+        ids = [s.id for s in self.config.services]
+        if len(ids) != len(set(ids)):
+            QMessageBox.warning(self, "Duplicate IDs", "Every service needs a unique ID.")
+            return False
+        self._general_into(self.config.general)
+        if self.config.general.log_viewer == CUSTOM and not self.config.general.log_viewer_command:
             QMessageBox.warning(self, "Log viewer", "Give the application for the custom log viewer.")
-            return
+            return False
         if self.presets_tab.has_changes() and not self.presets_tab.save():
-            return
+            return False
         if self.strata_tab is not None and self.strata_tab.has_changes() and not self.strata_tab.save():
-            return
+            return False
         if self.local:
             desktop.set_autostart(self.login.isChecked())
-        self.accept()
+        if self.orch is not None:
+            try:
+                self.orch.apply_config(copy.deepcopy(self.config))  # this dialog goes on editing its own
+            except (RpcError, ConnectionError, OSError) as e:
+                self._note(f"The settings were not saved: {e}", ERROR_COLOR)
+                return False
+        self._remember_saved()
+        self._services_saved()
+        self._update_changed()
+        self._note("Settings saved successfully", SAVED_COLOR)
+        QTimer.singleShot(STATUS_AFTER_SAVE_MS, self.services.refresh_help)  # once the orchestrator listens
+        return True
 
 
-DESKTOP_ONLY = "This feature is intended for desktop use only."
 CUSTOM = "custom"  # GlobalConfig.log_viewer: the command in log_viewer_command
-
-
-def desktop_only(widget: QWidget, why: str = "") -> None:
-    """Gray out a setting that means nothing for an orchestrator on another machine."""
-    widget.setEnabled(False)
-    widget.setToolTip(DESKTOP_ONLY + (f"\n{why}" if why else ""))
-
-
-def _spin(lo: int, hi: int, value: int, suffix: str) -> QSpinBox:
-    s = QSpinBox()
-    s.setRange(lo, hi)
-    s.setValue(value)
-    s.setSuffix(suffix)
-    return s
-
-
-def _parse_env(text: str) -> dict[str, str]:
-    env = {}
-    for line in text.splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            key, value = line.split("=", 1)
-            env[key.strip()] = value.strip()
-    return env
+PRESETS_LABELS = {"presets_tab": "llama.cpp presets", "strata_tab": "Strata presets"}  # attribute -> tab
+STATUS_AFTER_SAVE_MS = 1500
+CHANGE_CHECK_MS = 150

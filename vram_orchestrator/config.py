@@ -83,6 +83,16 @@ def expand_text(text: str, how: Expansion) -> str:
         lines.append(line)
     return "\n".join(lines)
 
+def parse_listen(listen: str, default_host: str = "127.0.0.1") -> tuple[str, int]:
+    """An address the orchestrator listens on: "host:port", or just "port" for `default_host`
+    (this machine only, unless said otherwise). 0.0.0.0 opens it to the network."""
+    host, _, port = listen.strip().rpartition(":")
+    number = int(port)
+    if not 0 < number < 65536:
+        raise ValueError(f"port {number} out of range")
+    return (host.strip("[]") or default_host), number
+
+
 class ServiceKind(StrEnum):
     """What a service is. Each kind has an adapter that knows how to query and unload that tool
     (adapters.ADAPTERS); config.toml stores the value."""
@@ -98,6 +108,9 @@ class ServiceKind(StrEnum):
 KINDS = tuple(ServiceKind)
 # Kinds that serve several models by name; the tray offers to load a specific one.
 ROUTER_KINDS = (ServiceKind.LLAMACPP, ServiceKind.POLYSTRATA)
+# Kinds offered the VRAM gate proxy (ServiceConfig.gate_proxy). PolyStrata needs none: its launcher
+# (plugins/polystrata/launch.py) already gates every client.
+GATE_PROXY_KINDS = (ServiceKind.LLAMACPP,)
 
 
 @dataclass
@@ -122,6 +135,11 @@ class ServiceConfig:
     # Move KWin compositing to the integrated GPU while this service runs (kwin-gpuswitch);
     # back to the discrete GPU once every flagged service has stopped.
     switch_compositor: bool = False
+    # VRAM gate proxy (llama.cpp): the orchestrator listens at gate_listen ("port", on
+    # the URL's host, or "host:port") and passes each request on to the URL once the model it names
+    # may load, so the tools pointed there need no plugin. gate_listen is kept while it is off.
+    gate_proxy: bool = False
+    gate_listen: str = ""
 
     @property
     def manages_memory(self) -> bool:
@@ -130,6 +148,20 @@ class ServiceConfig:
     @property
     def on_demand(self) -> bool:
         return bool(self.listen)
+
+    @property
+    def gated_by_proxy(self) -> bool:
+        return self.gate_proxy and self.kind in GATE_PROXY_KINDS and bool(self.gate_listen.strip())
+
+    def listen_address(self) -> tuple[str, int] | None:
+        """Where the orchestrator listens to start it on demand (None: not on demand). ValueError
+        when the address cannot be read."""
+        return parse_listen(self.listen) if self.on_demand else None
+
+    def gate_address(self) -> tuple[str, int] | None:
+        """Where its gate proxy listens (None: no gate proxy); a port alone is on the URL's host.
+        ValueError when the address cannot be read."""
+        return parse_listen(self.gate_listen, self.host()) if self.gated_by_proxy else None
 
     def argv(self) -> list[str]:
         return [expand(a) for a in shlex.split(self.command)]

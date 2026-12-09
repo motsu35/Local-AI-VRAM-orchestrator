@@ -91,7 +91,8 @@ def fake(tmp_path):
     for sid, name in (("llama", "llama.cpp"), ("comfy", "ComfyUI")):
         procs[sid] = SimpleNamespace(cfg=SimpleNamespace(name=name), log_path=tmp_path / "logs" / f"{sid}.log",
                                      log=SimpleNamespace(raw_path=tmp_path / "logs" / "raw" / f"{sid}.out"))
-    orch = SimpleNamespace(procs=procs)
+    orch = SimpleNamespace(procs=procs, request_log=SimpleNamespace(path=tmp_path / "logs" / "requests.log",
+                                                                    raw_path=tmp_path / "logs" / "raw" / "requests.out"))
     orch.log_sources = lambda: logs.sources(orch)
     orch.read_logs = lambda reqs: logs.read_logs(orch, reqs, tmp_path)
     orch.clear_logs = lambda sids: logs.clear_logs(orch, sids, tmp_path)
@@ -113,12 +114,17 @@ def select(tab, name):
     raise AssertionError(name)
 
 
-def test_tab_lists_each_log_with_all_logs_last(qapp, fake):
+def test_tab_lists_each_log_with_all_logs_then_a_line_and_the_request_logs(qapp, fake):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QFrame
+
     from vram_orchestrator.logs_tab import RAW_TIP, LogsTab
 
     tab = LogsTab(fake[0])
     assert [tab.sources.item(i).text() for i in range(tab.sources.count())] == [
-        "VRAM Orchestrator", "llama.cpp", "ComfyUI", "All logs"]
+        "VRAM Orchestrator", "llama.cpp", "ComfyUI", "All logs", "", "Request logs"]
+    line = tab.sources.item(4)
+    assert line.flags() == Qt.NoItemFlags and isinstance(tab.sources.itemWidget(line), QFrame)
     assert tab.raw.text() == "Raw logs" and tab.raw.toolTip() == RAW_TIP
     assert [b.text() for b in tab.levels.values()] == ["Debug", "Info", "Warning", "Error", "Critical"]
 
@@ -240,3 +246,21 @@ def test_clearing_reports_what_it_could_not_empty(tmp_path):
         log.chmod(0o644)
     if os.geteuid() != 0:
         assert len(errors) == 1 and str(log) in errors[0] and log.read_text() == "x\n"
+
+
+def test_request_logs_first_of_each_kind_or_every_request(qapp, fake):
+    from vram_orchestrator.logs_tab import LogsTab
+
+    orch, root = fake
+    (root / "logs" / "requests.log").write_text(
+        "[2026-12-04 10:00:05] Gate proxy (llama.cpp): From: 127.0.0.1\tPOST /v1/chat/completions\tQwen (waited 3 s)\n")
+    (root / "logs" / "raw" / "requests.out").write_text(
+        "[2026-12-04 10:00:05] Gate proxy (llama.cpp): From: 127.0.0.1\tPOST /v1/chat/completions\tQwen (waited 3 s)\n"
+        "[2026-12-04 10:00:09] Gate proxy (llama.cpp): From: 127.0.0.1\tPOST /v1/chat/completions\tQwen (waited 0 s)\n")
+    tab = LogsTab(orch)
+    select(tab, "Request logs")
+    assert tab.text.toPlainText().count("Gate proxy") == 1
+    tab.raw.setChecked(True)
+    assert tab.text.toPlainText().count("Gate proxy") == 2
+    select(tab, "All logs")
+    assert "Gate proxy" not in tab.text.toPlainText()  # the tools' logs only

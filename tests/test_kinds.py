@@ -2,7 +2,7 @@
 
 from vram_orchestrator.adapters import ADAPTERS
 from vram_orchestrator.config import ServiceKind
-from vram_orchestrator.settings_dialog import KIND_LABELS
+from vram_orchestrator.services_tab import KIND_LABELS
 
 
 def test_every_kind_has_an_adapter_and_a_label():

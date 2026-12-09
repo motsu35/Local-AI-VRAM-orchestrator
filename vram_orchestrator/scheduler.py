@@ -202,6 +202,11 @@ class Scheduler:
         if s := self.services.get(sid):
             s.last_active = now
 
+    def reserved(self, sid: str, model: str) -> bool:
+        """The model was granted and its load has not shown up yet: a second request for it (another
+        chat, or the gate proxy after a plugin) needs no more room than the first."""
+        return any(r.service == sid and r.model == model for r in self.reservations)
+
     def confirm_loaded(self, sid: str) -> None:
         self.reservations = [r for r in self.reservations if r.service != sid]
 

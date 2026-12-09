@@ -47,25 +47,25 @@ def dialog(qapp, monkeypatch):
 
 def test_fields_show_the_expansion_until_clicked(dialog):
     d = dialog
-    assert d.f_command.toPlainText() == "/srv/ai/llama-server --port 8081" and d.f_command.font().italic()
-    assert d.f_cwd.text() == f"{HOME}/work"
-    assert d.f_env.toPlainText() == "MODELS=/srv/ai/models\nPLAIN=1"
-    assert "${VRAM_ORCH_ROOT}/llama-server" in d.f_command.toolTip()
-    assert d.x_command.raw() == "${VRAM_ORCH_ROOT}/llama-server --port 8081"  # what is saved
+    assert d.services.f_command.toPlainText() == "/srv/ai/llama-server --port 8081" and d.services.f_command.font().italic()
+    assert d.services.f_cwd.text() == f"{HOME}/work"
+    assert d.services.f_env.toPlainText() == "MODELS=/srv/ai/models\nPLAIN=1"
+    assert "${VRAM_ORCH_ROOT}/llama-server" in d.services.f_command.toolTip()
+    assert d.services.x_command.raw() == "${VRAM_ORCH_ROOT}/llama-server --port 8081"  # what is saved
 
-    focus(d.f_command, True)  # clicked into: as written, to edit
-    assert d.f_command.toPlainText() == "${VRAM_ORCH_ROOT}/llama-server --port 8081"
-    assert not d.f_command.font().italic()
-    d.f_command.setPlainText("${VRAM_ORCH_ROOT}/llama-server --port 9000")
-    focus(d.f_command, False)
-    assert d.f_command.toPlainText() == "/srv/ai/llama-server --port 9000"
+    focus(d.services.f_command, True)  # clicked into: as written, to edit
+    assert d.services.f_command.toPlainText() == "${VRAM_ORCH_ROOT}/llama-server --port 8081"
+    assert not d.services.f_command.font().italic()
+    d.services.f_command.setPlainText("${VRAM_ORCH_ROOT}/llama-server --port 9000")
+    focus(d.services.f_command, False)
+    assert d.services.f_command.toPlainText() == "/srv/ai/llama-server --port 9000"
 
-    d.list.setCurrentRow(1)  # stored as written, then another service
+    d.services.list.setCurrentRow(1)  # stored as written, then another service
     assert d.config.services[0].command == "${VRAM_ORCH_ROOT}/llama-server --port 9000"
     assert d.config.services[0].cwd == "~/work" and d.config.services[0].env["MODELS"] == "$VRAM_ORCH_ROOT/models"
-    assert d.f_command.toPlainText() == "python main.py" and not d.f_command.font().italic()  # nothing to expand
-    d.list.setCurrentRow(0)
-    assert d.f_cwd.text() == f"{HOME}/work"
+    assert d.services.f_command.toPlainText() == "python main.py" and not d.services.f_command.font().italic()  # nothing to expand
+    d.services.list.setCurrentRow(0)
+    assert d.services.f_cwd.text() == f"{HOME}/work"
 
 
 def test_the_orchestrator_expands_not_this_machine(qapp):
@@ -78,7 +78,7 @@ def test_the_orchestrator_expands_not_this_machine(qapp):
     orch.config = cfg
     d = SettingsDialog(cfg, orch)
     try:
-        assert d.f_command.toPlainText() == "<vm>$HOME/x" and d.f_cwd.text() == "<vm>~/w"
+        assert d.services.f_command.toPlainText() == "<vm>$HOME/x" and d.services.f_cwd.text() == "<vm>~/w"
         assert [Expansion.COMMAND, "$HOME/x"] in asked
     finally:
         d.reject()

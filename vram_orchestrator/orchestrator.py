@@ -8,7 +8,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from . import compositor
+from . import compositor, processes
 from .adapters import Adapter, AdapterError, PollResult, RouterAdapter, make_adapter
 from .background import background
 from .config import Config, ServiceConfig, ServiceKind
@@ -25,7 +25,8 @@ from .processes import (
     listening,
     listening_sockets,
 )
-from .proxy import ProxyManager, parse_listen
+from .proxy import ProxyManager, Route, RouteKind
+from .request_log import RequestLog
 from .scheduler import RESERVATION_TTL, Decision, Load, MiB, Scheduler, Unload
 from .timeline import TimelineRecorder
 from .watch import Changed, Watcher
@@ -70,7 +71,9 @@ class Orchestrator:
         self._start_locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
         self._up_since: dict[str, float] = {}
         self.addresses: dict[str, str] = {}  # sid -> where it listens, e.g. "lo:8188"
-        self.proxy = ProxyManager(self.ensure_running, lambda msg: self.notify(EventLevel.ERROR, msg))
+        self.proxy = ProxyManager(self)  # on-demand starts and the VRAM gate proxy
+        self.request_log = RequestLog(processes.LOG_DIR)  # the requests through the gate proxies
+        self._run_pid: dict[str, int] = {}  # the process each service was last seen running as
         # KWin compositing GPU (kwin-gpuswitch); None when kwin-gpu is not installed.
         self.compositor_available = not headless and compositor.available()
         self.compositor: compositor.CompositorStatus | None = None
@@ -140,16 +143,27 @@ class Orchestrator:
                     if s.manages_memory
                 }
             )
-        wanted = {}
-        for s in services:
-            if s.on_demand and s.port():
-                try:
-                    wanted[s.id] = (*parse_listen(s.listen), s.port())
-                except ValueError:
-                    self.notify(EventLevel.ERROR, f"{s.name}: invalid on-demand address {s.listen!r}")
-        self.proxy.sync(wanted)
+        self.proxy.sync([r for s in services for r in self._routes(s)])
         if getattr(self, "_watching", False):  # services (and so their folders) may have changed
             self.watcher.set_rules(self.watch_rules())
+
+    def _routes(self, svc: ServiceConfig) -> list[Route]:
+        """Where the orchestrator listens for the service (proxy.py): to start it on demand, and
+        its VRAM gate proxy. Both forward to its URL."""
+        if not svc.port():
+            return []
+        routes = []
+        for kind, what, address in ((RouteKind.ON_DEMAND, "on-demand address", svc.listen_address),
+                                    (RouteKind.GATE, "gate proxy address", svc.gate_address)):
+            try:
+                at = address()
+            except ValueError:
+                self.notify(EventLevel.ERROR, f"{svc.name}: invalid {what} "
+                                              f"{svc.listen if kind is RouteKind.ON_DEMAND else svc.gate_listen!r}")
+                continue
+            if at is not None:
+                routes.append(Route(svc.id, kind, *at, svc.host(), svc.port(), start_first=svc.on_demand))
+        return routes
 
     # ----- files changed outside the orchestrator ------------------------------------------
 
@@ -292,6 +306,9 @@ class Orchestrator:
         for sid, proc in list(self.procs.items()):
             st = proc.status()
             self.proc_status[sid] = st
+            if st.pid is not None and st.pid != self._run_pid.get(sid):  # (re)started, by anyone
+                self._run_pid[sid] = st.pid
+                self.request_log.new_run(sid)
             self.addresses[sid] = self._address(proc.cfg, st, sockets)
             if proc.crashed is not None:
                 self.notify(EventLevel.WARNING, f"{proc.cfg.name} exited unexpectedly (code {proc.crashed}); see {proc.log_path}")
@@ -412,7 +429,7 @@ class Orchestrator:
     def _address(cfg: ServiceConfig, st: ProcStatus, sockets: dict) -> str:
         if cfg.on_demand:  # clients connect to the orchestrator's listener, awake or not
             try:
-                return describe_addresses([parse_listen(cfg.listen)])
+                return describe_addresses([cfg.listen_address()])
             except ValueError:
                 return ""
         if st.state == ProcState.STOPPED:
@@ -511,7 +528,8 @@ class Orchestrator:
             with self.lock:
                 state = self.scheduler.services.get(sid)
                 self._ungated_why.pop(sid, None)  # it answers again
-                if adapter.is_loaded(model) and state is not None and state.unload is None:
+                loading = self.scheduler.reserved(sid, model)  # granted, on its way in
+                if (adapter.is_loaded(model) or loading) and state is not None and state.unload is None:
                     self.scheduler.activity(sid, time.monotonic())
                     self._granted_at[sid] = time.monotonic()
                     self._gate_note(sid, "gated", "model loads are gated")
@@ -560,6 +578,12 @@ class Orchestrator:
             log.warning("Not gated: %s", why)
             self.notify(EventLevel.ERROR, why)
         return Decision("error", message=why)
+
+    def log_request(self, sid: str, client: str, method: str, path: str, model: str, waited: float | None,
+                    gave_up: bool = False) -> None:
+        """A request through the service's gate proxy (Settings → Logs → Request logs)."""
+        name = self.procs[sid].cfg.name if sid in self.procs else sid
+        self.request_log.record(sid, name, client, method, path, model, waited, gave_up)
 
     def loaded(self, sid: str) -> None:
         with self.lock:
@@ -742,6 +766,8 @@ class Orchestrator:
                 "detail": self.poll_results.get(svc.id, PollResult()).detail,
                 "on_demand": svc.listen if svc.on_demand else "",
                 "address": self.addresses.get(svc.id, ""),
+                # Where the orchestrator listens for it (proxy.py): kind -> {address, error}.
+                "listeners": self.proxy.listeners(svc.id),
             }
             if svc.on_demand and (stats := self.proxy.stats(svc.id)):
                 entry["connections"] = stats[0]

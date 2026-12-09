@@ -18,13 +18,12 @@ from PySide6.QtWidgets import QInputDialog, QMessageBox, QPushButton
 
 from . import benchmark as B
 from .completing_edit import line_key
+from .form_tools import ERROR_COLOR, SAVED_COLOR
 from .presets_store import StoreError
 
 log = logging.getLogger(__name__)
 
 POLL_MS = 300
-SAVED_COLOR = "#3aa655"
-FAILED_COLOR = "#e5484d"
 
 
 class BenchmarkControls(QObject):
@@ -208,12 +207,12 @@ class BenchmarkControls(QObject):
         )
         winner = B.best(results)
         if error:
-            tab.flash(f"Benchmark of {model} failed: {error}", FAILED_COLOR, table)
+            tab.flash(f"Benchmark of {model} failed: {error}", ERROR_COLOR, table)
         elif stopped:
-            tab.flash(f"Benchmark of {model} stopped; the values were left as they are.", FAILED_COLOR, table)
+            tab.flash(f"Benchmark of {model} stopped; the values were left as they are.", ERROR_COLOR, table)
         elif winner is None:
             first = next((r.error for r in results if r.error), "")
-            tab.flash(f"Benchmark of {model}: every test failed ({first}).", FAILED_COLOR, table)
+            tab.flash(f"Benchmark of {model}: every test failed ({first}).", ERROR_COLOR, table)
         else:
             if tab.current_model() == model:
                 tab.hide_preview()
