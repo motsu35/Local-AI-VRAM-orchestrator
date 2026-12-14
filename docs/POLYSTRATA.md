@@ -26,6 +26,18 @@ ungated.
 - **Force unload** ends the engine processes (PolyStrata cannot cancel a running request). The
   server stays up and starts the engine again with the next request.
 
+## Or the gate proxy
+
+The [VRAM gate proxy](SERVICES.md#vram-gate-proxy) gates PolyStrata from outside instead: start
+`serve/server.py` itself, and tick **Enable VRAM gate proxy** in its service settings. Every chat
+request names its model, and so do model switches (`POST /api/models/load`, `/v1/load`, which
+PolyStrata's own page uses), so they wait for the grant like llama.cpp's. It does not depend on
+PolyStrata's internals as the launcher does, and Open WebUI shows why a request waits. Only clients
+of the gate's port are gated: give PolyStrata an internal port (`--host 127.0.0.1 --port 18090`, URL
+`http://127.0.0.1:18090`) and the gate `0.0.0.0:8090`, so its clients keep `:8090`. A request that
+names no model (after an idle unload, the current model loads again) is not gated. The launcher and
+the gate together work too: the second asks for a load already granted and goes straight on.
+
 ## Open WebUI filter
 
 The filter asks each service in its `service` valve (`llama,polystrata`) and gates the request

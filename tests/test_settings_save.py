@@ -73,7 +73,7 @@ def test_a_save_the_orchestrator_refuses_is_said_and_stays_unsaved(dialog):
     assert d.close_button.text() == "Cancel"
 
 
-def test_the_gate_proxy_fields_are_for_llama_cpp(dialog, monkeypatch):
+def test_the_gate_proxy_fields_are_for_routers(dialog, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 
     d, _ = dialog(Config(services=[llama(), ServiceConfig("comfy", "ComfyUI", "comfyui", url="http://127.0.0.1:8188")]))
@@ -91,7 +91,7 @@ def test_the_gate_proxy_fields_are_for_llama_cpp(dialog, monkeypatch):
     assert s.store_current()
     assert (d.config.services[0].gate_proxy, d.config.services[0].gate_listen) == (True, "8090")
 
-    s.list.setCurrentRow(1)  # only llama.cpp has a gate proxy
+    s.list.setCurrentRow(1)  # ComfyUI's requests name no model: no gate
     assert not s.form.isRowVisible(s.f_gate) and not s.form.isRowVisible(s.gate_row)
     assert "VRAM gate proxy:" not in s.help.text()
 

@@ -108,9 +108,9 @@ class ServiceKind(StrEnum):
 KINDS = tuple(ServiceKind)
 # Kinds that serve several models by name; the tray offers to load a specific one.
 ROUTER_KINDS = (ServiceKind.LLAMACPP, ServiceKind.POLYSTRATA)
-# Kinds offered the VRAM gate proxy (ServiceConfig.gate_proxy). PolyStrata needs none: its launcher
-# (plugins/polystrata/launch.py) already gates every client.
-GATE_PROXY_KINDS = (ServiceKind.LLAMACPP,)
+# Kinds offered the VRAM gate proxy (ServiceConfig.gate_proxy): those whose requests name their model.
+# For PolyStrata it stands in for its launcher (plugins/polystrata/launch.py); both together are fine.
+GATE_PROXY_KINDS = ROUTER_KINDS
 
 
 @dataclass
@@ -135,7 +135,7 @@ class ServiceConfig:
     # Move KWin compositing to the integrated GPU while this service runs (kwin-gpuswitch);
     # back to the discrete GPU once every flagged service has stopped.
     switch_compositor: bool = False
-    # VRAM gate proxy (llama.cpp): the orchestrator listens at gate_listen ("port", on
+    # VRAM gate proxy (llama.cpp, PolyStrata): the orchestrator listens at gate_listen ("port", on
     # the URL's host, or "host:port") and passes each request on to the URL once the model it names
     # may load, so the tools pointed there need no plugin. gate_listen is kept while it is off.
     gate_proxy: bool = False
