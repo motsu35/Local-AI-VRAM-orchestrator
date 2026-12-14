@@ -21,6 +21,7 @@ from .processes import (
     ManagedProcess,
     ProcState,
     ProcStatus,
+    describe_address,
     describe_addresses,
     listening,
     listening_sockets,
@@ -426,18 +427,29 @@ class Orchestrator:
                 self.read_compositor()
                 self._compositor_read_at = time.monotonic()
 
-    @staticmethod
-    def _address(cfg: ServiceConfig, st: ProcStatus, sockets: dict) -> str:
-        if cfg.on_demand:  # clients connect to the orchestrator's listener, awake or not
+    def _address(self, cfg: ServiceConfig, st: ProcStatus, sockets: dict) -> str:
+        """Where clients reach the service, for the tray: its gate proxy and where that forwards
+        ("ALL:8082->8081"; "ALL:8082->lo:8081" when the service listens on another interface), its
+        on-demand listener (awake or not), or else where it listens itself."""
+        own = ""
+        if st.state != ProcState.STOPPED:
+            port = cfg.port()
+            own = describe_addresses({a for pid in st.pids for a in sockets.get(pid, ()) if a[1] == port})
+        parts = []
+        gate = self.proxy.listeners(cfg.id).get(RouteKind.GATE)
+        if gate and not gate["error"]:
+            front = describe_address(*cfg.gate_address())
+            interface = front.rsplit(":", 1)[0]
+            same = own and all(a.rsplit(":", 1)[0] == interface for a in own.split(", "))
+            parts.append(f"{front}->{cfg.port() if same or not own else own}")
+        if cfg.on_demand:
             try:
-                return describe_addresses([cfg.listen_address()])
+                parts.append(describe_addresses([cfg.listen_address()]))
             except ValueError:
-                return ""
-        if st.state == ProcState.STOPPED:
-            return ""
-        port = cfg.port()
-        found = {a for pid in st.pids for a in sockets.get(pid, ()) if a[1] == port}
-        return describe_addresses(found)
+                pass
+        elif own and not parts:
+            parts.append(own)
+        return ", ".join(parts)
 
     def _stop_if_idle(self, proc: ManagedProcess, st: ProcStatus, now: float) -> None:
         sid = proc.cfg.id

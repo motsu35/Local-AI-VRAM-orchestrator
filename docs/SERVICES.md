@@ -26,7 +26,7 @@ Each service has:
 | Type | llama.cpp (router mode), PolyStrata, ComfyUI, InvokeAI, Forge / Forge Neo, or Generic (start, stop and logs only) |
 | Command, Working directory, Environment | How it starts. `~`, `${VARIABLES}` and `${PATH}`-style values are expanded (see [Installing](INSTALL.md#configuration-files)). While you are not editing them they show expanded, in italics, as the orchestrator will use them (a remote one with its own variables); click into one to edit it as written |
 | URL | Where its API answers; the orchestrator polls it. Where the tool listens is set in its Command (`--host`, `--port`); the URL gives the same port |
-| Enable VRAM gate proxy, Port | llama.cpp only; see [VRAM gate proxy](#vram-gate-proxy) |
+| Enable VRAM gate proxy, Port | llama.cpp and PolyStrata; see [VRAM gate proxy](#vram-gate-proxy) |
 | Start on demand at | See [below](#start-on-demand) |
 | Idle timeout | Seconds without work before its model is unloaded (or, on demand, the service stopped) |
 | Start together with the orchestrator | Autostart |
@@ -98,7 +98,8 @@ unloading (ComfyUI about 0.4 GB), at the cost of its start-up time on the next u
 ## VRAM gate proxy
 
 llama.cpp's model loads are gated when the request that causes them asks the orchestrator first.
-The Open WebUI filter does that for Open WebUI; the gate proxy does it for any client. With
+The Open WebUI filter does that for Open WebUI; the gate proxy does it for any client (PolyStrata
+too, in place of [its launcher](POLYSTRATA.md#or-the-gate-proxy)). With
 **Enable VRAM gate proxy** on and a port given, the orchestrator listens on that port and passes
 every request on to the service's URL. A request that names a model (`"model"` in its JSON body,
 as every OpenAI-style call and llama.cpp's own `/models/load` do) first waits until the model may
@@ -115,9 +116,16 @@ gate, Open WebUI needs no filter for llama.cpp. A port alone listens on the URL'
 `host:port` for another address, e.g. `0.0.0.0:8082` for your network. With [Start on demand](#start-on-demand) as well, the gate
 starts llama-server too. A request waits for as long as its client does; one whose client hangs
 up while it waits is dropped, so no model loads for it. Each request is logged in
-[Logs → Request logs](LOGS.md#request-logs).
+[Logs → Request logs](LOGS.md#request-logs). The tray shows a gated service's address as
+`ALL:8082->8081`: where the gate listens, and the service's own port.
 
-PolyStrata has no gate proxy: [its launcher](POLYSTRATA.md) already gates every client.
+A client that talks to the service's own port is not gated. To gate every client without
+reconfiguring them, give the service an internal port and the gate its old one: llama-server
+`--host 127.0.0.1 --port 18081`, URL `http://127.0.0.1:18081`, gate `0.0.0.0:8081`. Clients keep
+`:8081`, and nothing reaches llama-server past the gate.
+
+ComfyUI, InvokeAI and Forge keep their plugins: their requests (`POST /prompt`, a queued job) name
+no model and return before anything loads; the plugin gates the load itself, with its real size.
 
 ## Tables
 

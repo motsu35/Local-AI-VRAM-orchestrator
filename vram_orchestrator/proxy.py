@@ -4,7 +4,7 @@ Two kinds of route (RouteKind), on one event loop:
 - ON_DEMAND, socket activation: the first connection starts the service; bytes are then forwarded
   raw both ways (HTTP, websockets and MCP all work). The orchestrator stops the service once no
   traffic has passed for its idle timeout.
-- GATE, the VRAM gate proxy for llama.cpp: HTTP. A request that names a model waits
+- GATE, the VRAM gate proxy for llama.cpp and PolyStrata: HTTP. A request that names a model waits
   until the orchestrator grants it room in VRAM (as the plugins ask over the plugin API), then goes
   on to the service. Clients pointed at it need no plugin. One request per connection. A streamed
   chat completion that has to wait is answered at once with statuses saying why (Open WebUI shows

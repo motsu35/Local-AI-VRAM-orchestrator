@@ -308,7 +308,7 @@ def test_addresses():
     svc.kind = "comfyui"
     assert svc.gate_address() is None
     svc.kind = "polystrata"
-    assert svc.gate_address() is None  # its launcher gates every client already
+    assert svc.gate_address() == ("192.0.2.10", 8090)  # its requests name their model too
 
 
 @pytest.fixture
@@ -482,3 +482,25 @@ def test_logs_list_the_request_logs(orch_for, tmp_path):
     (answer,) = logs.read_logs(o, [[logs.REQUESTS, False, None]], tmp_path)
     assert "GET /v1/models" in answer["text"]
     assert logs.clear_logs(o, [logs.REQUESTS], tmp_path) == [] and o.request_log.raw_path.stat().st_size == 0
+
+
+def test_the_tray_shows_the_gate_and_where_it_forwards(orch_for):
+    from vram_orchestrator.processes import ProcState, ProcStatus
+
+    gate_port = free_port()
+    svc = ServiceConfig("llama", "llama.cpp", "llamacpp", "sleep 60", url="http://127.0.0.1:8081",
+                        gate_proxy=True, gate_listen=str(gate_port))
+    o = orch_for(svc)
+    running = ProcStatus(ProcState.RUNNING, 7, {7}, True)
+    stopped = ProcStatus(ProcState.STOPPED, None, set(), False)
+    assert o._address(svc, running, {7: {("127.0.0.1", 8081)}}) == f"lo:{gate_port}->8081"  # same interface
+    assert o._address(svc, running, {7: {("0.0.0.0", 8081)}}) == f"lo:{gate_port}->ALL:8081"
+    assert o._address(svc, stopped, {}) == f"lo:{gate_port}->8081"  # the gate listens while it is down
+
+    demand = free_port()
+    svc.listen = f"127.0.0.1:{demand}"
+    o.apply_config(Config(general=GlobalConfig(api_port=0), services=[svc]))
+    assert o._address(svc, stopped, {}) == f"lo:{gate_port}->8081, lo:{demand}"
+
+    plain = ServiceConfig("comfy", "ComfyUI", "comfyui", "sleep 60", url="http://127.0.0.1:8188")
+    assert o._address(plain, running, {7: {("127.0.0.1", 8188)}}) == "lo:8188"  # no gate: as before
