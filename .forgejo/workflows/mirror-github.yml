@@ -1,10 +1,16 @@
 name: mirror to GitHub
-# Pushes main to the public GitHub mirror after each push or merge to main. Only main is mirrored:
-# feature branches and tags stay on Forgejo.
+# Pushes main to the public GitHub mirror after each push or merge to main, once
+# .forgejo/mirror_check.py has found nothing internal in the commits GitHub does not have yet.
+# Only main is mirrored: other branches and tags stay on Forgejo.
 #
-# Setup (repository settings on Forgejo, nothing here names the GitHub account or repo):
-#   variable GH_MIRROR_REPO   owner/repo on GitHub, e.g. someone/vram_orchestrator
-#   secret   GH_MIRROR_TOKEN  a credential that can push to that one repo (see the push step)
+# Setup, in this repository's settings on Forgejo (nothing in this file names the account, the
+# repository or what counts as internal, since this file is published too):
+#   Actions > Variables  GH_MIRROR_REPO         owner/repo on GitHub
+#   Actions > Variables  MIRROR_ALLOWED_EMAILS  optional: one regex a line that every author and
+#                                               committer email must match, e.g. your noreply address
+#   Actions > Secrets    MIRROR_DENYLIST        one regex a line of internal names (see mirror_check.py)
+#   Actions > Secrets    GH_MIRROR_DEPLOY_KEY   private half of a GitHub deploy key with write access
+#                                               to that one repository, and no passphrase
 #
 # The push is a plain fast-forward, never --force: if GitHub's main has commits Forgejo does not,
 # the job fails rather than overwriting them.
@@ -19,36 +25,69 @@ jobs:
     runs-on: docker
     container:
       image: alpine:latest
+    env:
+      GH_REPO: ${{ vars.GH_MIRROR_REPO }}
+      GIT_TERMINAL_PROMPT: "0"
     steps:
       - name: Tools
-        run: apk add --no-cache git
+        run: apk add --no-cache git python3 openssh-client
 
       - name: Fetch main from Forgejo
-        # Full history: GitHub refuses a push from a shallow clone when it lacks the older commits.
-        # The Forgejo token is sent only to the Forgejo server, through environment config, so it is
-        # neither on a command line nor written to .git/config.
+        # Full history, since the check reads every commit GitHub lacks and GitHub refuses a push
+        # from a shallow clone. The job's Forgejo token is sent only to this Forgejo server, through
+        # environment config: it is neither on a command line nor in .git/config.
         env:
           TOKEN: ${{ github.token }}
           SERVER: ${{ github.server_url }}
         run: |
+          set -eu
+          test -n "$GH_REPO" || { echo "variable GH_MIRROR_REPO is not set"; exit 1; }
           git init -q .
           export GIT_CONFIG_COUNT=1
           export GIT_CONFIG_KEY_0="http.$SERVER/.extraheader"
           export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'ci:%s' "$TOKEN" | base64 | tr -d '\n')"
           git fetch -q "$SERVER/${{ github.repository }}.git" refs/heads/main:refs/heads/main
-          git log -1 --format='Mirroring %h %s' main
+          git checkout -q main
+          git log -1 --format='To mirror: %h %s'
+
+      - name: Fetch GitHub's main
+        # Anonymous: the mirror is public. If GitHub has no main yet, the check reads all of history.
+        run: |
+          set -eu
+          rc=0
+          git ls-remote --exit-code "https://github.com/$GH_REPO.git" refs/heads/main >/dev/null || rc=$?
+          case $rc in
+            0) git fetch -q "https://github.com/$GH_REPO.git" refs/heads/main:refs/mirror/github
+               git log -1 --format='GitHub has: %h %s' refs/mirror/github ;;
+            2) echo "GitHub has no main yet: checking the whole history" ;;
+            *) echo "could not read https://github.com/$GH_REPO.git (exit $rc)"; exit 1 ;;
+          esac
+
+      - name: Check for internal information
+        env:
+          MIRROR_DENYLIST: ${{ secrets.MIRROR_DENYLIST }}
+          MIRROR_ALLOWED_EMAILS: ${{ vars.MIRROR_ALLOWED_EMAILS }}
+        run: |
+          set -eu
+          if git rev-parse -q --verify refs/mirror/github >/dev/null; then
+            python3 .forgejo/mirror_check.py main --base refs/mirror/github
+          else
+            python3 .forgejo/mirror_check.py main
+          fi
 
       - name: Push main to GitHub
-        # The GitHub credential is sent only to https://github.com/. How it gets here (fine-grained
-        # PAT, deploy key over SSH, GitHub App token) is still to be decided; this step assumes a
-        # token that GitHub accepts as the password of HTTPS basic auth.
+        # The deploy key exists only during this step, in a file only this user can read, and is
+        # removed when the step ends. GitHub's host key is pinned (from api.github.com/meta), so the
+        # push cannot be redirected to another server.
         env:
-          TOKEN: ${{ secrets.GH_MIRROR_TOKEN }}
-          REPO: ${{ vars.GH_MIRROR_REPO }}
+          DEPLOY_KEY: ${{ secrets.GH_MIRROR_DEPLOY_KEY }}
         run: |
-          test -n "$TOKEN" || { echo "secret GH_MIRROR_TOKEN is not set"; exit 1; }
-          test -n "$REPO" || { echo "variable GH_MIRROR_REPO is not set"; exit 1; }
-          export GIT_CONFIG_COUNT=1
-          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
-          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
-          git push "https://github.com/$REPO.git" refs/heads/main:refs/heads/main
+          set -eu
+          test -n "$DEPLOY_KEY" || { echo "secret GH_MIRROR_DEPLOY_KEY is not set"; exit 1; }
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          umask 077
+          printf '%s\n' "$DEPLOY_KEY" > "$dir/key"
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$dir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $dir/key -o IdentitiesOnly=yes -o IdentityAgent=none -o UserKnownHostsFile=$dir/known_hosts -o StrictHostKeyChecking=yes"
+          git push "git@github.com:$GH_REPO.git" refs/heads/main:refs/heads/main
