@@ -1,0 +1,54 @@
+name: mirror to GitHub
+# Pushes main to the public GitHub mirror after each push or merge to main. Only main is mirrored:
+# feature branches and tags stay on Forgejo.
+#
+# Setup (repository settings on Forgejo, nothing here names the GitHub account or repo):
+#   variable GH_MIRROR_REPO   owner/repo on GitHub, e.g. someone/vram_orchestrator
+#   secret   GH_MIRROR_TOKEN  a credential that can push to that one repo (see the push step)
+#
+# The push is a plain fast-forward, never --force: if GitHub's main has commits Forgejo does not,
+# the job fails rather than overwriting them.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+jobs:
+  mirror:
+    runs-on: docker
+    container:
+      image: alpine:latest
+    steps:
+      - name: Tools
+        run: apk add --no-cache git
+
+      - name: Fetch main from Forgejo
+        # Full history: GitHub refuses a push from a shallow clone when it lacks the older commits.
+        # The Forgejo token is sent only to the Forgejo server, through environment config, so it is
+        # neither on a command line nor written to .git/config.
+        env:
+          TOKEN: ${{ github.token }}
+          SERVER: ${{ github.server_url }}
+        run: |
+          git init -q .
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.$SERVER/.extraheader"
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'ci:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git fetch -q "$SERVER/${{ github.repository }}.git" refs/heads/main:refs/heads/main
+          git log -1 --format='Mirroring %h %s' main
+
+      - name: Push main to GitHub
+        # The GitHub credential is sent only to https://github.com/. How it gets here (fine-grained
+        # PAT, deploy key over SSH, GitHub App token) is still to be decided; this step assumes a
+        # token that GitHub accepts as the password of HTTPS basic auth.
+        env:
+          TOKEN: ${{ secrets.GH_MIRROR_TOKEN }}
+          REPO: ${{ vars.GH_MIRROR_REPO }}
+        run: |
+          test -n "$TOKEN" || { echo "secret GH_MIRROR_TOKEN is not set"; exit 1; }
+          test -n "$REPO" || { echo "variable GH_MIRROR_REPO is not set"; exit 1; }
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git push "https://github.com/$REPO.git" refs/heads/main:refs/heads/main
