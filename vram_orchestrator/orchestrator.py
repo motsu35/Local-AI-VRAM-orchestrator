@@ -31,6 +31,7 @@ from .proxy import ProxyManager, Route, RouteKind
 from .request_log import RequestLog
 from .scheduler import RESERVATION_TTL, Decision, Load, MiB, Scheduler, Unload
 from .timeline import TimelineRecorder
+from .updater import Updater
 from .watch import Changed, Watcher
 
 log = logging.getLogger(__name__)
@@ -93,6 +94,7 @@ class Orchestrator:
         self._gate: dict[str, str] = {}
         self._granted_at: dict[str, float] = {}
         self._was_loaded: dict[str, bool] = {}
+        self.updater = Updater(self)  # new versions of the orchestrator itself
         self.apply_config(config)
         # What each service is doing, ten times a second (Performance → Timeline).
         self.timeline = TimelineRecorder(self)
@@ -150,6 +152,7 @@ class Orchestrator:
                 }
             )
         self.proxy.sync([r for s in services for r in self._routes(s)])
+        self.updater.settings_changed()
         if getattr(self, "_watching", False):  # services (and so their folders) may have changed
             self.watcher.set_rules(self.watch_rules())
 
@@ -262,9 +265,12 @@ class Orchestrator:
         self.timeline.start()
         self.watcher.set_rules(self.watch_rules())
         self._watching = self.watcher.start()
+        self.updater.start()
 
-    def shutdown(self) -> None:
+    def shutdown(self, stop_services: bool = False) -> None:
+        """`stop_services`: stop them whatever the settings say (a restart for an update)."""
         self._stop.set()
+        self.updater.stop()
         if self._watching:
             self.watcher.stop()
             self._watching = False
@@ -273,7 +279,7 @@ class Orchestrator:
             adapter.close()
         self.gpu_counters.stop_helper()
         self.proxy.shutdown()
-        if self.config.general.stop_services_on_quit or self.headless:
+        if stop_services or self.config.general.stop_services_on_quit or self.headless:
             # Only the services this orchestrator started: one started elsewhere (by hand, by
             # another instance) is left alone, whatever listens on its port.
             flagged_up = any(p.cfg.switch_compositor and p.is_up() for p in self.procs.values())

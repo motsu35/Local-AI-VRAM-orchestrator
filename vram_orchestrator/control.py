@@ -90,6 +90,7 @@ def _register_defaults() -> None:
         processes,
         scheduler,
         timeline,
+        updater,
     )
     from .config import Config, GlobalConfig, ServiceConfig
     from .events import Event
@@ -103,7 +104,7 @@ def _register_defaults() -> None:
         completion.Entry, benchmark.Result,
         memory_report.UsageRow, memory_report.Resource, memory_report.WeightPlace, memory_report.WeightRow,
         memory_report.MemoryReport,
-        gpu_counters.CounterCapture, gpu_counters.Series,
+        gpu_counters.CounterCapture, gpu_counters.Series, updater.UpdateStatus,
         config_history.Change, estimate.Estimate, estimate.Figure, estimate.Finding,
         organize.Move, organize.ModelPlan, organize.OrganizePlan,
         model_manager.Check, model_manager.ConfigRow, model_manager.ModelRow, model_manager.Overview,
@@ -447,6 +448,7 @@ class ControlService:
             "counters": counters,
             "config": orch.config,
             "file_versions": dict(orch.file_versions),
+            "update": orch.updater.status,
         }
 
     # --- services (blocking: the GUI calls them from a background thread)
@@ -531,6 +533,30 @@ class ControlService:
             return [expand_text(str(text), Expansion(how)) for how, text in items]
         except (ValueError, TypeError) as e:
             raise RpcError(f"bad request: {e}") from None
+
+    # --- updates of the orchestrator (updater.py)
+
+    @api()
+    def update_in_use(self) -> list[str]:
+        """What restarting for an update would interrupt now."""
+        from .updater import in_use
+
+        return in_use(self.orch.status())
+
+    @api()
+    def update_apply(self, when: str) -> None:
+        """Apply the update found, and restart: updater.When. The client sees how it goes in the snapshot."""
+        from .updater import When
+
+        try:
+            self.orch.updater.apply(When(when))
+        except ValueError:
+            raise RpcError(f"bad request: {when!r}") from None
+
+    @api()
+    def update_cancel(self) -> None:
+        """Do not wait any longer to apply the update."""
+        self.orch.updater.cancel()
 
     # --- the worker itself
 

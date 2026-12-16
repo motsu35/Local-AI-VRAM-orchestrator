@@ -82,6 +82,31 @@ elsewhere is only picked up by its port, without any of that.
 Stability Matrix is not required. If you install and update the tools yourself, put them anywhere
 and change the paths in **Settings → Services** (or in `config.toml`).
 
+## Updating
+
+With **Settings → General → Automatically check for new updates** ticked (off by default; it then never
+looks), the orchestrator compares its folder with the main branch of the repository named below it, when
+it starts and every hour. If main has a commit your copy does not, a notification says so once, and a
+yellow banner with **Apply update** appears there. A copy that is ahead of main has nothing to get.
+
+**Apply update** pulls main and restarts the orchestrator; the services it started are shut down, and
+those set to start with it start again. If a request is running or a model is loaded, it asks first:
+
+- **Cancel update**
+- **Automatically restart when free**: once no request is running or waiting and the idle models have
+  unloaded. (A service that never unloads counts as free after five minutes without a request.) Nothing
+  is pulled before then, and the banner's button calls it off.
+- **Update now (yolo!)**
+
+Your copy is only ever fast-forwarded: with commits of its own that main lacks, or local edits to files
+the update changes, it is left as it is and the tab says why. New versions of the dependencies are
+installed with uv. If they cannot be, or the new version does not start, the old one is put back and
+goes on running.
+
+Applying an update runs what is in that repository, so only name one you trust. For a
+[headless](HEADLESS.md) orchestrator, this updates the copy on its machine; update the one on your
+desktop as well.
+
 ## Uninstalling
 
 ```bash

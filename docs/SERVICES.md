@@ -71,7 +71,8 @@ about a service that does not stop, the plugin API's port, the GPU, and the
 [versions of your model configs](MODELS.md#config-history) and how fast each ran. Below the second,
 **Tray icon** picks how this orchestrator looks in
 the tray: a chip (the default), a cloud, a server, a monitor or a ring, each filling up as the GPU's
-memory does. Running a local and a [remote](HEADLESS.md) orchestrator, give each its own.
+memory does. Running a local and a [remote](HEADLESS.md) orchestrator, give each its own. At the bottom
+edge, **Automatically check for new updates** (off by default): see [Updating](INSTALL.md#updating).
 
 A service that was already running when the orchestrator started (by hand, or by another
 program) shows as running, and the tray's **Stop** stops it. Quitting, and the idle stop of a

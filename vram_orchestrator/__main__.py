@@ -19,11 +19,12 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 from .background import background
-from .config import CONFIG_PATH, STATE_DIR, Config, ensure_files
+from .config import APP_DIR, CONFIG_PATH, STATE_DIR, Config, ensure_files
 
 log = logging.getLogger("vram_orchestrator")
 
@@ -129,23 +130,38 @@ def main(argv: list[str] | None = None) -> int:
     # as to a headless one on another machine.
     client = OrchestratorClient.in_process(control.ControlService(orch, headless=False))
     tray = Tray(app, client)
+    restart = threading.Event()
+    orch.updater.restart = restart.set
     orch.start()
     client.start()
 
-    # Let Python handle SIGINT/SIGTERM promptly while Qt's loop runs.
+    # Let Python handle SIGINT/SIGTERM promptly while Qt's loop runs, and notice a restart asked for on
+    # another thread (an update).
     from PySide6.QtCore import QTimer
 
     wake = QTimer()
-    wake.timeout.connect(lambda: None)
+    wake.timeout.connect(lambda: app.exit(0) if restart.is_set() else None)
     wake.start(500)
 
     code = app.exec()
     log.info("Shutting down")
     client.shutdown()
-    orch.shutdown()
+    orch.shutdown(stop_services=restart.is_set())
+    if restart.is_set():  # the services are gone before the new version looks for them
+        orch.wait_stopped(orch.config.general.stop_timeout)
     server.shutdown()
     teardown(app, tray, wake)
+    if restart.is_set():
+        start_again()
     return code
+
+
+def start_again(*args: str) -> None:
+    """Start the orchestrator anew in this process's place. The lock and the sockets close with it."""
+    log.info("Starting again")
+    logging.shutdown()
+    os.chdir(APP_DIR)  # where "-m vram_orchestrator" finds it
+    os.execv(sys.executable, [sys.executable, "-m", "vram_orchestrator", *args])
 
 
 def start_core(headless: bool):
@@ -168,8 +184,6 @@ def start_core(headless: bool):
 def main_headless() -> int:
     """The orchestrator without Qt: plugin API, control API on a Unix socket, services. Runs until
     SIGTERM / SIGINT; its services stop with it."""
-    import threading
-
     from . import control
 
     try:
@@ -198,6 +212,7 @@ def main_headless() -> int:
 
         background(run, name="worker-action")
 
+    orch.updater.restart = lambda: worker_action("restart")
     try:
         ctl = control.serve(control.ControlService(orch, headless=True, worker_action=worker_action))
     except (OSError, RuntimeError) as e:
@@ -216,8 +231,7 @@ def main_headless() -> int:
     orch.wait_stopped(orch.config.general.stop_timeout)
     server.shutdown()
     if restart.is_set():  # not under systemd: start again in this process's place
-        log.info("Starting again")
-        os.execv(sys.executable, [sys.executable, "-m", "vram_orchestrator", "--headless"])
+        start_again("--headless")
     return 0
 
 

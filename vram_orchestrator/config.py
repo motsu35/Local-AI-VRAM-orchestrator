@@ -22,6 +22,9 @@ LOG_DIR = STATE_DIR / "logs"
 LLAMA_PRESETS_PATH = CONFIG_PATH.parent / "llama-presets.ini"
 STRATA_PRESETS_PATH = CONFIG_PATH.parent / "strata-presets.ini"
 
+# Where updates of the orchestrator itself come from (updater.py), unless the config names another.
+DEFAULT_UPDATE_URL = "https://github.com/motsu35/Local-AI-VRAM-orchestrator.git"
+
 # This machine's files, and the examples a fresh install starts from (they are in git; the
 # files themselves are not).
 EXAMPLES = {
@@ -264,6 +267,9 @@ class GlobalConfig:
     # tokens of context than this say little about the config, and do not count.
     track_performance: bool = True
     track_performance_min_context: int = 10_000
+    # Look for a new version in this git repository's main branch, at the start and every hour.
+    check_updates: bool = False
+    update_url: str = DEFAULT_UPDATE_URL
     # The tray icon's look (tray.ICON_STYLES); a different one per machine tells their icons apart.
     tray_icon: str = "chip"
 

@@ -376,7 +376,7 @@ def test_general_tracking_settings(qapp, monkeypatch):
     from vram_orchestrator.general_tab import GeneralTab
 
     cleared, asked, said = [], [], []
-    tab = GeneralTab(GlobalConfig(), True, True, lambda feature: True, lambda: cleared.append(1) or 3)
+    tab = GeneralTab(GlobalConfig(), True, True, lambda feature: True, fake_view(clear_config_history=lambda: cleared.append(1) or 3))
     try:
         nested = (tab.track_max, tab.clear_history, tab.track_speed, tab.track_context)
         assert tab.track.isChecked() and tab.track_max.value() == 50 and all(w.isEnabled() for w in nested)
@@ -385,7 +385,7 @@ def test_general_tracking_settings(qapp, monkeypatch):
         tab.track.setChecked(False)
         assert not any(w.isEnabled() for w in nested)
         tab.track.setChecked(True)
-        form, role = tab.layout(), QFormLayout.ItemRole  # between two lines, right above the tray icon
+        form, role = tab.form, QFormLayout.ItemRole  # between two lines, right above the tray icon
         rows = [form.itemAt(i, role.SpanningRole) or form.itemAt(i, role.FieldRole) for i in range(form.rowCount())]
         lines = [i for i, r in enumerate(rows) if isinstance(r.widget(), QFrame) and r.widget().frameShape() == QFrame.HLine]
         assert rows[lines[0] + 1].widget() is tab.track and rows[lines[1] + 1].widget() is tab.tray_icon

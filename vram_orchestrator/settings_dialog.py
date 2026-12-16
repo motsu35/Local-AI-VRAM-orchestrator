@@ -51,7 +51,7 @@ class SettingsDialog(QDialog):
 
         tabs = QTabWidget()
         self.general = GeneralTab(self.config.general, self.local, self.desktop, self._offers,
-                                  orch.clear_config_history if orch is not None else None)
+                                  orch, lambda: self.has_changes())
         tabs.addTab(self.general, "General")
         self.services = ServicesTab(self.config, self._expand, self._offers, self.desktop, orch)
         tabs.addTab(self.services, "Services")
@@ -171,6 +171,12 @@ class SettingsDialog(QDialog):
 
     def _benchmarking(self) -> list:
         return [t for t in (self.llama_page, self.strata_page) if t is not None and t.benchmark_running()]
+
+    def leave(self) -> None:
+        """Close without a question: the app is quitting."""
+        for tab in self._benchmarking():
+            tab.stop_benchmark()
+        super().done(QDialog.Rejected)
 
     def done(self, result: int) -> None:
         """Closing Settings ends a running benchmark (it puts its result in a tab that goes away)."""
