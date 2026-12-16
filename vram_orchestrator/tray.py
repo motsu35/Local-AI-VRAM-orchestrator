@@ -4,34 +4,25 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 
 import shiboken6
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl
-from PySide6.QtGui import (
-    QAction,
-    QColor,
-    QDesktopServices,
-    QIcon,
-    QPainter,
-    QPainterPath,
-    QPen,
-    QPixmap,
-    QTransform,
-)
+from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import apps
 from .client import OrchestratorClient
 from .config import ROUTER_KINDS
-from .events import EventLevel
-from .form_tools import SAVED_COLOR
 from .perf import format_live
 from .processes import ProcState
 from .settings_dialog import SettingsDialog
+from .tray_icons import draw_icon, toast_icon, update_icon
 
 log = logging.getLogger(__name__)
 
 GB = 1024**3
+TOAST_MS = 8000  # how long a notification shows
 SHOW_VRAM_FROM = 50 * 1024**2  # below this a service shows no VRAM figure
 # The speed line under a working service: indented, an arrow instead of the state dot, and
 # disabled (drawn grey, not clickable), so it reads as a detail of the service above it rather
@@ -61,152 +52,33 @@ def _vram_text(s: dict) -> str:
     return _gb(usage) if s.get("loaded") else f"{_gb(usage)}, no model"
 
 
-# Tray icon styles (Settings → General → Tray icon): each one fills as the card's VRAM does. A
-# different one per machine tells a local and a remote orchestrator's icons apart.
-ICON_STYLES = {
-    "chip": "Chip (default)",
-    "cloud": "Cloud",
-    "server": "Server",
-    "monitor": "Monitor",
-    "ring": "Ring",
-}
-BODY = QColor("#2b2f36")
-TRACK = QColor("#4a5160")
+class UpdateBlink:
+    """Shows `shown(True)` for SHOW_MS every SHOW_MS + REST_MS while an update is waiting (set(True)). It rests
+    first: the notification about the update shows the same icon for TOAST_MS."""
 
+    SHOW_MS = 1000
+    REST_MS = 9000
 
-def _accent(waiting: bool, loaded: bool) -> QColor:
-    """Amber while a request waits for memory, green with a model loaded, grey otherwise."""
-    return QColor("#e0a030") if waiting else QColor("#8fd16a") if loaded else QColor("#9aa3b2")
+    def __init__(self, shown: Callable[[bool], None]):
+        self.on = False  # the update icon is showing now
+        self._shown = shown
+        self._timer = QTimer()
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._turn)
 
+    def set(self, waiting: bool) -> None:
+        if waiting and not self._timer.isActive():
+            self._timer.start(self.REST_MS)
+        elif not waiting and self._timer.isActive():
+            self._timer.stop()
+            if self.on:
+                self.on = False
+                self._shown(False)
 
-def _fill(p: QPainter, shape: QPainterPath, used: float, accent: QColor) -> None:
-    """`shape` in the track colour, filled with the accent from the bottom up to `used`."""
-    p.setBrush(TRACK)
-    p.drawPath(shape)
-    box = shape.boundingRect()
-    level = QRectF(box.left(), box.bottom() - box.height() * used, box.width(), box.height() * used)
-    p.save()
-    p.setClipPath(shape)
-    p.fillRect(level, accent)
-    p.restore()
-
-
-def _chip(p: QPainter, used: float, accent: QColor) -> None:
-    p.setBrush(BODY)
-    p.drawRoundedRect(QRectF(6, 6, 52, 52), 8, 8)
-    p.setBrush(accent)
-    for i in (16, 28, 40):  # pins
-        p.drawRect(QRectF(i, 0, 6, 6))
-        p.drawRect(QRectF(i, 58, 6, 6))
-    gauge = QPainterPath()
-    gauge.addRoundedRect(QRectF(14, 14, 36, 36), 4, 4)
-    _fill(p, gauge, used, accent)
-
-
-def _cloud_path(scale: float = 1.0) -> QPainterPath:
-    path = QPainterPath()
-    path.setFillRule(Qt.WindingFill)
-    for x, y, r in ((22, 34, 13), (36, 25, 16), (48, 36, 11)):
-        path.addEllipse(QPointF(x, y), r, r)
-    path.addRoundedRect(QRectF(9, 34, 50, 17), 8.5, 8.5)
-    path = path.simplified()
-    if scale != 1.0:
-        c = path.boundingRect().center()
-        path = QTransform().translate(c.x(), c.y()).scale(scale, scale).translate(-c.x(), -c.y()).map(path)
-    return path
-
-
-def _cloud(p: QPainter, used: float, accent: QColor) -> None:
-    p.setBrush(BODY)
-    p.drawPath(_cloud_path(1.12))
-    _fill(p, _cloud_path(0.86), used, accent)
-
-
-def _server(p: QPainter, used: float, accent: QColor) -> None:
-    p.setBrush(BODY)
-    p.drawRoundedRect(QRectF(8, 4, 48, 56), 6, 6)
-    bays = QPainterPath()
-    for i in range(3):  # three drive bays fill from the bottom one up
-        bays.addRoundedRect(QRectF(14, 10 + i * 16, 36, 12), 3, 3)
-    _fill(p, bays, used, accent)
-    p.setBrush(BODY)
-    for i in range(3):  # status lights
-        p.drawEllipse(QPointF(44, 16 + i * 16), 2.5, 2.5)
-
-
-def _monitor(p: QPainter, used: float, accent: QColor) -> None:
-    p.setBrush(BODY)
-    p.drawRoundedRect(QRectF(2, 6, 60, 42), 6, 6)
-    p.drawRect(QRectF(27, 48, 10, 8))  # neck
-    p.drawRoundedRect(QRectF(16, 54, 32, 6), 3, 3)  # stand
-    screen = QPainterPath()
-    screen.addRoundedRect(QRectF(8, 12, 48, 30), 3, 3)
-    _fill(p, screen, used, accent)
-
-
-def _ring(p: QPainter, used: float, accent: QColor) -> None:
-    p.setBrush(BODY)
-    p.drawEllipse(QRectF(2, 2, 60, 60))
-    box = QRectF(11, 11, 42, 42)
-    pen = QPen(TRACK, 9, Qt.SolidLine, Qt.FlatCap)
-    p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
-    p.drawEllipse(box)
-    if used > 0:
-        pen.setColor(accent)
-        pen.setCapStyle(Qt.RoundCap if used < 1 else Qt.FlatCap)
-        p.setPen(pen)
-        p.drawArc(box, 90 * 16, -int(360 * 16 * used))  # clockwise from the top
-    p.setPen(Qt.NoPen)
-    p.setBrush(accent)
-    p.drawEllipse(QPointF(32, 32), 5, 5)
-
-
-_DRAW = {"chip": _chip, "cloud": _cloud, "server": _server, "monitor": _monitor, "ring": _ring}
-
-
-SUCCESS_GREEN = SAVED_COLOR
-_CHECK: list[QIcon] = []  # drawn once, when first needed (a QApplication must exist)
-
-
-def check_icon() -> QIcon:
-    """A green circle with a white check: a notification that something went well."""
-    if not _CHECK:
-        pm = QPixmap(64, 64)
-        pm.fill(Qt.transparent)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(SUCCESS_GREEN))
-        p.drawEllipse(QRectF(4, 4, 56, 56))
-        pen = QPen(QColor("white"), 7)
-        pen.setCapStyle(Qt.RoundCap)
-        pen.setJoinStyle(Qt.RoundJoin)
-        p.setPen(pen)
-        p.drawPolyline([QPointF(19, 33), QPointF(28, 42), QPointF(45, 23)])
-        p.end()
-        _CHECK.append(QIcon(pm))
-    return _CHECK[0]
-
-
-def toast_icon(level: EventLevel) -> QIcon | QSystemTrayIcon.MessageIcon:
-    """The icon a notification of `level` shows with."""
-    if level == EventLevel.SUCCESS:
-        return check_icon()
-    return {EventLevel.ERROR: QSystemTrayIcon.Critical, EventLevel.WARNING: QSystemTrayIcon.Warning}.get(
-        level, QSystemTrayIcon.Information)
-
-
-def draw_icon(used_fraction: float, waiting: bool, loaded: bool, style: str = "chip") -> QIcon:
-    size = 64
-    pix = QPixmap(size, size)
-    pix.fill(Qt.transparent)
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setPen(Qt.NoPen)
-    _DRAW.get(style, _chip)(p, max(0.0, min(1.0, used_fraction)), _accent(waiting, loaded))
-    p.end()
-    return QIcon(pix)
+    def _turn(self) -> None:
+        self.on = not self.on
+        self._timer.start(self.SHOW_MS if self.on else self.REST_MS)
+        self._shown(self.on)
 
 
 class Tray:
@@ -226,6 +98,8 @@ class Tray:
         self.icon.activated.connect(self._activated)
         self._signature = None
         self._settings: SettingsDialog | None = None
+        self._usage_icon = QIcon()  # the one that shows the VRAM in use
+        self._blink = UpdateBlink(lambda _on: self._show_icon())
         self.refresh()
         self.icon.show()
 
@@ -244,11 +118,13 @@ class Tray:
         if self._settings is None:  # follow the config (it may change on disk, or remotely)
             self.config = self.orch.config
         style = self.config.general.tray_icon
-        self.icon.setIcon(draw_icon(used / gpu["total"] if gpu["total"] else 0, waiting, loaded, style))
+        self._usage_icon = draw_icon(used / gpu["total"] if gpu["total"] else 0, waiting, loaded, style)
+        self._blink.set(self.orch.update.available)
+        self._show_icon()
         self.icon.setToolTip(self._tooltip(status))
 
         for event in self.orch.drain_events():
-            self.icon.showMessage("VRAM Orchestrator", event.message, toast_icon(event.level), 8000)
+            self.icon.showMessage("VRAM Orchestrator", event.message, toast_icon(event.level), TOAST_MS)
 
         # Rebuild the menu when something visible changed (the exported DBus menu updates live).
         signature = json.dumps(
@@ -271,6 +147,9 @@ class Tray:
                 text = self._speed_text(s)
                 if act is not None and text and shiboken6.isValid(act) and act.text() != SPEED_PREFIX + text:
                     act.setText(SPEED_PREFIX + text)
+
+    def _show_icon(self) -> None:
+        self.icon.setIcon(update_icon() if self._blink.on else self._usage_icon)
 
     def _speed_text(self, s: dict) -> str:
         live = s.get("live")

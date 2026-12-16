@@ -521,7 +521,7 @@ def test_each_level_has_its_toast_icon(qapp):
     from PySide6.QtWidgets import QSystemTrayIcon
 
     from vram_orchestrator.events import EventLevel
-    from vram_orchestrator.tray import check_icon, toast_icon
+    from vram_orchestrator.tray_icons import check_icon, toast_icon
 
     assert toast_icon(EventLevel.ERROR) == QSystemTrayIcon.Critical
     assert toast_icon(EventLevel.WARNING) == QSystemTrayIcon.Warning

@@ -86,7 +86,8 @@ and change the paths in **Settings → Services** (or in `config.toml`).
 
 With **Settings → General → Automatically check for new updates** ticked (off by default; it then never
 looks), the orchestrator compares its folder with the main branch of the repository named below it, when
-it starts and every hour. If main has a commit your copy does not, a notification says so once, and a
+it starts and every hour. If main has a commit your copy does not, a notification says so once, the tray icon
+turns into the blue update icon for a second every ten seconds, and a
 yellow banner with **Apply update** appears there. A copy that is ahead of main has nothing to get.
 
 **Apply update** pulls main and restarts the orchestrator; the services it started are shut down, and

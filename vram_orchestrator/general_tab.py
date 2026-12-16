@@ -28,6 +28,7 @@ from . import desktop as desktop_files
 from .config import GlobalConfig
 from .control import Feature, RpcError
 from .form_tools import TokenSpin, desktop_only, keep_wheel_for_scrolling, spin
+from .tray_icons import ICON_STYLES, draw_icon
 from .update_section import UpdateSection
 
 CUSTOM = "custom"  # GlobalConfig.log_viewer: the command in log_viewer_command
@@ -204,8 +205,6 @@ class GeneralTab(QWidget):
 
         # Below a line: how this machine's orchestrator looks in the tray.
         form.addRow(_line())
-        from .tray import ICON_STYLES, draw_icon
-
         self.tray_icon = QComboBox()
         self.tray_icon.setIconSize(QSize(24, 24))
         for style, label in ICON_STYLES.items():
