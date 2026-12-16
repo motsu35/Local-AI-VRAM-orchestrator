@@ -1,6 +1,6 @@
 """What the presets tabs read and write, apart from the widgets: the files, the tools' --help,
 the running services, benchmarks. A store runs in the orchestrator, where the files are; the GUI
-calls it over the control API (client.Store), on a desktop as for a headless orchestrator on
+calls it over the control API (client.remote_store), on a desktop as for a headless orchestrator on
 another machine, so every call takes and returns plain data.
 
 - LlamaStore: llama-server's --models-preset file and --models-dir.
@@ -21,7 +21,7 @@ from . import presets as P
 from . import strata_presets as S
 from .background import background
 from .config import ServiceKind
-from .control import RpcError
+from .control import CALL_TIMEOUT, RpcError
 
 log = logging.getLogger(__name__)
 
@@ -40,11 +40,11 @@ class StoreError(RpcError):
 
 class Store:
     kind = ""
-    # The calls a remote GUI may make (control.ControlService checks them).
-    REMOTE = frozenset({
+    # The calls a remote GUI may make (control.ControlService checks them), and how long it waits for each.
+    REMOTE = dict.fromkeys((
         "load", "installed", "model_files", "write", "remove", "remove_question", "completions",
         "key_data", "preview_extra", "undocumented", "bench_start", "bench_state", "bench_stop", "bench_forget",
-    })
+    ), CALL_TIMEOUT)
 
     def __init__(self, config, orch=None):
         self.orch = orch
@@ -446,6 +446,6 @@ def make_stores(config, orch) -> dict[str, Store]:
 
 
 def store_for(kind: str, config, orch):
-    """The store a tab uses: the orchestrator's, over the control API (client.Store); with no
+    """The store a tab uses: the orchestrator's, over the control API (client.remote_store); with no
     orchestrator (tests of the tab alone), one on the files directly."""
     return orch.store(kind) if orch is not None else STORES[kind](config, None)

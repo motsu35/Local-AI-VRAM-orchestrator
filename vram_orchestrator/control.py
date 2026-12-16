@@ -320,15 +320,19 @@ class ControlService:
         self.instance = uuid.uuid4().hex
 
     def dispatch(self, method: str, args: list):
-        if method.startswith("store."):
-            _, kind, name = method.split(".", 2)
-            store = self.stores().get(kind)
-            if store is None or name.startswith("_") or name not in type(store).REMOTE:
+        if method.count(".") == 2:  # <family>.<kind>.<call>: one of the objects kept per tool
+            family, kind, name = method.split(".")
+            target = self._family(family).get(kind)
+            if target is None or name.startswith("_") or name not in type(target).REMOTE:
                 raise RpcError(f"no such call: {method}")
-            return getattr(store, name)(*args)
+            return getattr(target, name)(*args)
         if method not in CALLS:
             raise RpcError(f"no such call: {method}")
         return getattr(self, method)(*args)
+
+    def _family(self, family: str) -> dict:
+        """The objects whose calls (their REMOTE) clients reach as <family>.<kind>.<call>."""
+        return self.stores() if family == "store" else {}
 
     def stores(self) -> dict:
         if self._stores is None:

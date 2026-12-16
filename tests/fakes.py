@@ -14,7 +14,7 @@ import time
 from types import SimpleNamespace
 
 from vram_orchestrator import control
-from vram_orchestrator.client import InProcess, Store, View
+from vram_orchestrator.client import InProcess, Remote, View, remote_store
 from vram_orchestrator.config import Config
 from vram_orchestrator.control import Feature
 from vram_orchestrator.timeline import Limits
@@ -74,7 +74,7 @@ def _not_in_test(name: str):
 
 
 class _Caller:
-    """What client.Store needs of a client: call(), here through the codec to a ControlService."""
+    """What client.Remote needs of a client: call(), here through the codec to a ControlService."""
 
     def __init__(self, server_orch):
         self.service = control.ControlService(server_orch, headless=False)
@@ -89,8 +89,8 @@ def view_stores(server_orch):
     what else the store uses: .adapters, .procs, ...), over the control API in this process."""
     caller = _Caller(server_orch)
 
-    def store(kind: str) -> Store:
-        return Store(caller, kind)
+    def store(kind: str) -> Remote:
+        return remote_store(caller, kind)
 
     store.server_stores = caller.service.stores  # the real stores behind the API, for tests to look into
     return store

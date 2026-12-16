@@ -265,26 +265,36 @@ class CountersView:
         self._client.in_background("counters_set_auto", bool(on))
 
 
-class Store:
-    """A presets store in the orchestrator: each call goes over the control API."""
+class Remote:
+    """An object the orchestrator keeps per tool (a presets store, ...): each of its calls (`calls`:
+    name -> seconds to wait) goes over the control API as <family>.<kind>.<call>. A refusal, or a lost
+    connection, is a StoreError."""
 
-    def __init__(self, client: OrchestratorClient, kind: str):
+    def __init__(self, client: OrchestratorClient, family: str, kind: str, calls: dict[str, float]):
         self._client = client
-        self._kind = kind
+        self._prefix = f"{family}.{kind}"
+        self._calls = calls
 
     def __getattr__(self, name: str):
-        from .presets_store import STORES, StoreError
+        from .presets_store import StoreError
 
-        if name.startswith("_") or name not in STORES[self._kind].REMOTE:
+        if name.startswith("_") or name not in self._calls:
             raise AttributeError(name)
 
         def call(*args):
             try:
-                return self._client.call(f"store.{self._kind}.{name}", *args)
+                return self._client.call(f"{self._prefix}.{name}", *args, timeout=self._calls[name])
             except (RpcError, ConnectionError) as e:
                 raise StoreError(str(e)) from None
 
         return call
+
+
+def remote_store(client: OrchestratorClient, kind: str) -> Remote:
+    """The presets store for `kind` in the orchestrator `client` reaches (presets_store.Store)."""
+    from .presets_store import STORES
+
+    return Remote(client, "store", kind, STORES[kind].REMOTE)
 
 
 # ----- the client ----------------------------------------------------------------------------------
@@ -315,7 +325,7 @@ class View(Protocol):
     def status(self) -> dict: ...
     def drain_events(self) -> list: ...
     def service_configs(self) -> list[ServiceConfig]: ...
-    def store(self, kind: str) -> Store: ...
+    def store(self, kind: str) -> Remote: ...
     def apply_config(self, config: Config) -> None: ...
     def rss(self, pids) -> int: ...
     def log_file(self, sid: str) -> Path: ...
@@ -505,8 +515,8 @@ class OrchestratorClient:
                 return self._rss.get(sid, 0)
         return 0
 
-    def store(self, kind: str) -> Store:
-        return Store(self, kind)
+    def store(self, kind: str) -> Remote:
+        return remote_store(self, kind)
 
     def apply_config(self, config: Config) -> None:
         """Save and apply a changed config (Settings → OK)."""

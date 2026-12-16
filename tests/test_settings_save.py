@@ -40,10 +40,10 @@ def test_close_until_something_changes_and_save_keeps_the_dialog_open(dialog):
     d, _ = dialog(Config(services=[llama()]), apply_config=applied.append)
     assert d.close_button.text() == "Close" and d.saved_note.text() == ""
 
-    d.margin.setValue(d.margin.value() + 1)
+    d.general.margin.setValue(d.general.margin.value() + 1)
     d._update_changed()
     assert d.close_button.text() == "Cancel"
-    d.margin.setValue(d.margin.value() - 1)  # back as it was: nothing to lose
+    d.general.margin.setValue(d.general.margin.value() - 1)  # back as it was: nothing to lose
     d._update_changed()
     assert d.close_button.text() == "Close"
 
@@ -66,7 +66,7 @@ def test_a_save_the_orchestrator_refuses_is_said_and_stays_unsaved(dialog):
         raise RpcError("lost the connection")
 
     d, _ = dialog(Config(services=[llama()]), apply_config=refuse)
-    d.margin.setValue(d.margin.value() + 1)
+    d.general.margin.setValue(d.general.margin.value() + 1)
     assert not d._save()
     assert "not saved: lost the connection" in d.saved_note.text() and ERROR_COLOR in d.saved_note.text()
     d._update_changed()
@@ -170,7 +170,7 @@ def test_presets_tabs_follow_the_services_once_saved(qapp, tmp_path):
         old = d.presets_tab
         assert old.path == str(first) and d.strata_tab is None
 
-        d.margin.setValue(d.margin.value() + 1)  # not the services: the presets tabs stay as they are
+        d.general.margin.setValue(d.general.margin.value() + 1)  # not the services: the presets tabs stay as they are
         assert d._save() and d.presets_tab is old
 
         d.tabs.setCurrentWidget(d.services)

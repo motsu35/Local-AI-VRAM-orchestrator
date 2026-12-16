@@ -334,10 +334,11 @@ def test_settings_gray_out_what_is_for_the_desktop(server, qapp):
     d = SettingsDialog(ro.config, ro)
     try:
         assert d.windowTitle().endswith("— me@vm")
-        for box in (d.login, d.stop_on_quit, d.auto_compositor, d.compositor_exit, d.services.f_compositor):
+        for box in (d.general.login, d.general.stop_on_quit, d.general.auto_compositor, d.general.compositor_exit,
+                    d.services.f_compositor):
             assert not box.isEnabled() and box.toolTip().startswith(DESKTOP_ONLY), box.text()
-        assert d.speed_seconds.isEnabled() and d.margin.isEnabled()
-        assert d.presets_tab.store.__class__.__name__ == "Store"  # over the control API
+        assert d.general.speed_seconds.isEnabled() and d.general.margin.isEnabled()
+        assert d.presets_tab.store.__class__.__name__ == "Remote"  # over the control API
     finally:
         d.reject()
         shiboken6.delete(d)  # as the tray does: left to exit, PySide deletes it out of order
