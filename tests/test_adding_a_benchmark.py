@@ -120,11 +120,11 @@ def test_the_guides_name_what_exists(guide):
     text = guide.read_text()
     links = re.findall(r"\]\((?!http|#)([^)#]+)", text)
     paths = [p for p in re.findall(r"`([\w./-]+(?:\.(?:py|md|cu)|/))`", text)
-             if not p.startswith(("my_", "...")) and "<" not in p]
+             if not p.startswith(("my_", "...", "state/"))]  # state/: made when the orchestrator runs
     places = (guide.parent, ROOT, FOLDER, FOLDER.parent, FOLDER / "framework")
     assert paths
     assert [p for p in links if not (guide.parent / p).exists()] == []
-    made = {"state/", "answers.md", "result.md", "serve/server.py"}  # by the orchestrator, by a run; PolyStrata's
+    made = {"answers.md", "result.md", "serve/server.py"}  # by a run; PolyStrata's
     assert [p for p in paths if p not in made and not any((at / p).exists() for at in places)] == []
 
 
