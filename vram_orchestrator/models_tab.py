@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 from . import status_dots
 from .config import Config, ServiceConfig
 from .config_view import ConfigView
-from .form_tools import ERROR_COLOR, SAVED_COLOR, rich_label
+from .form_tools import ERROR_COLOR, SAVED_COLOR, name_and_path, rich_label
 from .gui_calls import Calls
 from .model_dialogs import CompareDialog, NewConfigDialog, OrganizeDialog
 from .model_info import size
@@ -359,13 +359,13 @@ class ModelManagementTab(QWidget):
         row = item.data(0, ROW) if item is not None else None
         if isinstance(row, ConfigRow) and row.disabled:
             self.disabled_text.setText(
-                f"<b>{html.escape(row.name)}</b><br><br>This config has been disabled since {row.disabled}. Its tool does "
+                f"{name_and_path(row.name, row.file)}<br><br>This config has been disabled since {row.disabled}. Its tool does "
                 "not see it, and it is not in the Presets tab. Its settings and its history are kept.")
             self.pages.setCurrentWidget(self.disabled_page)
         elif name := self.current_config():
             if self.pages.currentWidget() is not self.config_view or self.config_view.property("config") != name:
                 self.config_view.setProperty("config", name)
-                self.config_view.waiting(name)
+                self.config_view.waiting(name, row.file)
             self.pages.setCurrentWidget(self.config_view)
             self._load_details()
         elif (model := self.current_model()) is not None:

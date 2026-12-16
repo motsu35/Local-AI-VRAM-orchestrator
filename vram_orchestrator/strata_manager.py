@@ -91,10 +91,13 @@ class StrataManager(ModelManager):
                 bases[parent] += count
         return bases.most_common(1)[0][0] if bases else None
 
+    def file_of(self, name: str) -> str:
+        return str(self._path(name))
+
     def config_row(self, name: str) -> ConfigRow:
         paths = self.store.profiles.get(name, [])
         path = self._path(name)
-        row = ConfigRow(name, Check(Status.OK, "every file it names is there"), str(path))
+        row = ConfigRow(name, Check(Status.OK, "every file it names is there"), self.file_of(name))
         missing = self._missing(path)
         if missing:
             row.check = Check(Status.BAD, f"it names files that are not there: {', '.join(missing)}")

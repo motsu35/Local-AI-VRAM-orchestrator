@@ -126,6 +126,35 @@ def test_organizing_asks_first_and_the_editor_follows(opened, poly, qapp, monkey
     assert (poly.models / "m" / "Q8_0" / "m-Q8_0.gguf").exists() and "1 model moved, 1 config updated" in tab.note.text()
 
 
+def test_the_organize_dialog_is_as_large_as_what_it_says(qapp, tmp_path):
+    from vram_orchestrator.organize import ModelPlan, Move, OrganizePlan
+
+    move = Move(tmp_path / "a", tmp_path / "b" / "a", "weights")
+    dialogs = [model_dialogs.OrganizeDialog(OrganizePlan(tmp_path, models, 8, notes), "its place") for models, notes in (
+        ([], []), ([], ["A model: left where it is, for a reason that takes a line or two to tell the user about."]),
+        ([ModelPlan("k", "A", "Q8_0", [move])], []))]
+    try:
+        for d in dialogs:
+            d.show()
+        qapp.processEvents()
+        nothing, with_a_note, work = dialogs
+        assert nothing.width() <= 520 and nothing.height() < 160
+        assert nothing.height() < with_a_note.height() < 260
+        assert work.width() >= 1000
+    finally:
+        for d in dialogs:
+            shiboken6.delete(d)
+
+
+def test_a_config_s_file_is_under_its_name(opened, poly, qapp):
+    page = opened(StrataPage, poly.config("m"))
+    tab = page.models
+    tab.find("m")
+    settle(tab, qapp)
+    title = tab.config_view.title
+    assert title.text() == f"<b>m</b><br><small>{poly.root / 'strata-m.json'}</small>" and title.wordWrap()
+
+
 def test_unsaved_edits_are_asked_about_before_a_change(opened, poly, qapp, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 

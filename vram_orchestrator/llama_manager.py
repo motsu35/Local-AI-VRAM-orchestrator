@@ -78,6 +78,9 @@ class LlamaManager(ModelManager):
     def default_folder(self) -> Path | None:
         return P.models_dir(self.svc)
 
+    def file_of(self, name: str) -> str:
+        return str(self.store.path)
+
     def config_row(self, name: str) -> ConfigRow:
         body = self._sections().get(name, "")
         opts = normal(P.options(body))
@@ -88,7 +91,7 @@ class LlamaManager(ModelManager):
             check = Check(Status.WARN, "no model in --models-dir has this name")
         else:
             check = Check(Status.OK, "its model is there")
-        return ConfigRow(name, check, str(self.store.path))
+        return ConfigRow(name, check, self.file_of(name))
 
     def no_config(self, model: FoundModel) -> Check:
         if not self._router_name(model):

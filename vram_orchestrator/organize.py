@@ -13,7 +13,9 @@ the moves of a plan the user confirmed. What it may touch is kept narrow on purp
 Where a model goes (Layout):
 
     StrataLayout    <base>/<model>/<QUANT>/<weights>, with what its quantisations share in <model>/: the
-                    vision projector, drafts, and Strata's packs (strata/packs/<QUANT>/)
+                    vision projector, drafts, and Strata's packs (strata/packs/<QUANT>/). A model's folder
+                    that has the quantisation in its name loses it (_home_moves), so the quantisations
+                    of a model come together.
     LlamaLayout     <base>/<model>/<weights, vision projector, draft>: llama-server's --models-dir looks
                     one folder deep, and takes each folder as one model named after it
 """
@@ -29,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from .model_folder import STRATA_EXTRAS, Found, FoundModel, stem_of
+from .model_folder import STRATA_EXTRAS, Found, FoundModel, drop_quant, stem_of
 
 log = logging.getLogger(__name__)
 
@@ -135,17 +137,38 @@ class Layout:
         """The names its tool knows the model by that change with the move: before -> after."""
         return {}
 
+    def renamed_homes(self, found: Found) -> dict[Path, Path]:
+        """The models' folders that get another name, with everything in them: now -> then."""
+        return {}
+
 
 class StrataLayout(Layout):
+    def renamed_homes(self, found: Found) -> dict[Path, Path]:
+        out = {}
+        for home in dict.fromkeys(m.home for m in found.models if m.home is not None and m.home.parent == found.base):
+            models = [m for m in found.models if m.home == home]
+            quants = [m.quant if m.path.parent == home else m.path.parent.name for m in models]
+            if home.is_symlink() or not all(quants) or any(m.native for m in models):
+                continue
+            name = home.name
+            for quant in quants:
+                name = drop_quant(name, quant)
+            if name != home.name:
+                out[home] = _same_folder(found.base, name)
+        return out
+
     def place(self, found: Found, model: FoundModel) -> Place | str:
         if model.native:
             return "in Strata's own format: its setup expects all the parts side by side"
         home = model.home or _same_folder(found.base, model.name)
         if home.parent != found.base:  # <base>/<owner>/<model>/file, as some downloaders arrange it
             home = _same_folder(found.base, home.name)
-        if model.home == home and model.path.parent != home:
-            weights = model.path.parent  # already in a folder of its own inside the model's
+        new = self.renamed_homes(found).get(home, home)
+        if model.home == home and model.path.parent != home:  # already in a folder of its own inside the model's
+            weights = model.path.parent if new == home else _same_folder(new, model.path.parent.name)
+            home = new
         elif model.quant:
+            home = new
             weights = _same_folder(home, model.quant)
         else:
             return "neither its name nor its header says which quantisation it is"
@@ -203,16 +226,74 @@ def _device(path: Path) -> int | None:
 def _move_problem(move: Move, targets: dict[Path, str]) -> str:
     if move.src.is_symlink():
         return f"{move.src.name} is a link to another place"
-    if os.path.lexists(move.dst):
-        return f"{move.dst} exists already"
-    if move.dst in targets:
-        return f"{targets[move.dst]} goes to {move.dst} too"
+    if taken := _taken(move.dst, targets):
+        return taken
     if _device(move.src) != _device(move.dst.parent):
         return f"{move.src.name} is on another drive (files are renamed, never copied)"
     blocked = next((p for p in (move.dst.parent, *move.dst.parent.parents) if p.exists()), None)
     if blocked is not None and not blocked.is_dir():
         return f"{blocked} is a file"
     return ""
+
+
+def _taken(dst: Path, targets: dict[Path, str]) -> str:
+    """What is at `dst`, or goes there ("": nothing)."""
+    if os.path.lexists(dst):
+        return f"{dst} exists already"
+    return f"{targets[dst]} goes to {dst} too" if dst in targets else ""
+
+
+def _shared_move(src: Path, place: Place, what: str, targets: dict[Path, str]) -> Move | None:
+    """A vision projector or draft goes to the model's folder; when another quantisation's of the same name
+    is there, it stays with, or goes to, its own weights (None: nothing to move)."""
+    if src.parent == place.shared:
+        return None
+    if place.weights != place.shared and _taken(place.shared / src.name, targets):
+        return None if src.parent == place.weights else Move(src, place.weights / src.name, what)
+    return Move(src, place.shared / src.name, what)
+
+
+def _entries(folder: Path) -> list[Path]:
+    return sorted(folder.iterdir()) if folder.is_dir() and not folder.is_symlink() else []
+
+
+def _home_moves(old: Path, models: list[tuple[FoundModel, Place]], targets: dict[Path, str]
+                ) -> tuple[list[Move], list[Move]]:
+    """The moves that take a model's whole folder `old` to its new name, which may be a folder that exists
+    (another quantisation's). Not one rename of the folder: what is in it may have to go to a place of its
+    own. Returns those that have to work, and those of other files, which can stay when their place is
+    taken. A file that leaves a folder comes before that folder (PathMap takes the first that fits)."""
+    new = models[0][1].shared
+    moves: list[Move] = []
+    seen: set[Path] = set()
+    for m, place in models:
+        folder, beside = m.path.parent, []  # (after the folder they go to is there)
+        for f, what in [(f, "vision projector") for f in m.vision] + [(f, "draft model") for f in m.drafts]:
+            if f in seen:
+                continue
+            seen.add(f)
+            if _taken(new / f.name, targets | {mv.dst: mv.src.name for mv in moves}):
+                if f.parent == old:
+                    beside.append(Move(f, place.weights / f.name, what))
+                # (beside its weights, it goes along with them)
+            else:
+                moves.append(Move(f, new / f.name, what))
+        if folder != old and not os.path.lexists(place.weights):
+            moves.append(Move(folder, place.weights, "weights"))
+            seen.add(folder)
+        else:
+            files = [f for shard in m.shards for f in _beside(shard)]
+            moves += [Move(f, place.weights / f.name, "weights") for f in files]
+            seen |= {*files, folder}
+        moves += beside
+    extras = old / STRATA_EXTRAS
+    packs = {place.weights.name.lower(): place.pack for _m, place in models}
+    moves += [Move(p, packs.get(p.name.lower()) or new / STRATA_EXTRAS / "packs" / p.name, "Strata pack")
+              for p in _entries(extras / "packs")]
+    others = [Move(p, new / STRATA_EXTRAS / p.name, "draft head" if p.name == "rt" else "other files")
+              for p in _entries(extras) if p.name != "packs"]
+    others += [Move(p, new / p.name, "other files") for p in _entries(old) if p not in seen and p != extras]
+    return moves, others
 
 
 def plan(found: Found, layout: Layout, configs: Configs, busy: dict[str, str],
@@ -228,7 +309,45 @@ def plan(found: Found, layout: Layout, configs: Configs, busy: dict[str, str],
             packs[pack] = packs.get(pack, 0) + 1
     # What lies loose in the base folder belongs to a model when the same config names both.
     named = {p: configs.edits(PathMap([Move(p, p, "")])).keys() for p in found.loose}
+    homes = layout.renamed_homes(found)
+
+    def pack_move(m: FoundModel, place: Place) -> list[Move]:
+        """The pack its configs use comes into the model's folder, from wherever it is."""
+        pack = pack_of(m)
+        if place.pack is None or pack is None or pack.is_relative_to(place.shared / STRATA_EXTRAS):
+            return []
+        if m.home in homes and pack.is_relative_to(m.home / STRATA_EXTRAS):
+            return []  # it comes with the folder
+        if packs[pack] > 1:
+            out.notes.append(f"{m.name}: its pack {pack} stays, other models use it too.")
+            return []
+        return [Move(pack, place.pack, "Strata pack")]
+
+    def add(entry: ModelPlan, models: list[FoundModel]) -> None:
+        entry.configs = configs.edits(PathMap(entry.moves))
+        entry.problem = next((p for m in models for p in (
+            m.problem, "reached through a link" if m.linked else "", busy.get(str(m.path), "")) if p), "") \
+            or next((p for p in (_move_problem(mv, targets) for mv in entry.moves) if p), "")
+        if not entry.problem:
+            targets.update({mv.dst: mv.src.name for mv in entry.moves})
+            claimed.update(mv.src for mv in entry.moves)
+        out.models.append(entry)
+
+    for old in homes:  # one entry for all of the folder: its models go together
+        models = [m for m in found.models if m.home == old]
+        placed = [(m, layout.place(found, m)) for m in models]
+        moves, others = _home_moves(old, placed, targets)
+        for m, place in placed:
+            moves += pack_move(m, place)
+        for mv in others:
+            if why := _move_problem(mv, targets):
+                out.notes.append(f"{mv.src.relative_to(found.base)} stays where it is: {why}.")
+            else:
+                moves.append(mv)
+        add(ModelPlan(str(models[0].path), old.name, models[0].quant if len(models) == 1 else "", moves), models)
     for m in found.models:
+        if m.home in homes:
+            continue
         place = layout.place(found, m)
         if isinstance(place, str):
             out.notes.append(f"{m.name}: left where it is, {place}.")
@@ -240,28 +359,17 @@ def plan(found: Found, layout: Layout, configs: Configs, busy: dict[str, str],
             mine = configs.edits(PathMap([Move(m.path, m.path, "")])).keys()
             shared += [(f, "vision projector" if role == "vision" else "draft model")
                        for f, role in found.loose.items() if named[f] & mine]
-        wanted += [(f, place.shared, what) for f, what in shared]
         moves = [Move(src, folder / src.name, what) for src, folder, what in wanted
                  if src.parent != folder and src not in claimed]
-        pack = pack_of(m)
-        if place.pack is not None and pack is not None and pack != place.pack \
-                and not pack.is_relative_to(place.shared / STRATA_EXTRAS):
-            if packs[pack] > 1:
-                out.notes.append(f"{m.name}: its pack {pack} stays, other models use it too.")
-            else:
-                moves.append(Move(pack, place.pack, "Strata pack"))
+        moves += [mv for f, what in shared if f not in claimed and (mv := _shared_move(f, place, what, targets))]
+        moves += pack_move(m, place)
         if not moves:
             out.in_place += 1
             continue
         entry.moves = moves
-        entry.configs = configs.edits(PathMap(moves))
         entry.renames = layout.renames(found, m, place)
-        entry.problem = (m.problem or ("reached through a link" if m.linked else "") or busy.get(str(m.path), "")
-                         or next((p for p in (_move_problem(mv, targets) for mv in moves) if p), ""))
-        if not entry.problem:
-            targets.update({mv.dst: mv.src.name for mv in moves})
-            claimed.update(mv.src for mv in moves)
-        out.models.append(entry)
+        add(entry, [m])
+    out.models.sort(key=lambda e: e.name.lower())
     for p in found.loose:
         if p not in claimed:
             out.notes.append(f"{p.name}: left where it is, no config says which model it goes with.")

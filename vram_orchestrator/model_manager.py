@@ -164,6 +164,10 @@ class ModelManager:
         """Each config out of use -> (since when, the weights files it would load)."""
         raise NotImplementedError
 
+    def file_of(self, name: str) -> str:
+        """The file a config is, or is a section of."""
+        raise NotImplementedError
+
     def tool_name(self, model: FoundModel) -> str:
         """ModelRow.tool_name"""
         return ""
@@ -292,9 +296,9 @@ class ModelManager:
         out.others += [self._disabled_row(n, since) for n, (since, _files) in unused.items() if n not in used]
         return out
 
-    @staticmethod
-    def _disabled_row(name: str, since: str) -> ConfigRow:
-        return ConfigRow(name, Check(Status.NONE, f"disabled since {since}: its tool does not see it"), disabled=since)
+    def _disabled_row(self, name: str, since: str) -> ConfigRow:
+        return ConfigRow(name, Check(Status.NONE, f"disabled since {since}: its tool does not see it"),
+                         self.file_of(name), since)
 
     # ----- putting the folder in order -----------------------------------------------------------------
 

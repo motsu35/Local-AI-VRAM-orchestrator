@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 
 from PySide6.QtCore import QEvent, QObject, Qt
@@ -37,6 +38,12 @@ def rich_label(text: str = "", wrap: bool = True) -> QLabel:
     label.setWordWrap(wrap)
     label.setText(text)
     return label
+
+
+def name_and_path(name: str, path: str) -> str:
+    """HTML: a name in bold, and under it, small, where it is."""
+    where = f"<br><small>{html.escape(path)}</small>" if path else ""
+    return f"<b>{html.escape(name)}</b>{where}"
 
 
 def spin(lo: int, hi: int, value: int, suffix: str) -> QSpinBox:

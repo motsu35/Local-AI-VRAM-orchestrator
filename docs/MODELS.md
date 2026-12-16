@@ -61,6 +61,10 @@ Puts every model where it belongs:
 | Strata | `<folder>/<model>/<QUANT>/<weights>`, with what the quantisations share in `<model>/`: the vision projector, drafts, and the packs (`<model>/strata/packs/<QUANT>/`) |
 | llama.cpp | `<folder>/<model>/<weights, vision projector, draft>`. llama-server looks one folder deep and takes each folder as one model named after it, so a folder per quantisation inside would hide the models from it. A file moves into a folder of its own name, so the model keeps its name, and its presets |
 
+For Strata, a model's folder that has the quantisation in its name loses it: `Qwen4-35B-UD-Q4_K_M/UD-Q4_K_M/`
+becomes `Qwen4-35B/UD-Q4_K_M/`, with everything else in the folder, so that the quantisations of one model come
+together. When two of them bring a vision projector of the same name, the second one's stays with its weights.
+
 You first see every file that would move, from where to where, and every config that names one, and
 choose the models to move. Then:
 

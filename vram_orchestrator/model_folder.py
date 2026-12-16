@@ -66,6 +66,16 @@ def without_quant(stem: str) -> str:
     return re.sub(r"[-._ ]i1$", "", name) or stem  # "i1": an imatrix quantisation's mark
 
 
+def drop_quant(name: str, quant: str) -> str:
+    """A folder's name without the quantisation `quant` in it: "Qwen4-35B-UD-Q4_K_M" and "UD-Q4_K_M" ->
+    "Qwen4-35B". The name as it is when it does not have it, or is nothing else."""
+    for q in (quant, quant[3:] if quant.upper().startswith("UD-") else ""):
+        rest = re.sub(rf"(?:^|[-._ ]){re.escape(q)}(?=$|[-. ])", "", name, count=1, flags=re.IGNORECASE) if q else name
+        if rest != name:
+            return rest.strip("-._ ") or name
+    return name
+
+
 def stem_of(path: Path) -> str:
     """The file's name without its extension and shard number."""
     m = _SHARD.match(path.stem)

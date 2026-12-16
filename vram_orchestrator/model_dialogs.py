@@ -30,6 +30,7 @@ from .organize import ModelPlan, OrganizePlan
 from .strata_presets import SWITCH
 
 NOT_SET = "(not set)"
+MESSAGE_WIDTH = 480
 
 
 def _tree(columns: list[str], parent: QDialog) -> QTreeWidget:
@@ -53,7 +54,6 @@ class OrganizeDialog(QDialog):
         super().__init__(parent)
         self.plan = plan
         self.setWindowTitle("Organize model folder")
-        self.resize(1200, 640)
         movable = [m for m in plan.models if not m.problem]
         configs = {name for m in movable for name in m.configs}
         layout = QVBoxLayout(self)
@@ -87,6 +87,11 @@ class OrganizeDialog(QDialog):
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
         self._count()
+        if plan.models:
+            self.resize(1200, 640)
+        else:  # a message: as large as its text
+            self.setMinimumWidth(MESSAGE_WIDTH)
+            self.resize(MESSAGE_WIDTH, layout.totalHeightForWidth(MESSAGE_WIDTH))
 
     def _short(self, path) -> str:
         """The path within the models folder, or whole when it is elsewhere."""
