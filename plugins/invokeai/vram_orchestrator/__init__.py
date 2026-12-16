@@ -30,14 +30,20 @@ _original = ModelCache._load_locked_model
 if not getattr(_original, "_vram_orchestrator", False):
 
     @functools.wraps(_original)
-    def _load_locked_model(self, cache_entry, working_mem_bytes=None):
+    def _load_locked_model(self, cache_entry, working_mem_bytes=None, **kwargs):
+        # InvokeAI 7 moves a model in passes of at most 1 GiB, one call each: the later ones carry
+        # stream_started_at, and every pass but the last returns False. (InvokeAI 6 makes one call,
+        # which returns None.) The whole move is one load to the orchestrator: ask before the first
+        # pass only. Waiting halfway could deadlock, behind a tool that waits for this job to end.
+        first_pass = kwargs.get("stream_started_at") is None
         model = cache_entry.cached_model
         need = model.total_bytes() - model.cur_vram_bytes()
-        if need > 0:
+        if first_pass and need > 0:
             working = max(working_mem_bytes or 0, int(self._execution_device_working_mem_gb * GB))
             vram_orch_client.acquire(SERVICE, cache_entry.key, need + working)
-        result = _original(self, cache_entry, working_mem_bytes)
-        if need > 0:
+        result = _original(self, cache_entry, working_mem_bytes, **kwargs)
+        settled = result is not False
+        if settled and (need > 0 or not first_pass):
             vram_orch_client.loaded(SERVICE)
         return result
 

@@ -46,29 +46,30 @@ def test_settings_rows_and_what_they_save(qapp):
 
     d = SettingsDialog(Config())
     try:
-        assert not d.follow_up.isChecked() and d.follow_up_seconds.value() == 30
-        assert d.follow_up_cap.isChecked() and d.follow_up_cap_seconds.value() == 300
+        tab = d.general
+        assert not tab.follow_up.isChecked() and tab.follow_up_seconds.value() == 30
+        assert tab.follow_up_cap.isChecked() and tab.follow_up_cap_seconds.value() == 300
         # Off: its value, the cap and the cap's value are grayed out.
-        assert not any(w.isEnabled() for w in (d.follow_up_seconds, d.follow_up_cap, d.follow_up_cap_seconds))
-        d.follow_up.setChecked(True)
-        assert all(w.isEnabled() for w in (d.follow_up_seconds, d.follow_up_cap, d.follow_up_cap_seconds))
-        d.follow_up_cap.setChecked(False)
-        assert d.follow_up_cap.isEnabled() and not d.follow_up_cap_seconds.isEnabled()
+        assert not any(w.isEnabled() for w in (tab.follow_up_seconds, tab.follow_up_cap, tab.follow_up_cap_seconds))
+        tab.follow_up.setChecked(True)
+        assert all(w.isEnabled() for w in (tab.follow_up_seconds, tab.follow_up_cap, tab.follow_up_cap_seconds))
+        tab.follow_up_cap.setChecked(False)
+        assert tab.follow_up_cap.isEnabled() and not tab.follow_up_cap_seconds.isEnabled()
 
         # Right under the checkboxes: after the last one, before the safety margin.
         from PySide6.QtWidgets import QFormLayout
 
         form, role = d.general.layout(), QFormLayout.ItemRole
         rows = [form.itemAt(i, role.SpanningRole) or form.itemAt(i, role.FieldRole) for i in range(form.rowCount())]
-        follow_row = next(i for i, r in enumerate(rows) if r.layout() and r.layout().indexOf(d.follow_up) >= 0)
-        assert rows[follow_row - 1].widget() is d.full_logs
-        assert rows[follow_row + 1].layout().indexOf(d.follow_up_cap) >= 0
+        follow_row = next(i for i, r in enumerate(rows) if r.layout() and r.layout().indexOf(tab.follow_up) >= 0)
+        assert rows[follow_row - 1].widget() is tab.full_logs
+        assert rows[follow_row + 1].layout().indexOf(tab.follow_up_cap) >= 0
         assert rows[follow_row + 1].layout().contentsMargins().left() > 0  # indented
-        assert form.itemAt(follow_row + 2, role.FieldRole).widget() is d.margin
+        assert form.itemAt(follow_row + 2, role.FieldRole).widget() is tab.margin
 
-        d.follow_up_seconds.setValue(15)
-        d.follow_up_cap.setChecked(True)
-        d.follow_up_cap_seconds.setValue(120)
+        tab.follow_up_seconds.setValue(15)
+        tab.follow_up_cap.setChecked(True)
+        tab.follow_up_cap_seconds.setValue(120)
         assert d._save()
         g = d.config.general
         assert (g.follow_up, g.follow_up_seconds, g.follow_up_cap, g.follow_up_cap_seconds) == (True, 15, True, 120)

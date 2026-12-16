@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 from .config import STATE_DIR, STRATA_PRESETS_PATH, ServiceConfig
@@ -42,6 +43,9 @@ SWITCH = "\0switch"  # option value: an engine flag without a value
 PROTECTED = {"args", "args_written"}
 # Top-level keys that are setup's: hidden from the editor (as are values that are absolute paths).
 HIDDEN_TOP = {"exe", "args", "args_written", "cwd", "tokenizer", "log", "lib_dirs", "model_name", "display_name"}
+
+# Setup's record of what it wrote, not settings: a change to it changes nothing the model does.
+NOT_SETTINGS = ("args_written", "log")
 
 HEADER = """\
 ; Strata / PolyStrata default settings, written by the orchestrator into every strata-<model>.json
@@ -158,6 +162,24 @@ def profiles(directory: Path | None) -> dict[str, list[Path]]:
     return out
 
 
+# A profile taken out of use: PolyStrata (like profiles() above) only looks for strata-*.json.
+DISABLED = ".disabled"
+
+
+def disabled(directory: Path | None) -> dict[str, Path]:
+    """model name -> its disabled profile (strata-<model>.json.disabled)."""
+    out: dict[str, Path] = {}
+    for p in sorted(directory.glob(f"strata-*.json{DISABLED}")) if directory is not None else ():
+        if (cfg := read(p)) is not None:
+            out.setdefault(str(cfg.get("model_name") or enabled_path(p).stem.replace("strata-", "", 1)), p)
+    return out
+
+
+def enabled_path(path: Path) -> Path:
+    """What a disabled profile is called in use."""
+    return path.with_name(path.name.removesuffix(DISABLED))
+
+
 def config_profile(svc: ServiceConfig | None) -> Path | None:
     """The profile the PolyStrata service starts with (its --config)."""
     return svc.path_arg("--config") if svc is not None else None
@@ -204,14 +226,37 @@ def gguf_files(path: Path) -> list[Path]:
     return out
 
 
+def map_strings(cfg: dict, new: Callable[[str], str | None]) -> tuple[dict, list[tuple[str, str]]]:
+    """A copy of a profile with `new(value)` in place of each text value it is not None for (a path, as
+    it stands or behind "--flag="), and what changed: (before, after), each once."""
+    changed: dict[str, str] = {}
+
+    def walk(node):
+        if isinstance(node, dict):
+            return {k: walk(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [walk(v) for v in node]
+        if not isinstance(node, str):
+            return node
+        flag, eq, value = node.partition("=") if node.startswith("--") else ("", "", node)
+        if (after := new(value)) is None:
+            return node
+        changed[value] = after
+        return flag + eq + after
+
+    return walk(cfg), list(changed.items())
+
+
 def installed(path: Path) -> bool:
     """The profile's model is on disk (every file it names with MODEL_FLAGS exists)."""
     return all(p.exists() for p in model_files(path))
 
 
 def profile_files(path: Path) -> list[Path]:
-    """A profile and its copies beside it (.bak, .setup-orig, .bak-*, .tmp); its log is kept."""
-    return [path, *sorted(p for p in path.parent.glob(path.name + ".*") if p.is_file())]
+    """A profile (in use or disabled) and its copies beside it (.bak, .setup-orig, .bak-*, .tmp); its
+    log is kept."""
+    copies = path.parent.glob(enabled_path(path).name + ".*")
+    return [path, *sorted(p for p in copies if p.is_file() and p != path and not p.name.endswith(DISABLED))]
 
 
 def remove_profile(path: Path, applied_path: Path = APPLIED_PATH) -> list[Path]:
@@ -222,10 +267,19 @@ def remove_profile(path: Path, applied_path: Path = APPLIED_PATH) -> list[Path]:
         p.unlink(missing_ok=True)
         removed.append(p)
         log.info("Strata profile removed: %s", p)
-    applied = _load_applied(applied_path)
-    if applied.pop(str(path), None) is not None:
-        applied_path.write_text(json.dumps(applied, indent=1, sort_keys=True))
+    move_applied(enabled_path(path), None, applied_path)
     return removed
+
+
+def move_applied(path: Path, to: Path | None, applied_path: Path = APPLIED_PATH) -> None:
+    """The record of which settings of a profile came from the defaults goes with its file (None: it is
+    deleted)."""
+    applied = _load_applied(applied_path)
+    if (record := applied.pop(str(path), None)) is None:
+        return
+    if to is not None:
+        applied[str(to)] = record
+    applied_path.write_text(json.dumps(applied, indent=1, sort_keys=True))
 
 
 # ----- reading and writing one setting --------------------------------------------------
@@ -402,7 +456,7 @@ def apply(
             else:
                 applied.pop(str(path), None)
             if json.dumps(cfg) != before:
-                _write(path, cfg)
+                write(path, cfg)
                 changed.append(path.name)
     applied_path.parent.mkdir(parents=True, exist_ok=True)
     applied_path.write_text(json.dumps(applied, indent=1, sort_keys=True))
@@ -443,9 +497,15 @@ def rendered(path: Path, defaults: str, model: str, applied_path: Path = APPLIED
     return cfg
 
 
-def _write(path: Path, cfg: dict) -> None:
-    shutil.copy2(path, path.with_name(path.name + ".bak"))  # as PolyStrata's own page does
+def dumps(cfg: dict) -> str:
+    return json.dumps(cfg, indent=1, ensure_ascii=False) + "\n"
+
+
+def write(path: Path, cfg: dict) -> None:
+    """Write a profile; the one it replaces, if any, is kept beside it as .bak."""
+    if path.exists():
+        shutil.copy2(path, path.with_name(path.name + ".bak"))  # as PolyStrata's own page does
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(cfg, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.write_text(dumps(cfg), encoding="utf-8")
     tmp.replace(path)
     log.info("Strata settings written to %s", path)

@@ -17,7 +17,7 @@ import html
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QPalette, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QGroupBox,
@@ -37,6 +37,8 @@ from . import completion
 from . import presets as P
 from .completing_edit import CompletingEdit, KeyInfo, line_key, value_span
 from .config import Config
+from .estimate_llama import long_name
+from .form_tools import CHANGED_COLOR
 from .model_info import ModelInfoView
 from .presets_bench import SAVED_COLOR, BenchmarkControls
 from .presets_doc import PresetsDocument
@@ -46,10 +48,10 @@ from .watch import Changed
 log = logging.getLogger(__name__)
 
 INSTALLED = Qt.UserRole + 1
+PREVIEW = "Preview full config"
 SAVED_MS = 3000  # how long the confirmation replaces the hint under the editors
 BENCH_DONE_MS = 15000  # how long a benchmark's outcome (or a note on saving) stays in the hint
 DISK_CHECK_MS = 1000
-CHANGED_COLOR = "#d9822b"
 
 
 def _editor() -> CompletingEdit:
@@ -57,6 +59,10 @@ def _editor() -> CompletingEdit:
 
 
 class PresetsTab(QWidget):
+    TOOL: str  # whose presets these are, as its users call it
+    shown = Signal()  # show_model(): bring this tab to the front
+    manage = Signal(str)  # show this model's config in the management view
+
     PLACEHOLDER = "No overrides: this model uses the defaults."
     HINT = ""
     DEFAULTS_TITLE = "Defaults (every model)"
@@ -88,6 +94,11 @@ class PresetsTab(QWidget):
 
     def _render(self, key: str, value: str) -> str:
         return f"{key} = {value}"
+
+    def _interpret(self, own: str) -> P.Interpreted:
+        """What a model with the settings `own` gets from the defaults."""
+        opts = self._options(own)
+        return P.Interpreted({k: v for k, v in self._options(self.doc.defaults).items() if k not in opts}, [])
 
     def _preview_extra(self, name: str, shown: set[str]) -> list[str]:
         """More gray lines for the preview, after the inherited defaults."""
@@ -161,10 +172,15 @@ class PresetsTab(QWidget):
         self.override.textChanged.connect(self._override_edited)
         self.override.menu_hook = self._editor_menu
         self.bench = self.benchmark.button
-        self.preview = QPushButton("Preview override")
+        self.find = QPushButton("Find in management view")
+        self.find.setToolTip("Show this config in model management: its model, performance check and history.")
+        self.find.setEnabled(False)
+        self.find.clicked.connect(lambda: self.manage.emit(self._model))
+        self.preview = QPushButton(PREVIEW)
         self.preview.setToolTip(
-            "Show the defaults this model inherits, in gray, below its own settings (read-only; select and "
-            "copy as usual). Click again to edit; picking another model or tab also turns it off."
+            f"Preview the full config interpreted by {self.TOOL} with the defaults + any overwritten values. Useful if "
+            "the engine has multiple keywords for the same setting, and you are unsure why a config is not behaving as "
+            "expected."
         )
         self.preview.setCheckable(True)
         self.preview.setEnabled(False)
@@ -184,6 +200,7 @@ class PresetsTab(QWidget):
         prow.addStretch(1)
         prow.addWidget(self.remove)
         prow.addWidget(self.bench)
+        prow.addWidget(self.find)
         prow.addWidget(self.preview)
         rl.addLayout(prow)
 
@@ -295,6 +312,7 @@ class PresetsTab(QWidget):
             self._edit(None)
             self.override.setEnabled(False)
             self.preview.setEnabled(False)
+            self.find.setEnabled(False)
             self.remove.setVisible(False)
             self.override_label.setText("Select a model to override its settings.")
             self.benchmark.update()
@@ -305,6 +323,7 @@ class PresetsTab(QWidget):
         self.override_label.setText(self.OVERRIDE_LABEL.format(name=name))
         self.override.setEnabled(True)
         self.preview.setEnabled(True)
+        self.find.setEnabled(True)
         self._edit(name)
         self.override.set_entries(self._completions(name))
         self.override.set_describer(self._override_info)  # judge its keys as this model's
@@ -366,7 +385,8 @@ class PresetsTab(QWidget):
             return
         own = self.doc.section(self._model)
         own_opts = self._options(own)
-        inherited = {k: v for k, v in self._options(self.doc.defaults).items() if k not in own_opts}
+        interpreted = self._interpret(own)
+        inherited = interpreted.inherited
         extra = self._preview_extra(self._model, set(own_opts) | set(inherited))
         self._editing = None  # the gray text below is not an edit
         self._previewing = True
@@ -383,6 +403,8 @@ class PresetsTab(QWidget):
             cursor.insertText(own.rstrip("\n") + "\n", normal)
         cursor.insertText("; inherited from defaults:\n" if inherited else "; (no defaults inherited)\n", italic)
         cursor.insertText("\n".join(self._render(k, v) for k, v in inherited.items()), gray)
+        if interpreted.notes:
+            extra = ["; set, but not used:", *(f"; {note}" for note in interpreted.notes), *extra]
         for i, line in enumerate(extra):
             fmt = italic if line.startswith(";") else gray
             cursor.insertText(("\n" if inherited or i else "") + line, fmt)
@@ -403,7 +425,7 @@ class PresetsTab(QWidget):
         self.override.moveCursor(QTextCursor.End)
         self.preview.blockSignals(True)
         self.preview.setChecked(False)
-        self.preview.setText("Preview override")
+        self.preview.setText(PREVIEW)
         self.preview.blockSignals(False)
 
     def hideEvent(self, event) -> None:
@@ -422,9 +444,9 @@ class PresetsTab(QWidget):
         if version == self._disk_version or self.benchmark.state is not None:  # it writes its own files
             return
         self._disk_version = version
-        self._disk_changed()
+        self.follow_disk()
 
-    def _disk_changed(self) -> None:
+    def follow_disk(self) -> None:
         """The presets file, the profiles or the models changed outside this tab: show them, keeping
         any edits not saved yet (and saying that saving overwrites what changed)."""
         try:
@@ -494,6 +516,35 @@ class PresetsTab(QWidget):
         if model == self._editing:
             self._edit(model)
 
+    def show_model(self, model: str) -> None:
+        """Open `model`'s settings in the editor (from the model management tab)."""
+        self.shown.emit()
+        for i in range(self.models.count()):
+            if self.models.item(i).data(Qt.UserRole) == model:
+                self.models.setCurrentRow(i)
+                self.right_tabs.setCurrentIndex(0)
+                return
+
+    def _key_in(self, model: str, key: str) -> str:
+        """`key` as `model`'s settings spell it, if they set it."""
+        return key
+
+    def add_settings(self, model: str, lines: str) -> None:
+        """Put setting lines into `model`'s settings, over those of the same keys; not saved yet."""
+        for line in lines.splitlines():
+            key, span = line_key(line), value_span(line)
+            if key is None:
+                continue
+            if span is not None:
+                self.set_value(model, self._key_in(model, key), line[span[0] : span[1]])
+                continue
+            # A switch (--flag), or a removal (!--flag): a line of its own, in place of the key's others.
+            kept = [ln for ln in self.doc.section(model).splitlines() if line_key(ln) != key]
+            self.doc.set_section(model, "\n".join([*kept, line.strip()]))
+            if model == self._editing:
+                self._edit(model)
+        self.style_model(model)
+
     def shade(self) -> None:
         self.override.set_shaded({
             key: f"<b>Benchmark range of {html.escape(key)}</b><br>Start benchmark tries each value and keeps the "
@@ -562,6 +613,18 @@ class LlamaPresetsTab(PresetsTab):
         "a loaded model whose settings changed is unloaded."
     )
 
+    TOOL = "llama.cpp"
     KIND = PresetsKind.LLAMA
     WATCH = Changed.LLAMA
     _judge = staticmethod(judge_llama)
+
+    def _interpret(self, own: str) -> P.Interpreted:
+        """As llama-server reads them: its --help says which names stand for one option (without it,
+        the names known here)."""
+        names = self.store.key_data(None).get("keys") or {}
+        return P.interpret(self.doc.defaults, own, lambda key: names[key].name if key in names else long_name(key))
+
+    def _key_in(self, model: str, key: str) -> str:
+        """llama-server has several names for most settings (ctx-size, c)."""
+        same = long_name(key)
+        return next((k for k in self._options(self.doc.section(model)) if long_name(k) == same), key)

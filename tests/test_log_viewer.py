@@ -56,17 +56,18 @@ def test_open_with_a_command(tmp_path):
 
 def test_general_tab_log_viewer_choice(qapp, tmp_path, monkeypatch):
     from vram_orchestrator.config import Config
-    from vram_orchestrator.settings_dialog import CUSTOM, SettingsDialog
+    from vram_orchestrator.general_tab import CUSTOM
+    from vram_orchestrator.settings_dialog import SettingsDialog
 
     monkeypatch.setattr(apps, "text_editors", lambda: [apps.App("kate.desktop", "Kate", "kate %U")])
     d = SettingsDialog(Config())
     try:
-        box = d.log_viewer
+        box = d.general.log_viewer
         assert [box.itemText(i) for i in range(box.count())] == ["VRAM Orchestrator log viewer", "Kate", "Custom"]
-        assert box.currentData() == "" and d.log_command_row.isHidden()
+        assert box.currentData() == "" and d.general.log_command_row.isHidden()
         box.setCurrentIndex(box.findData(CUSTOM))
-        assert not d.log_command_row.isHidden()
-        d.log_command.setText("/usr/bin/mousepad")
+        assert not d.general.log_command_row.isHidden()
+        d.general.log_command.setText("/usr/bin/mousepad")
         d._save()
         assert d.config.general.log_viewer == "custom" and d.config.general.log_viewer_command == "/usr/bin/mousepad"
     finally:
@@ -81,7 +82,7 @@ def test_a_chosen_app_that_went_away_is_kept(qapp, monkeypatch):
     monkeypatch.setattr(apps, "text_editors", lambda: [])
     d = SettingsDialog(Config(general=GlobalConfig(log_viewer="gone.desktop")))
     try:
-        assert d.log_viewer.currentText() == "gone.desktop (not found)"
+        assert d.general.log_viewer.currentText() == "gone.desktop (not found)"
     finally:
         d.reject()
         shiboken6.delete(d)  # as the tray does: left to exit, PySide deletes it out of order

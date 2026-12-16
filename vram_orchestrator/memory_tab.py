@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .background import background
+from .gui_calls import Calls
 from .memory_report import MemoryReport, Resource, Source, UsageRow
 from .table_tools import inspectable
 
@@ -110,21 +110,11 @@ def _path(item: QTreeWidgetItem) -> str:
     return "/".join(names)
 
 
-class _Fetch:
-    """A report being fetched: plain data the thread fills and the timer reads."""
-
-    def __init__(self, sid: str):
-        self.sid = sid
-        self.reports: list[MemoryReport] | None = None
-        self.error = ""
-        self.done = False
-
-
 class MemoryView(QWidget):
     def __init__(self, orch, parent=None):
         super().__init__(parent)
         self.orch = orch
-        self._fetch: _Fetch | None = None
+        self.calls = Calls(self)
         self._reports: list[MemoryReport] = []
         self._paused = False  # after Clear, until Refresh
         self._collapsed: set[str] = set()  # resources the user closed in the tree
@@ -223,20 +213,9 @@ class MemoryView(QWidget):
         """Ask now, and keep updating (after Clear too)."""
         self._paused = False
         sid = self.service.currentData()
-        if not sid or (self._fetch is not None and not self._fetch.done):
-            return
-        fetch = self._fetch = _Fetch(sid)
-        call = self.orch.memory_report  # not the widget: the thread must not hold it
-
-        def run() -> None:
-            try:
-                fetch.reports = call(sid)
-            except Exception as e:  # noqa: BLE001 - shown in the tab
-                fetch.error = str(e)
-            finally:
-                fetch.done = True
-
-        background(run, name="memory-report")
+        if sid and not self.calls.busy():
+            self.calls.start("report", self.orch.memory_report, sid, done=lambda reports: self._take(sid, reports),
+                             failed=lambda error: self._take(sid, [], error))
 
     def clear(self) -> None:
         """Empty the tab and stop updating it until Refresh."""
@@ -245,23 +224,19 @@ class MemoryView(QWidget):
         self._clear("Cleared. Press Refresh to show the memory again.")
 
     def _tick(self) -> None:
-        fetch = self._fetch
-        if fetch is not None and fetch.done:
-            self._fetch = None
-            if fetch.sid == self.service.currentData() and not self._paused:
-                self._take(fetch)
-        if self.isVisible() and not self._paused and self._fetch is None and time.monotonic() >= self._next_at:
+        if self.isVisible() and not self._paused and not self.calls.busy() and time.monotonic() >= self._next_at:
             self._next_at = time.monotonic() + REFRESH_MS / 1000
             if self.service.count() != len(self.orch.service_configs()):
                 self._fill_services()
             self.refresh()
 
-    def _take(self, fetch: _Fetch) -> None:
-        if fetch.error:
-            self._reports = []
-            self._clear(f"Could not get the memory report: {fetch.error}")
+    def _take(self, sid: str, reports: list[MemoryReport], error: str = "") -> None:
+        if sid != self.service.currentData() or self._paused:
             return
-        self._reports = fetch.reports or []
+        self._reports = reports or []
+        if error:
+            self._clear(f"Could not get the memory report: {error}")
+            return
         models = [r.model or "(no model)" for r in self._reports]
         if models != [self.model.itemText(i) for i in range(self.model.count())]:
             self.model.blockSignals(True)

@@ -95,8 +95,8 @@ def test_llama_config_without_model_is_removed(llama, qapp, no_dialogs, running,
 
     assert items["Deleted"].text() == "Deleted (not installed)" and not items["Deleted"].data(INSTALLED)
     assert items["Kept"].data(INSTALLED)
-    # A section naming its file with model = ... is installed while the router can see that file.
-    assert items["Elsewhere"].data(INSTALLED) == running
+    # A section naming its file with model = ... is installed while that file exists, router or not.
+    assert items["Elsewhere"].data(INSTALLED)
     if running:
         assert items["org/Repo-GGUF:Q4_K_M"].data(INSTALLED)
 

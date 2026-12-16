@@ -99,6 +99,7 @@ class StrataPresetsTab(PresetsTab):
         "and is restarted (once idle) when the model it has now changed."
     )
 
+    TOOL = "Strata"
     KIND = PresetsKind.STRATA
     WATCH = Changed.STRATA
     _judge = staticmethod(judge_strata)

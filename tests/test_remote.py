@@ -207,6 +207,38 @@ def test_calls_outside_the_api_are_refused(server):
             client.call(method, *args)
 
 
+def test_models_are_managed_over_the_socket(server, tmp_path):
+    """The whole round: list, organize, a new config, its history; on the orchestrator's machine."""
+    from tests.model_files import llama_config, model
+    from vram_orchestrator import presets as P
+    from vram_orchestrator.client import OrchestratorClient, SocketTransport
+    from vram_orchestrator.presets_store import StoreError
+
+    models, ini = tmp_path / "m", tmp_path / "p.ini"
+    model(models / "a-Q4_0.gguf", "llama")
+    ini.write_text("version = 1\n\n[a-Q4_0]\nctx-size = 4096\n")
+    server[0].tracker.history.folder = tmp_path / "history"
+    transport = SocketTransport(server[2])
+    ro = OrchestratorClient(transport, transport.call("hello"), "me@vm")
+    ro.apply_config(llama_config(models, ini))
+    manager = ro.manager("llama")
+    plan = manager.organize_plan("")
+    assert manager.organize("", plan.token, [plan.models[0].key]) == "1 model moved."
+    (row,) = manager.overview("").models
+    assert row.folder == "a-Q4_0" and [c.name for c in row.configs] == ["a-Q4_0"]
+    manager.new_config("", row.key, "a-long", "", "a-Q4_0")
+    assert P.options(P.Presets.load(ini).sections["a-long"])["model"] == row.key
+    details = manager.details("a-long")
+    assert len(details.versions) == 1 and details.versions[0].first  # noted at once
+    assert ro.clear_config_history() == 2
+    with pytest.raises(StoreError, match="no config nope"):
+        manager.details("nope")
+    with pytest.raises(AttributeError):
+        manager.put_back
+    with pytest.raises(control.RpcError, match="no such call"):
+        ro.call("models.llama.put_back", "a-long", None)
+
+
 def test_config_saved_through_the_api_is_written_and_applied(server, short_tmp):
     orch, _srv, _path = server
     ro = connect(server, "socket")
@@ -334,10 +366,11 @@ def test_settings_gray_out_what_is_for_the_desktop(server, qapp):
     d = SettingsDialog(ro.config, ro)
     try:
         assert d.windowTitle().endswith("— me@vm")
-        for box in (d.login, d.stop_on_quit, d.auto_compositor, d.compositor_exit, d.services.f_compositor):
+        for box in (d.general.login, d.general.stop_on_quit, d.general.auto_compositor, d.general.compositor_exit,
+                    d.services.f_compositor):
             assert not box.isEnabled() and box.toolTip().startswith(DESKTOP_ONLY), box.text()
-        assert d.speed_seconds.isEnabled() and d.margin.isEnabled()
-        assert d.presets_tab.store.__class__.__name__ == "Store"  # over the control API
+        assert d.general.speed_seconds.isEnabled() and d.general.margin.isEnabled()
+        assert d.llama_page.presets.store.__class__.__name__ == "Remote"  # over the control API
     finally:
         d.reject()
         shiboken6.delete(d)  # as the tray does: left to exit, PySide deletes it out of order

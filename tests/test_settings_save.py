@@ -40,10 +40,10 @@ def test_close_until_something_changes_and_save_keeps_the_dialog_open(dialog):
     d, _ = dialog(Config(services=[llama()]), apply_config=applied.append)
     assert d.close_button.text() == "Close" and d.saved_note.text() == ""
 
-    d.margin.setValue(d.margin.value() + 1)
+    d.general.margin.setValue(d.general.margin.value() + 1)
     d._update_changed()
     assert d.close_button.text() == "Cancel"
-    d.margin.setValue(d.margin.value() - 1)  # back as it was: nothing to lose
+    d.general.margin.setValue(d.general.margin.value() - 1)  # back as it was: nothing to lose
     d._update_changed()
     assert d.close_button.text() == "Close"
 
@@ -66,7 +66,7 @@ def test_a_save_the_orchestrator_refuses_is_said_and_stays_unsaved(dialog):
         raise RpcError("lost the connection")
 
     d, _ = dialog(Config(services=[llama()]), apply_config=refuse)
-    d.margin.setValue(d.margin.value() + 1)
+    d.general.margin.setValue(d.general.margin.value() + 1)
     assert not d._save()
     assert "not saved: lost the connection" in d.saved_note.text() and ERROR_COLOR in d.saved_note.text()
     d._update_changed()
@@ -167,11 +167,11 @@ def test_presets_tabs_follow_the_services_once_saved(qapp, tmp_path):
     second.write_text("version = 1\n\n[Second-Model]\nctx-size = 4096\n")
     d = SettingsDialog(Config(services=[llama(command=f"llama-server --port 8081 --models-preset {first}")]))
     try:
-        old = d.presets_tab
-        assert old.path == str(first) and d.strata_tab is None
+        old = d.llama_page
+        assert old.presets.path == str(first) and d.strata_page is None
 
-        d.margin.setValue(d.margin.value() + 1)  # not the services: the presets tabs stay as they are
-        assert d._save() and d.presets_tab is old
+        d.general.margin.setValue(d.general.margin.value() + 1)  # not the services: the presets tabs stay as they are
+        assert d._save() and d.llama_page is old
 
         d.tabs.setCurrentWidget(d.services)
         d.services.x_command.set_raw(f"llama-server --port 8081 --models-preset {second}")
@@ -180,20 +180,20 @@ def test_presets_tabs_follow_the_services_once_saved(qapp, tmp_path):
         d.services.f_id.setText("polystrata")
         d.services.f_url.setText("http://127.0.0.1:8090")
         assert d._save()
-        assert d.presets_tab is old  # flagged, filled again only once shown
-        assert d.strata_tab is not None and d.tabs.indexOf(d.strata_tab) == d.tabs.indexOf(old) + 1
+        assert d.llama_page is old  # flagged, filled again only once shown
+        assert d.strata_page is not None and d.tabs.indexOf(d.strata_page) == d.tabs.indexOf(old) + 1
 
         d.tabs.setCurrentWidget(old)
-        assert d.presets_tab is not old and d.presets_tab.path == str(second)
-        assert d.tabs.currentWidget() is d.presets_tab and d.tabs.tabText(d.tabs.currentIndex()) == "llama.cpp presets"
-        refilled = d.presets_tab
+        assert d.llama_page is not old and d.llama_page.presets.path == str(second)
+        assert d.tabs.currentWidget() is d.llama_page and d.tabs.tabText(d.tabs.currentIndex()) == "llama.cpp presets"
+        refilled = d.llama_page
         d.tabs.setCurrentWidget(d.services)
         d.tabs.setCurrentWidget(refilled)
-        assert d.presets_tab is refilled  # once
+        assert d.llama_page is refilled  # once
 
         d.services.list.setCurrentRow(1)
         d.services._remove()  # no PolyStrata left: no Strata presets tab
-        assert d._save() and d.strata_tab is None
+        assert d._save() and d.strata_page is None
         assert [d.tabs.tabText(i) for i in range(d.tabs.count())] == ["General", "Services", "llama.cpp presets"]
     finally:
         d.reject()

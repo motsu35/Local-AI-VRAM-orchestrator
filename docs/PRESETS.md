@@ -4,19 +4,25 @@
 
 **Settings → llama.cpp presets** edits llama-server's `--models-preset` file, and **Settings →
 Strata presets** PolyStrata's `strata-*.json` profiles. Both work the same way; what differs is in
-[llama.cpp](LLAMA_CPP.md#presets) and [PolyStrata](POLYSTRATA.md#presets).
+[llama.cpp](LLAMA_CPP.md#presets) and [PolyStrata](POLYSTRATA.md#presets). Beside the editor, each has
+[model management](MODELS.md): the models you have, new configs, a performance check and the configs'
+history.
 
 ## Defaults and each model's own settings
 
 - **Defaults** (the top editor) apply to every model that does not set the key itself; a model's
   own value always wins. Selecting a model edits its own settings; a bold name has some.
-- **Preview override** is a toggle: while on, the defaults the model inherits show in gray beneath
-  its own settings, read-only (select all and copy work). Click it again, or pick another model or
-  tab, to go back to editing.
+- **Preview full config** is a toggle: while on, what the model really runs with shows, read-only
+  (select all and copy work): its own settings, and in gray the defaults it inherits. For llama.cpp,
+  which has several names for most settings, it also lists those that are set but do nothing: a default
+  the model replaces under another name (`c`, `ctx-size`), or an option a section sets twice (the name
+  that sorts last wins there, not the last line). Click it again, or pick another model or tab, to go
+  back to editing.
+- **Find in management view** shows the same config in [model management](MODELS.md).
 - **Save presets** writes the defaults and every model's settings, not only the selected one; the
   line under the editors confirms it in green for a few seconds.
 - A model whose files are gone shows as "(not installed)"; **Remove model config** deletes its
-  settings.
+  settings. Disabled configs are not shown (see [model management](MODELS.md#a-configs-menu)).
 - Models added or removed, and the presets or profiles changed outside the tab (by hand, or by the
   tool's own page), show up by themselves within a second or two. If you are editing at the time,
   your edits stay and the line under the editors says that saving overwrites what changed.

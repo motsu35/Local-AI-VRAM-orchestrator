@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import re
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (
     QAbstractButton,
     QComboBox,
+    QLabel,
     QLineEdit,
     QPlainTextEdit,
     QSpinBox,
@@ -14,6 +19,7 @@ from PySide6.QtWidgets import (
 DESKTOP_ONLY = "This feature is intended for desktop use only."
 SAVED_COLOR = "#3aa655"  # "saved" confirmations (the tray's success green)
 ERROR_COLOR = "#e5484d"  # failures and errors
+CHANGED_COLOR = "#d9822b"  # worth a look
 
 
 def desktop_only(widget: QWidget, why: str = "") -> None:
@@ -22,12 +28,53 @@ def desktop_only(widget: QWidget, why: str = "") -> None:
     widget.setToolTip(DESKTOP_ONLY + (f"\n{why}" if why else ""))
 
 
+def rich_label(text: str = "", wrap: bool = True) -> QLabel:
+    """A label for HTML, text that went through html.escape included. Left to itself Qt guesses from the
+    text, and shows one with an escaped character but no tag as it stands ("layer&#x27;s")."""
+    label = QLabel()
+    label.setTextFormat(Qt.RichText)
+    label.setWordWrap(wrap)
+    label.setText(text)
+    return label
+
+
 def spin(lo: int, hi: int, value: int, suffix: str) -> QSpinBox:
     s = QSpinBox()
     s.setRange(lo, hi)
     s.setValue(value)
     s.setSuffix(suffix)
     return s
+
+
+class TokenSpin(QSpinBox):
+    """A number of tokens. Above 8192 it reads in thousands ("10K", "12.5K"), and either way of writing
+    it can be typed ("16000", "16k"). No digit is dropped: 12,345 reads "12.345K"."""
+
+    PLAIN_UP_TO = 8192
+
+    def __init__(self, lo: int, hi: int, value: int):
+        super().__init__()
+        self.setRange(lo, hi)
+        self.setSingleStep(1000)
+        self.setValue(value)
+
+    def textFromValue(self, value: int) -> str:
+        if value <= self.PLAIN_UP_TO:
+            return str(value)
+        return f"{value / 1000:.3f}".rstrip("0").rstrip(".") + "K"
+
+    def valueFromText(self, text: str) -> int:
+        number = text.strip().lower()
+        try:
+            return round(float(number.removesuffix("k")) * (1000 if number.endswith("k") else 1))
+        except ValueError:
+            return self.value()
+
+    def validate(self, text: str, pos: int):
+        if re.fullmatch(r"\s*\d+(\.\d*)?\s*[kK]?\s*", text):
+            fits = self.minimum() <= self.valueFromText(text) <= self.maximum()
+            return (QValidator.Acceptable if fits else QValidator.Intermediate), text, pos
+        return (QValidator.Intermediate if not text.strip() else QValidator.Invalid), text, pos
 
 
 def on_any_edit(root: QWidget, callback) -> None:

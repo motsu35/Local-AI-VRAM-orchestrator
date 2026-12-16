@@ -23,6 +23,7 @@ import re
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 
 from .config import ServiceKind
@@ -308,8 +309,11 @@ class _Service:
 @dataclass
 class PerfMonitor:
     history: deque = field(default_factory=lambda: deque(maxlen=HISTORY))
+    # Called with each finished request, on the thread that noticed it, after it is in the history.
+    on_call: Callable[[Call], None] = lambda call: None
     _services: dict[str, _Service] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    _ended: list[Call] = field(default_factory=list)  # to hand to on_call once the lock is released
 
     def configure(self, services: dict[str, tuple[str, str]]) -> None:
         """services: id -> (kind, name). Keeps the state of services that did not change kind."""
@@ -336,6 +340,7 @@ class PerfMonitor:
                 self._progress(sid, s, event, now)
             elif isinstance(event, Done):
                 self._close(sid, s, now, event)
+        self._report()
 
     def observe(
         self,
@@ -375,6 +380,13 @@ class PerfMonitor:
             s.busy = busy
             if s.live is not None and now - s.live_at > LIVE_STALE:
                 s.live = None
+        self._report()
+
+    def _report(self) -> None:
+        with self._lock:
+            ended, self._ended = self._ended, []
+        for call in ended:
+            self.on_call(call)
 
     def note_request(self, sid: str, model: str, nbytes: int) -> None:
         """A plugin asked to load `model`; the largest load of a request names its model."""
@@ -440,7 +452,9 @@ class PerfMonitor:
         unit = o.unit if o else s.parser.unit
         model = s.model or (s.requested[0] if s.requested else "")
         ctx, n_ctx = s.context() if s.kind in LLM_KINDS else (None, None)
-        self.history.appendleft(Call(time.time(), sid, s.name, model, rate, unit, count, seconds, ctx, n_ctx))
+        call = Call(time.time(), sid, s.name, model, rate, unit, count, seconds, ctx, n_ctx)
+        self.history.appendleft(call)
+        self._ended.append(call)
         s.open = None
         s.live = None
         s.last_closed = now

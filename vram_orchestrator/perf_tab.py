@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from typing import Callable
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QGroupBox,
@@ -23,10 +23,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .config import ServiceKind
+from .config import ROUTER_KINDS, ServiceKind
 from .memory_tab import MemoryView
 from .perf import HISTORY, STEP, format_context, format_duration, format_speed
-from .table_tools import inspectable, inspecting
+from .table_tools import RowActions, inspectable, inspecting
 from .timeline_tab import TimelineView
 
 GB = 1024**3
@@ -35,6 +35,7 @@ REFRESH_MS = 1000
 NOW_COLUMNS = ("Service", "Model", "VRAM", "System RAM", "Context", "Speed", "ETA")
 HISTORY_COLUMNS = ("Finished", "Service", "Model", "Speed", "Total time", "Tokens / steps", "Context")
 RIGHT = Qt.AlignRight | Qt.AlignVCenter
+MODEL_OF = Qt.UserRole  # (service id, model) of a row
 
 
 def _gb(n: int) -> str:
@@ -43,7 +44,7 @@ def _gb(n: int) -> str:
 
 
 
-def _table(columns: tuple[str, ...], right: tuple[int, ...]) -> QTreeWidget:
+def _table(columns: tuple[str, ...], right: tuple[int, ...], actions: RowActions) -> QTreeWidget:
     t = QTreeWidget()
     t.setHeaderLabels(columns)
     t.setRootIsDecorated(False)
@@ -57,14 +58,17 @@ def _table(columns: tuple[str, ...], right: tuple[int, ...]) -> QTreeWidget:
     header.setSectionResizeMode(columns.index("Model"), QHeaderView.Stretch)
     for col in right:
         t.headerItem().setTextAlignment(col, RIGHT)
-    return inspectable(t)
+    return inspectable(t, actions)
 
 
 class PerformanceTab(QTabWidget):
+    show_config = Signal(str, str)  # RequestsView.show_config
+
     def __init__(self, orch, per_unit: Callable[[], bool], parent=None):
         """per_unit: whether to show seconds per step / token (the General tab's checkbox)."""
         super().__init__(parent)
         self.requests = RequestsView(orch, per_unit)
+        self.requests.show_config.connect(self.show_config)
         self.timeline = TimelineView(orch)
         self.addTab(self.requests, "Requests")
         self.addTab(self.timeline, "Timeline")
@@ -73,13 +77,15 @@ class PerformanceTab(QTabWidget):
 
 
 class RequestsView(QWidget):
+    show_config = Signal(str, str)  # a service's id and a model: show its config in model management
+
     def __init__(self, orch, per_unit: Callable[[], bool], parent=None):
         """per_unit: whether to show seconds per step / token (the General tab's checkbox)."""
         super().__init__(parent)
         self.orch = orch
         self.per_unit = per_unit
 
-        self.now = _table(NOW_COLUMNS, (2, 3, 4, 5, 6))
+        self.now = _table(NOW_COLUMNS, (2, 3, 4, 5, 6), self.actions_for)
         self.now.setToolTip(
             "Services with a model loaded or a job running.\n"
             "VRAM: GPU memory held by the service's processes (NVML).\n"
@@ -94,7 +100,7 @@ class RequestsView(QWidget):
         now_layout.addWidget(self.now)
         now_layout.addWidget(self.idle)
 
-        self.history = _table(HISTORY_COLUMNS, (3, 4, 5, 6))
+        self.history = _table(HISTORY_COLUMNS, (3, 4, 5, 6), self.actions_for)
         hist_box = QGroupBox(f"Last {HISTORY} requests")
         hist_layout = QVBoxLayout(hist_box)
         hist_layout.addWidget(self.history)
@@ -113,6 +119,14 @@ class RequestsView(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
 
+    def actions_for(self, item: QTreeWidgetItem) -> list:
+        """A row whose model has a config to show (llama.cpp, PolyStrata) offers to."""
+        sid, model = item.data(0, MODEL_OF)
+        kind = next((s.kind for s in self.orch.service_configs() if s.id == sid), "")
+        if not model or kind not in ROUTER_KINDS:
+            return []
+        return [("Show config in model management", lambda: self.show_config.emit(sid, model))]
+
     # Only poll while the tab is on screen.
     def showEvent(self, event) -> None:
         self._history_key = None
@@ -129,7 +143,7 @@ class RequestsView(QWidget):
     def refresh(self) -> None:
         per_unit = self.per_unit()
         status = self.orch.status()
-        rows = []
+        rows, about = [], []
         for s in status["services"]:
             if "loaded" not in s or not s.get("running"):
                 continue  # not memory-managed, or not running
@@ -150,13 +164,15 @@ class RequestsView(QWidget):
             if s.get("kind") in (ServiceKind.LLAMACPP, ServiceKind.POLYSTRATA):
                 ctx = format_context(*self.orch.perf.context(s["id"])).removeprefix("ctx: ")
             rows.append((s["name"], model, _gb(s.get("usage", 0)), _gb(self.orch.rss(pids)), ctx, speed, eta))
+            about.append((s["id"], model.split(", ")[0].replace("—", "")))  # of several loaded, the first
 
         if inspecting(self.now):
             rows = None  # a cell is open for reading: leave the table as it is until it closes
         else:
             self.now.clear()
-        for row in rows or ():
+        for row, which in zip(rows or (), about):
             item = QTreeWidgetItem(self.now, list(row))
+            item.setData(0, MODEL_OF, which)
             for col in (2, 3, 4, 5, 6):
                 item.setTextAlignment(col, RIGHT)
             item.setToolTip(1, row[1])
@@ -186,6 +202,7 @@ class RequestsView(QWidget):
                     format_context(c.get("ctx"), c.get("n_ctx")).removeprefix("ctx: "),
                 ],
             )
+            item.setData(0, MODEL_OF, (c["service"], c["model"]))
             for col in (3, 4, 5, 6):
                 item.setTextAlignment(col, RIGHT)
             item.setToolTip(2, c["model"])

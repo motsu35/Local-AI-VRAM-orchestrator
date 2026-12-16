@@ -32,6 +32,10 @@ auto_switch_compositor = false
 compositor_discrete_on_exit = false
 full_tool_logs = false
 speed_as_seconds = false
+track_configs = true          # keep the versions each model config goes through, to go back to one:
+track_configs_max = 50        #   at most this many of each config,
+track_performance = true      #   with the average speed of the requests that ran with it,
+track_performance_min_context = 10000  #   leaving out those that used less context than this
 
 # llama.cpp in router mode: every model in --models-dir, one loaded at a time. Its presets file is
 # llama-presets.ini next to this file (Settings → llama.cpp presets).

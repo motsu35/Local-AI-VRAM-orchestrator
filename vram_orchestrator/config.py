@@ -140,6 +140,9 @@ class ServiceConfig:
     # may load, so the tools pointed there need no plugin. gate_listen is kept while it is off.
     gate_proxy: bool = False
     gate_listen: str = ""
+    # llama.cpp, PolyStrata: the folder its models are in, for Settings → ... model management. Empty:
+    # where its configs say (--models-dir; the folder the profiles' models share).
+    models_folder: str = ""
 
     @property
     def manages_memory(self) -> bool:
@@ -253,6 +256,14 @@ class GlobalConfig:
     # an application's .desktop id (apps.text_editors()).
     log_viewer: str = ""
     log_viewer_command: str = ""
+    # Keep the versions each llama.cpp / Strata config goes through (config_history.py), at most
+    # track_configs_max of each, so an older one can be put back.
+    track_configs: bool = True
+    track_configs_max: int = 50
+    # With each version, the average speed of the requests that ran with it; requests that used fewer
+    # tokens of context than this say little about the config, and do not count.
+    track_performance: bool = True
+    track_performance_min_context: int = 10_000
     # The tray icon's look (tray.ICON_STYLES); a different one per machine tells their icons apart.
     tray_icon: str = "chip"
 

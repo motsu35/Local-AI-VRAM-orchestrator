@@ -49,6 +49,7 @@ all, comma-separated, in `connection_prefix`.
 **Settings → Strata presets** edits the profiles. How the editors, checking, benchmarking and Model
 info work is in [Model settings](PRESETS.md); for PolyStrata:
 
+- New profiles, packs and a tidy models folder: see [model management](MODELS.md).
 - Selecting a model shows the settings in its profile: engine flags (`--tail-skip = 6`) and keys
   (`sampling.temperature = 0.6`, dotted for nested ones). Paths and setup's own keys are left out;
   Preview lists them in gray. `--flag` on its own takes no value, and `!key` / `!--flag` removes one.

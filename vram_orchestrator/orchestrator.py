@@ -11,7 +11,8 @@ from pathlib import Path
 from . import compositor, processes
 from .adapters import Adapter, AdapterError, PollResult, RouterAdapter, make_adapter
 from .background import background
-from .config import Config, ServiceConfig, ServiceKind
+from .config import Config, ServiceConfig, ServiceKind, expand
+from .config_history import ConfigTracker
 from .cuda_profiler import CudaProfiler
 from .events import LOG_LEVEL, Event, EventLevel
 from .gpu import Gpu
@@ -85,6 +86,9 @@ class Orchestrator:
         self._auto_switch = compositor.AutoSwitch()
         # Generation speed and recent requests, read from the services' console output.
         self.perf = PerfMonitor()
+        # The versions the model configs go through, and how fast each ran (config_history.py).
+        self.tracker = ConfigTracker(self)
+        self.perf.on_call = self.tracker.finished
         # Gating state per service, written to its log only when it changes.
         self._gate: dict[str, str] = {}
         self._granted_at: dict[str, float] = {}
@@ -187,6 +191,8 @@ class Orchestrator:
                     rules.append(Rule(folder, Changed.LLAMA, models, subfolders=True))
             elif svc.kind == ServiceKind.POLYSTRATA:
                 rules.append(Rule(STRATA_PRESETS_PATH.parent, Changed.STRATA, exactly(STRATA_PRESETS_PATH.name)))
+                if svc.models_folder:
+                    rules.append(Rule(Path(expand(svc.models_folder)), Changed.STRATA, models, subfolders=True))
                 folder = S.profiles_dir(svc)
                 if folder is None:
                     continue
@@ -206,6 +212,7 @@ class Orchestrator:
             for svc in self.service_configs():
                 if svc.kind == ServiceKind.LLAMACPP:
                     self._reload_llama(svc)
+        self.tracker.sync()
         with self.lock:
             for kind in kinds:
                 self.file_versions[kind] += 1
@@ -250,6 +257,7 @@ class Orchestrator:
                     self.start_service(svc.id)
                 except Exception as e:  # noqa: BLE001 - report any launch failure to the user
                     self.notify(EventLevel.ERROR, f"Could not start {svc.name}: {e}")
+        self.tracker.sync()
         self._thread = background(self._loop, name="orchestrator")
         self.timeline.start()
         self.watcher.set_rules(self.watch_rules())
