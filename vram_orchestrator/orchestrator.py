@@ -8,7 +8,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from . import compositor, processes
+from . import bench_suite, compositor, processes
 from .adapters import Adapter, AdapterError, PollResult, RouterAdapter, make_adapter
 from .background import background
 from .config import Config, ServiceConfig, ServiceKind, expand
@@ -95,6 +95,7 @@ class Orchestrator:
         self._granted_at: dict[str, float] = {}
         self._was_loaded: dict[str, bool] = {}
         self.updater = Updater(self)  # new versions of the orchestrator itself
+        self.benchmarks = bench_suite.Suite(self)  # Performance → Benchmarks
         self.apply_config(config)
         # What each service is doing, ten times a second (Performance → Timeline).
         self.timeline = TimelineRecorder(self)
@@ -149,7 +150,7 @@ class Orchestrator:
                     s.id: (s.idle_timeout, self.adapters[s.id].defers_unload)
                     for s in services
                     if s.manages_memory
-                }
+                } | {bench_suite.SERVICE: (0, False)}  # it asks for the GPU as they do, and never unloads for them
             )
         self.proxy.sync([r for s in services for r in self._routes(s)])
         self.updater.settings_changed()
@@ -271,6 +272,7 @@ class Orchestrator:
         """`stop_services`: stop them whatever the settings say (a restart for an update)."""
         self._stop.set()
         self.updater.stop()
+        self.benchmarks.shutdown()
         if self._watching:
             self.watcher.stop()
             self._watching = False
@@ -363,6 +365,7 @@ class Orchestrator:
 
         with self.lock:
             self.scheduler.observe_gpu(snap.available, snap.total, snap.free)
+            self._observe_benchmark(snap, now)
             for sid, running, usage, busy in observed:
                 self.scheduler.observe_service(sid, running, usage, busy, now)
                 if sid in self.scheduler.services:
@@ -379,6 +382,40 @@ class Orchestrator:
             background(self._execute, action, name=f"action-{action.service}",
                        on_error=lambda e, a=action: self.notify(EventLevel.ERROR, f"{a.service}: {e}"))
         self._compositor_tick(flagged_running, now)
+
+    # ----- the GPU for a benchmark (bench_suite.py) ----------------------------------------
+
+    def _observe_benchmark(self, snap, now: float) -> None:
+        run = bench_suite.Suite.current
+        usage = sum(snap.per_pid.get(pid, 0) for pid in run.pids()) if run is not None else 0
+        self.scheduler.observe_service(bench_suite.SERVICE, run is not None, usage, run is not None, now)
+
+    def take_card(self, run) -> None:
+        """Wait, in the queue with the services, until every other model is off the GPU; then nothing
+        else is let on it until give_card(). Raises what `run` raises when it is stopped."""
+        said = ""
+        with self.lock:
+            self._observe_benchmark(self.gpu.snapshot(), time.monotonic())
+        while True:
+            with self.lock:
+                whole = self.scheduler.total or FALLBACK_REQUEST
+                decision = self.scheduler.request(bench_suite.SERVICE, "", whole, time.monotonic())
+                if decision.status == "granted":
+                    self.scheduler.exclusive = bench_suite.SERVICE
+                    self.scheduler.confirm_loaded(bench_suite.SERVICE)  # it is held by being exclusive
+                    return
+            if decision.message != said:
+                said = decision.message
+                run.say(f"Waiting for the GPU: {said}")
+            run.wait(decision.retry_after)
+
+    def give_card(self) -> None:
+        with self.lock:
+            self.scheduler.exclusive = None
+            self.scheduler.observe_service(bench_suite.SERVICE, False, 0, False, time.monotonic())
+            for key in [k for k in self.scheduler.queue if k[0] == bench_suite.SERVICE]:
+                del self.scheduler.queue[key]
+        self.tick_soon()
 
     # ----- gating state in the service logs ---------------------------------------------
 

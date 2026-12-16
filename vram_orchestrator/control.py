@@ -74,8 +74,9 @@ def register(*classes: type) -> None:
         _CLASSES[cls.__name__] = cls
 
 
-def _register_defaults() -> None:
+def register_defaults() -> None:
     from . import (
+        bench_suite,
         benchmark,
         completion,
         config_history,
@@ -107,6 +108,8 @@ def _register_defaults() -> None:
         memory_report.MemoryReport,
         gpu_counters.CounterCapture, gpu_counters.Series, updater.UpdateStatus,
         network_map.NetNode, network_map.NetService,
+        bench_suite.Setting, bench_suite.Column, bench_suite.Table, bench_suite.ToolInfo, bench_suite.BenchState,
+        bench_suite.RunInfo,
         config_history.Change, estimate.Estimate, estimate.Figure, estimate.Finding,
         organize.Move, organize.ModelPlan, organize.OrganizePlan,
         model_manager.Check, model_manager.ConfigRow, model_manager.ModelRow, model_manager.Overview,
@@ -266,7 +269,7 @@ def _prepare(path: Path) -> None:
 
 def serve(service: ControlService, path: Path | None = None) -> _UnixHTTPServer:
     """Listen on the control socket in a background thread."""
-    _register_defaults()
+    register_defaults()
     path = path or socket_path()
     _prepare(path)
     old = os.umask(0o177)  # the socket is created 0600
@@ -693,6 +696,36 @@ class ControlService:
         from . import network_map
 
         return network_map.build(self.orch)
+
+    # --- benchmarks (bench_suite.py)
+
+    @api()
+    def benchmarks(self) -> list:
+        """The benchmarks there are, and what each can be set to."""
+        return self.orch.benchmarks.infos()
+
+    @api()
+    def benchmark_start(self, tool: str, settings: dict) -> None:
+        if not isinstance(settings, dict):
+            raise RpcError("expected the settings by name")
+        self.orch.benchmarks.start(tool, settings)
+
+    @api()
+    def benchmark_stop(self) -> None:
+        self.orch.benchmarks.stop()
+
+    @api()
+    def benchmark_state(self):
+        """The benchmark that runs, or ran last."""
+        return self.orch.benchmarks.state()
+
+    @api()
+    def benchmark_runs(self, tool: str) -> list:
+        return self.orch.benchmarks.runs(tool)
+
+    @api()
+    def benchmark_result(self, tool: str, run: str):
+        return self.orch.benchmarks.result(tool, str(run))
 
     # --- model files
 

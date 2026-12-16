@@ -17,7 +17,7 @@ from vram_orchestrator import control
 from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig
 from vram_orchestrator.timeline import Limits, Sample, ServiceSample
 
-control._register_defaults()
+control.register_defaults()
 
 
 # ----- codec ------------------------------------------------------------------------------------

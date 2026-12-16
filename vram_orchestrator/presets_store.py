@@ -17,7 +17,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from . import benchmark as B
-from . import completion
+from . import bench_suite, completion
 from . import presets as P
 from . import strata_presets as S
 from .background import background
@@ -109,6 +109,8 @@ class Store:
     def bench_start(self, model: str, defaults: str, own: str, combos: list[dict[str, str]]) -> None:
         if self._job is not None and not self._job.finished:
             raise StoreError(f"a benchmark of {self._job.model} is running")
+        if bench_suite.Suite.current is not None:  # it has the GPU to itself: this would only wait
+            raise StoreError("a benchmark is running (Performance → Benchmarks)")
         if self.orch is None:
             raise StoreError("benchmarks run through the orchestrator; it is not running")
         try:

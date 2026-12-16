@@ -159,7 +159,7 @@ More in [Installing](docs/INSTALL.md).
 | [llama.cpp](docs/LLAMA_CPP.md) | Router mode, gating through Open WebUI, its presets |
 | [PolyStrata](docs/POLYSTRATA.md) | The launcher, the Open WebUI filter, its profiles |
 | [GPU memory](docs/GPU.md) | The GPU process viewer, compositing GPU switching |
-| [Performance](docs/PERFORMANCE.md) | Requests, where speeds come from, the timeline, bottlenecks, memory |
+| [Performance](docs/PERFORMANCE.md) | Requests, where speeds come from, the timeline, bottlenecks, memory, benchmarks |
 | [Profiling](docs/PROFILING.md) | The CUDA profiler and the GPU counter helper |
 | [Logs](docs/LOGS.md) | The Logs tab, Show log and the log viewer, log files |
 | [Headless](docs/HEADLESS.md) | Running on a VM or server, controlled from your desktop over SSH |

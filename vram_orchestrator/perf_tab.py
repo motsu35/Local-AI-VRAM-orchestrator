@@ -1,8 +1,9 @@
-"""Settings → Performance: three subtabs.
+"""Settings → Performance: four subtabs.
 
 Requests: what each service is running now (model, memory, speed) and its recent requests.
 Timeline: a scrolling graph of what each service is doing (timeline_tab.py).
 Memory: where a loaded model's VRAM and RAM go (memory_tab.py).
+Benchmarks: measurements to start, and their results (bench_tab.py).
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .bench_tab import BenchmarksTab
 from .config import ROUTER_KINDS, ServiceKind
 from .memory_tab import MemoryView
 from .perf import HISTORY, STEP, format_context, format_duration, format_speed
@@ -74,6 +76,8 @@ class PerformanceTab(QTabWidget):
         self.addTab(self.timeline, "Timeline")
         self.memory = MemoryView(orch)
         self.addTab(self.memory, "Memory")
+        self.benchmarks = BenchmarksTab(orch)
+        self.addTab(self.benchmarks, "Benchmarks")
 
 
 class RequestsView(QWidget):

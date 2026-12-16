@@ -526,6 +526,34 @@ counters.state = "ready"
 counters.auto = True
 ORCH.gpu_counters = counters
 
+# Benchmarks: the real tools' settings, and a made-up result
+from vram_orchestrator import bench_formats, bench_parallel, bench_suite, polystrata_install  # noqa: E402
+
+polystrata_install.find = lambda svc: None  # the demo has no PolyStrata checkout
+_BENCH_TOOLS = [bench_parallel.ParallelRequests(), bench_formats.ExpertFormats()]
+_BENCH_INFOS = [t.info(CONFIG) for t in _BENCH_TOOLS]
+_BENCH = bench_suite.BenchState(
+    "parallel", "20261204-193002", {s.key: s.default for s in _BENCH_INFOS[0].settings} | {"model": "qwen4-35b-a3b-ud-iq4_xs"},
+    time.mktime((2026, 12, 4, 19, 30, 2, 0, 0, -1)), bench_suite.Phase.DONE, progress=1.0, seconds=5520,
+    folder="state/benchmarks/parallel/20261204-193002",
+    tables=[
+        bench_suite.Table("Speed", bench_parallel.SPEED_COLUMNS, [
+            ["1", "1", "112.0", "112.0", "112.2", "0.3", "0"], ["2", "2", "84.0", "81.9", "163.5", "0.7", "0"],
+            ["4", "4", "65.1", "63.1", "252.1", "0.7", "0"], ["8", "8", "39.4", "38.0", "303.1", "1.0", "0"],
+            ["16", "16", "20.5", "19.9", "318.2", "1.3", "0"], ["32", "16", "18.2", "15.6", "271.5", "33.0", "0"]]),
+        bench_suite.Table("Largest context", bench_parallel.CONTEXT_COLUMNS, [
+            ["1", "287,963", "288k", "57.2", "the largest asked for"],
+            ["2", "158,939", "318k", "12.9", "not enough VRAM to grow the attention cache"],
+            ["4", "81,030", "324k", "9.8", "not enough VRAM to grow the attention cache"],
+            ["8", "37,428", "299k", "7.1", "not enough VRAM to grow the attention cache"],
+            ["16", "6,654", "106k", "6.4", "not enough VRAM to grow the attention cache"]],
+            note="Beyond 16 requests at once the others wait in the queue, and hold no context.")])
+ORCH.benchmarks = lambda: _BENCH_INFOS
+ORCH.benchmark_state = lambda: None
+ORCH.benchmark_runs = lambda tool: [
+    bench_suite.RunInfo(_BENCH.run, _BENCH.started, _BENCH.phase, _BENCH.settings["model"])] if tool == "parallel" else []
+ORCH.benchmark_result = lambda tool, run: _BENCH
+
 # ----- shooting ---------------------------------------------------------------------------------
 
 
@@ -746,6 +774,16 @@ def shoot_settings() -> None:
     mem.usage.topLevelItem(1).setExpanded(False)  # RAM closed: VRAM and Disk both show
     settle()
     save(dlg, "performance_memory.png")
+
+    perf.setCurrentIndex(3)
+    bench = perf.benchmarks
+    deadline = time.monotonic() + 5
+    while (bench.page() is None or not bench.page().tables.count()) and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.02)
+    dlg.resize(1250, 760)
+    settle()
+    save(dlg, "performance_benchmarks.png")
 
     # Timeline, profiler closed: a minute of ComfyUI and llama.cpp
     dlg.resize(1400, 900)

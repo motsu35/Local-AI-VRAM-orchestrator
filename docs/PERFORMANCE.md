@@ -1,7 +1,8 @@
 # Performance
 
-**Settings → Performance** has two views: **Requests**, for what is running now and the last
-requests, and **Timeline**, for what each tool was doing moment by moment, and what held it up. The
+**Settings → Performance** has four views: **Requests**, for what is running now and the last
+requests; **Timeline**, for what each tool was doing moment by moment, and what held it up;
+**Memory**, for where a loaded model's memory goes; and **Benchmarks**, measurements you start. The
 [CUDA profiler and GPU counters](PROFILING.md) sit under the timeline.
 
 ## Requests
@@ -168,3 +169,52 @@ Each figure says where it comes from, and none is guessed (`?`: the tool does no
 - **PolyStrata** reports where its routed experts are, not its other weights, KV cache and
   buffers: those are `?` on the left and in "not accounted for" at the top.
 - Other tools show their measured totals only.
+
+## Benchmarks
+
+![Performance → Benchmarks](images/performance_benchmarks.png)
+
+Choose a benchmark on the left. On the right are its **Settings** (folded away; the defaults are
+fine to start with; hover over one for what it does), **Start benchmark**, and the results, which
+fill in as they are measured. Hover over a column's title for what it means.
+
+- A benchmark needs the GPU to itself. It waits in the orchestrator's queue like any tool: other
+  models unload after their current request. Until it ends, requests that need a model loaded wait.
+  Programs the orchestrator does not manage are not stopped; close those that use the GPU.
+- One runs at a time, in the orchestrator: closing Settings does not stop it, and with a
+  [headless](HEADLESS.md) orchestrator it runs on that machine. **Stop benchmark** ends it and keeps
+  what was measured; quitting the orchestrator stops it too.
+- Each run is kept, with its settings and what its programs printed, in
+  `state/benchmarks/<benchmark>/<date>/`. **Results** shows earlier runs, and **Copy as Markdown**
+  copies the tables to post elsewhere. Delete a run's folder to remove it.
+
+To compare values of one setting of a model instead, see
+[Benchmarking values](PRESETS.md#benchmarking-values).
+
+### Parallel requests
+
+How one PolyStrata model does with several requests at once. For every number under **Requests at
+once** it starts a server of its own, from a copy of the model's profile, and measures:
+
+- **Speed**: that many requests sent together, after a warm-up round: the speed of each, of the
+  slowest, and of all together, and the longest wait for a first token.
+- **Largest context**: the most tokens each of them can hold at the same time. Long prompts double in
+  length until they fail, then the gap is halved. This takes long, up to hours for all the steps of a
+  model with a large context; turn it off for a quick look. A step that leaves less than 2 GB of RAM
+  is ended, and counts as one that did not fit.
+
+strata-poly works on 16 requests at once at most (8 for the other engine); more wait in its queue.
+
+### Weight formats
+
+How fast each quantisation (IQ1_S … Q8_0) runs a mixture-of-experts model's experts on your GPU, with
+PolyStrata's own kernels and random weights: no model is loaded. A smaller format is not always
+faster, so it helps to choose which to download. Set the model's **hidden size**, **expert
+feed-forward size** and **experts per token** (Model info shows them) to measure its shape.
+
+It is compiled for your card the first time, which takes the CUDA toolkit (`nvcc`), `cmake` and a C++
+compiler; if PolyStrata's setup has not built its engine, its kernels are built too (several minutes).
+The PolyStrata folder is only read: what is built is in `state/benchmarks/work/`. NVIDIA cards only.
+
+The figures are the GPU time of the experts in VRAM for one token and one layer: not attention, not
+experts on the CPU, and not how good a format's answers are.

@@ -33,7 +33,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from .background import background
-from .benchmark import Job
+from .bench_suite import in_hand
 from .config import APP_DIR, DEFAULT_UPDATE_URL
 from .control import RpcError
 from .events import EventLevel
@@ -208,13 +208,13 @@ def in_use(status: dict) -> list[str]:
     """What a restart would interrupt, for the user to read: requests, loaded models, jobs. `status`:
     Orchestrator.status()."""
     names = {s["id"]: s["name"] for s in status["services"]}
-    out = [f"{names.get(q['service'], q['service'])}: a request is waiting for VRAM" for q in status["queue"]]
+    out = [f"{names[q['service']]}: a request is waiting for VRAM" for q in status["queue"] if q["service"] in names]
     for s in status["services"]:
         if s.get("busy"):
             out.append(f"{s['name']}: working on a request")
         elif s.get("loaded"):
             out.append(f"{s['name']}: a model is loaded")
-    if Job.active:
+    if in_hand():
         out.append("A benchmark is running")
     if PackJob.current is not None and not PackJob.current.finished:
         out.append(f"The pack of {PackJob.current.name} is being built")
