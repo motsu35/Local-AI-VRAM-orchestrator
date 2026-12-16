@@ -31,7 +31,19 @@ import psutil
 
 from . import control
 from .background import background
-from .bench_types import MODEL, BenchState, Phase, RunInfo, Setting, Table, ToolInfo, checked, markdown, resolved
+from .bench_types import (
+    MODEL,
+    BenchState,
+    Phase,
+    RunInfo,
+    Setting,
+    Table,
+    ToolInfo,
+    checked,
+    markdown,
+    resolved,
+    subject,
+)
 from .benchmark import Job
 from .config import STATE_DIR
 from .control import RpcError
@@ -283,7 +295,8 @@ class Suite:
             folder.mkdir(parents=True)
             work = self.results / "work" / tool
             work.mkdir(parents=True, exist_ok=True)
-            state = BenchState(tool, name, values, started, folder=str(folder), from_model=said)
+            state = BenchState(tool, name, values, started, folder=str(folder), from_model=said,
+                               subject=subject(spec, values))
             run = Suite.current = self._last = Run(self.orch.config, state, folder, work, self.orch.memory_of)
         self._thread = background(self._run, t, run, name="benchmark-suite")
 
@@ -352,12 +365,11 @@ class Suite:
     def runs(self, tool: str) -> list[RunInfo]:
         """The runs of a tool that are kept, newest first."""
         self._tool(tool)
-        main = [s.key for s in self.tools[tool].info(self.orch.config).settings if s.main]
         out = []
         for path in sorted((self.results / tool).glob(f"*/{RESULT}"), reverse=True):
             if (s := _read(path)) is not None:
-                out.append(RunInfo(s.run, s.started, s.phase, ", ".join(str(s.settings[k]) for k in main if k in s.settings),
-                                   s.seconds))
+                # (Runs of older versions have no subject: the model was it.)
+                out.append(RunInfo(s.run, s.started, s.phase, s.subject or str(s.settings.get(MODEL, "")), s.seconds))
         return out
 
     def result(self, tool: str, run: str) -> BenchState:

@@ -16,7 +16,7 @@ PACKAGE = Path(__file__).resolve().parent.parent / "vram_orchestrator"
 GUI = ["tray", "settings_dialog", "general_tab", "update_section", "services_tab", "timeline_tab", "timeline_graph", "profiler_panel",
        "perf_tab", "memory_tab", "gpu_tab", "logs_tab", "logs_page", "network_view", "presets_tab", "strata_tab", "presets_page",
        "models_tab", "strata_models_tab", "config_view", "bench_tab",
-       "bench_fields", "bench_results"]
+       "bench_fields", "bench_results", "tree_combo"]
 
 
 def used_on_orch(module: str) -> dict[str, int]:

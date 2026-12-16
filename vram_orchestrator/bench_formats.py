@@ -18,7 +18,7 @@ import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .bench_servers import StrataSource, facts_of, models
+from .bench_servers import StrataSource, by_engine, facts_of, models
 from .bench_suite import BenchError, Run, Tool
 from .bench_types import Best, Column, Kind, Setting, Table
 from .config import APP_DIR
@@ -252,19 +252,22 @@ class ExpertFormats(Tool):
 
     def settings(self, config) -> list[Setting]:
         StrataSource(config)  # its kernels are what is measured
-        fitting = moe_models(config)
+        groups = moe_models(config)
+        fitting = [label for labels in groups.values() for label in labels]
         shape = lambda key, label, usual, help, low, high: Setting(  # noqa: E731
-            key, label, Kind.INT, None if fitting else usual, help, low, high, from_model=key, manual=usual)
+            key, label, Kind.INT, None if fitting else usual, help, low, high, from_model=key, manual=usual, follows=True)
         return [
             Setting("model", "Shape of", Kind.CHOICE, fitting[0] if fitting else NO_MODEL, "The model whose experts' shape is "
-                    "measured (its weights are not read: random ones do). Only mixture-of-experts models are listed.",
-                    choices=[*fitting, NO_MODEL], main=True),
+                    "measured (its weights are not read: random ones do). Only mixture-of-experts models are listed. "
+                    "None: type the sizes in the settings.", choices=[NO_MODEL, *fitting], main=True,
+                    groups={"": [NO_MODEL], **groups}),
             Setting("formats", "Formats", Kind.PICK, [], "Uncheck the ones you would not use: fewer take less time.",
                     choices=[f for fs in FORMATS.values() for f in fs], groups=FORMATS),
-            shape("hidden", "Hidden size", 2048, "The model's embedding length.", 256, 16384),
-            shape("ff", "Expert feed-forward size", 512, "The model's expert feed-forward length. A format whose blocks "
+            shape("hidden", "Hidden size", 2048, "The model's embedding length. Taken from the model above; choose None "
+                  "there to type it.", 256, 16384),
+            shape("ff", "Expert feed-forward size", 512, "The model's expert feed-forward length, as above. A format whose blocks "
                   "do not divide it is left out.", 64, 16384),
-            shape("experts", "Experts per token", 8, "The model's experts used.", 1, 64),
+            shape("experts", "Experts per token", 8, "The model's experts used, as above.", 1, 64),
             Setting("runs", "Runs", Kind.INT, 2, "How often everything is measured; the runs are averaged.", 1, 10),
             Setting("rounds", "Rounds per run", Kind.INT, 15, "More: less noise. 3 is a quick look.", 1, 100),
             Setting("warp", f"Also with {WARP}=1", Kind.BOOL, True, "An engine switch that is off by default on NVIDIA cards and "
@@ -305,9 +308,10 @@ class ExpertFormats(Tool):
         run.state.notes = notes(measured["usual"])
 
 
-def moe_models(config) -> list[str]:
-    """The labels of the models with routed experts."""
+def moe_models(config) -> dict[str, list[str]]:
+    """The labels of the models with routed experts, by engine."""
     try:
-        return [label for label, m in models(config).items() if "experts" in m.source.facts(m.name)]
+        found = models(config)
     except RpcError:
-        return []
+        return {}
+    return by_engine([label for label, m in found.items() if "experts" in m.source.facts(m.name)], found)

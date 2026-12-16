@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import bench_tasks as T
 from .bench_client import Answer, why
-from .bench_servers import Server, Step, chosen_models, models_settings, port_setting
+from .bench_servers import Server, Step, chosen_models, models_setting, port_setting
 from .bench_speed import figure, warm_up
 from .bench_suite import BenchError, Run, Tool
 from .bench_tasks import Area, Task
@@ -45,7 +45,7 @@ class Quality(Tool):
 
     def settings(self, config) -> list[Setting]:
         return [
-            *models_settings(config),
+            models_setting(config),
             Setting("thinking", "Let them think", Kind.BOOL, False, "Better answers, and several times as long. A model that "
                     "cannot think is not changed by it."),
             Setting("tokens", "Longest answer", Kind.INT, 2048, "Tokens; an answer cut off here is wrong. With thinking, at least "

@@ -213,8 +213,8 @@ To compare values of one setting of a model instead, see
 
 Each model answers a short question, then reads a long prompt and answers with it in its context:
 tokens per second for both, the wait for the first word, how long it took to load, and the VRAM and
-RAM it took. **Models of** chooses llama.cpp's, PolyStrata's or all, and **Models** in the settings
-which of those. Every model is loaded with the same context, so that they compare. One that does not
+RAM it took. **Models** opens a list to check the ones to measure, or all of llama.cpp's or
+PolyStrata's at once. Every model is loaded with the same context, so that they compare. One that does not
 run gets its reason in the table, and the others go on.
 
 ### Speed by context
@@ -270,7 +270,7 @@ and at most 5 seconds and 512 MB. Code that asks for more counts as wrong.
 How fast each quantisation (IQ1_S … Q8_0) runs a mixture-of-experts model's experts on your GPU, with
 PolyStrata's own kernels and random weights: no model is loaded. A smaller format is not always
 faster, so it helps to choose which to download. **Shape of** takes the sizes of one of your models;
-choose **None** to type those of another. **Formats** opens a list to uncheck the ones, or the sizes,
+choose **None** to type others in the settings. **Formats** opens a list to uncheck the ones, or the sizes,
 you would not use.
 
 It is compiled for your card the first time, which takes the CUDA toolkit (`nvcc`), `cmake` and a C++

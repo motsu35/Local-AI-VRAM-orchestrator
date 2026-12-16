@@ -1,26 +1,23 @@
-"""The fields of a benchmark's settings form: one class per bench_types.Kind, and one for a number the model's
-file can say (ModelNumber). field_for() makes the right one; each has value(), set() and changed."""
+"""The fields of a benchmark's settings form: one class per bench_types.Kind, a tree for a choice in groups,
+and those for a number the model's file can say (ModelNumber). field_for() makes the right one; each has value(), set() and changed."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QSize, Qt, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFrame,
     QHBoxLayout,
     QLineEdit,
-    QMenu,
     QSpinBox,
-    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QWidget,
-    QWidgetAction,
 )
 
-from .bench_types import Kind, Setting
+from .bench_types import Kind, Setting, picked, short_name
+from .tree_combo import TreeCombo
 
 
 class Field(QWidget):
@@ -104,13 +101,49 @@ class Number(Field):
 
 
 class ModelNumber(Number):
-    """A number from the model's file, or typed. The value None: the model's."""
+    """A number from the model's file. The value None: the model's."""
 
     def __init__(self, s: Setting):
         super().__init__(s)
         self.said: int | None = None  # what the model says; None: nothing (yet)
         self.manual = s.manual  # what was typed last
         self.editor.setValue(self.manual)
+
+    def model_says(self, value: int | None) -> None:
+        """A model was chosen: what its file says, None where it does not (or none was chosen)."""
+        raise NotImplementedError
+
+
+class FollowingNumber(ModelNumber):
+    """The model's where it says it, and then not to be changed here; else typed (Setting.follows)."""
+
+    def __init__(self, s: Setting):
+        super().__init__(s)
+        self._asked = False  # what the model says is known by now
+
+    def model_says(self, value: int | None) -> None:
+        if self.said is None and self.editor.isEnabled():
+            self.manual = self.editor.value()
+        self._asked, self.said = True, value
+        self.editor.setEnabled(value is None)
+        self.editor.setValue(self.manual if value is None else value)
+
+    def value(self) -> int | None:
+        if self.said is not None or (not self._asked and self.setting.default is None):
+            return None
+        return self.editor.value()
+
+    def set(self, value) -> None:
+        self.manual = self.setting.manual if value is None else value
+        if self.said is None:
+            self.editor.setValue(self.manual)
+
+
+class ModelOrTyped(ModelNumber):
+    """The model's, or typed: a check box says which."""
+
+    def __init__(self, s: Setting):
+        super().__init__(s)
         self._again = False  # it was the model's, until one was chosen that does not say it
         self.auto = QCheckBox("From the model")
         self.auto.setToolTip("Use what the model's file says. Uncheck it to enter a value.")
@@ -147,36 +180,61 @@ class ModelNumber(Number):
             super().set(value)
 
 
-class _Popup(QTreeWidget):
-    def sizeHint(self) -> QSize:
-        """As large as its rows, up to a screenful."""
-        rows, stack = 0, [self.invisibleRootItem()]
-        while stack:
-            item = stack.pop()
-            rows += item.childCount()
-            stack += [item.child(i) for i in range(item.childCount())]
-        height = min(rows, 24) * max(self.sizeHintForRow(0), 18) + 2 * self.frameWidth() + 4
-        bar = self.verticalScrollBar().sizeHint().width()
-        return QSize(max(240, min(640, self.sizeHintForColumn(0) + bar + 24)), height)
+class TreeChoice(Field):
+    """One of many, in groups that fold."""
+
+    def __init__(self, s: Setting):
+        super().__init__(s, TreeCombo())
+        self.tree = self.editor.tree
+        self.items: dict[str, QTreeWidgetItem] = {}
+        for title, choices in s.groups.items():
+            parent = QTreeWidgetItem(self.tree, [title]) if title else self.tree.invisibleRootItem()
+            if title:
+                parent.setFlags(Qt.ItemIsEnabled)  # folds, and cannot be chosen
+            for c in choices:
+                self.items[c] = item = QTreeWidgetItem(parent, [short_name(c, title)])
+                item.setData(0, Qt.UserRole, c)
+        self.tree.expandAll()
+        self._chosen = ""
+        self.tree.itemClicked.connect(self._clicked)
+        self.tree.itemActivated.connect(lambda item, _col: self._choose(item))  # Enter
+
+    def _clicked(self, item: QTreeWidgetItem, _col: int) -> None:
+        if item.childCount():
+            item.setExpanded(not item.isExpanded())
+        else:
+            self._choose(item)
+
+    def _choose(self, item: QTreeWidgetItem) -> None:
+        if item.data(0, Qt.UserRole):
+            self.set(item.data(0, Qt.UserRole))
+            self.editor.hidePopup()
+
+    def value(self) -> str:
+        return self._chosen
+
+    def set(self, value) -> None:
+        if value in self.items and value != self._chosen:
+            self._chosen = value
+            self.tree.setCurrentItem(self.items[value])
+            self.editor.show_text(value)
+            self.changed.emit()
 
 
 class Pick(Field):
-    """Several of many: a button that opens a list of check boxes, in groups with a box of their own. Its value
-    is what is left out (Kind.PICK)."""
+    """Several of many: check boxes in groups that fold and have a box of their own. Its value is what is left
+    out (Kind.PICK)."""
 
     def __init__(self, s: Setting):
-        super().__init__(s, QToolButton())
-        self.tree = tree = _Popup()
-        tree.setHeaderHidden(True)
-        tree.setFrameShape(QFrame.NoFrame)
-        tree.setUniformRowHeights(True)
+        super().__init__(s, TreeCombo())
+        self.tree = tree = self.editor.tree
         tree.setSelectionMode(QTreeWidget.NoSelection)
         self.items: dict[str, QTreeWidgetItem] = {}
         self.all = self._group(tree.invisibleRootItem(), "All")
         for title, choices in (s.groups or {"": s.choices}).items():
             parent = self._group(self.all, title) if title else self.all
             for c in choices:
-                item = QTreeWidgetItem(parent, [c])
+                item = QTreeWidgetItem(parent, [short_name(c, title)])
                 item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
                 item.setCheckState(0, Qt.Checked)
                 self.items[c] = item
@@ -185,15 +243,6 @@ class Pick(Field):
         tree.itemClicked.connect(self._clicked)
         self._pressed_state: Qt.CheckState | None = None
         tree.itemPressed.connect(lambda item, _c: setattr(self, "_pressed_state", item.checkState(0)))
-        self.menu = QMenu(self.editor)
-        action = QWidgetAction(self.menu)
-        action.setDefaultWidget(tree)
-        self.menu.addAction(action)
-        self.editor.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.editor.setArrowType(Qt.DownArrow)
-        self.editor.clicked.connect(self._open)
-        self.row.setStretch(0, 0)
-        self.row.addStretch(1)
         self._changed()
 
     @staticmethod
@@ -202,23 +251,13 @@ class Pick(Field):
         item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable | Qt.ItemIsAutoTristate)
         return item
 
-    def _open(self) -> None:
-        self.menu.popup(self.editor.mapToGlobal(QPoint(0, self.editor.height())))
-
     def _clicked(self, item: QTreeWidgetItem, _col: int) -> None:
         """A click on the words checks like one on the box (which has changed the state by now)."""
         if item.checkState(0) == self._pressed_state:
             item.setCheckState(0, Qt.Unchecked if item.checkState(0) == Qt.Checked else Qt.Checked)
 
     def _changed(self) -> None:
-        chosen = [c for c, item in self.items.items() if item.checkState(0) == Qt.Checked]
-        n = len(chosen)
-        if n == len(self.items):
-            text = f"All {n}"
-        else:
-            names = ", ".join(chosen[:4]) + (", …" if n > 4 else "")
-            text = f"{n} of {len(self.items)}" + (f": {names}" if n else "")
-        self.editor.setText(text if len(text) <= 90 else text[:89] + "…")
+        self.editor.show_text(picked(self.setting, self.value()))
         self.changed.emit()
 
     def value(self) -> list[str]:
@@ -234,6 +273,11 @@ _FIELDS = {Kind.BOOL: Switch, Kind.CHOICE: Choice, Kind.TEXT: Text, Kind.INT: Nu
 
 
 def field_for(s: Setting) -> Field:
-    field = ModelNumber(s) if s.from_model else _FIELDS[Kind(s.kind)](s)
+    if s.from_model:
+        field = FollowingNumber(s) if s.follows else ModelOrTyped(s)
+    elif s.kind == Kind.CHOICE and s.groups:
+        field = TreeChoice(s)
+    else:
+        field = _FIELDS[Kind(s.kind)](s)
     field.set(s.default)
     return field

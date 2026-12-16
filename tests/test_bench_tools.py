@@ -138,17 +138,28 @@ def test_model_comparison(both, tmp_path):
 
 
 @pytest.mark.parametrize(("settings", "models"), [
-    ({"engine": "llama.cpp"}, [L_MOE, L_SMALL]),
-    ({"engine": "PolyStrata", "models": [P_POLY]}, [P_NATIVE]),
+    ({"models": [P_NATIVE, P_POLY]}, [L_MOE, L_SMALL]),
     ({"models": [L_MOE, P_NATIVE]}, [L_SMALL, P_POLY]),
 ])
 def test_which_models_are_compared(both, tmp_path, settings, models):
-    assert [r[0] for r in compare(both, tmp_path, **settings).tables[0].rows] == models
+    state = compare(both, tmp_path, **settings)
+    assert [r[0] for r in state.tables[0].rows] == models
+    assert state.subject == "2 of 4: " + ", ".join(m.split(" ")[0] for m in models)
+
+
+def test_the_models_are_listed_by_engine(both, tmp_path):
+    groups = {"llama.cpp": [L_MOE, L_SMALL], "PolyStrata": [P_NATIVE, P_POLY]}
+    main = {i.id: next(s for s in i.settings if s.main) for i in suite_for(both.config, tmp_path).infos()}
+    assert {k: main[k].groups for k in ("models", "quality", "context", "drafts")} == dict.fromkeys(
+        ("models", "quality", "context", "drafts"), groups)
+    assert main["parallel"].groups == {"PolyStrata": ["p-native", "p-poly"]}
+    assert list(main["formats"].groups) == ["", "llama.cpp", "PolyStrata"]
+    assert main["models"].kind == Y.Kind.PICK and main["context"].kind == Y.Kind.CHOICE
 
 
 def test_no_model_chosen(both, tmp_path):
-    state = compare(both, tmp_path, engine="llama.cpp", models=[L_MOE, L_SMALL])
-    assert state.phase == Phase.FAILED and "No model is chosen" in state.error
+    with pytest.raises(RpcError, match="Models: choose at least one"):
+        compare(both, tmp_path, models=[L_MOE, L_SMALL, P_NATIVE, P_POLY])
 
 
 def test_a_model_that_fails_does_not_end_the_comparison(both, tmp_path):
@@ -324,9 +335,13 @@ def test_settings_left_to_the_model():
 def test_weight_formats_lists_moe_models_and_takes_their_shape(both, tmp_path):
     info = next(i for i in suite_for(both.config, tmp_path).infos() if i.id == "formats")
     spec = {s.key: s for s in info.settings}
-    assert spec["model"].choices[:-1] == [L_MOE, P_NATIVE, P_POLY]
+    assert spec["model"].choices[1:] == [L_MOE, P_NATIVE, P_POLY] and spec["model"].default == L_MOE
     assert Y.resolved(info.settings, Y.checked(info.settings, {}), V.facts_of(both.config, L_MOE)) == {
         "hidden": 2048, "ff": 512, "experts": 8}
+    # What was typed for no model does not stand for one that says its own.
+    typed = Y.checked(info.settings, {"hidden": 4096, "ff": 640, "experts": 4})
+    assert Y.resolved(info.settings, typed, V.facts_of(both.config, L_MOE))["hidden"] == 2048
+    assert Y.resolved(info.settings, typed, {}) == {} and Y.resolved(info.settings, typed, {"hidden": 2048}) == {"hidden": 2048}
     import re
 
     from vram_orchestrator.bench_formats import SOURCE

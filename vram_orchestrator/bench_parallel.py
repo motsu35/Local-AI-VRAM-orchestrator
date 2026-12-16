@@ -21,7 +21,14 @@ import re
 import statistics
 
 from .bench_client import Answer, why
-from .bench_servers import Server, Step, StrataSource, long_prompts, long_text, port_setting
+from .bench_servers import (
+    Server,
+    Step,
+    StrataSource,
+    long_prompts,
+    long_text,
+    port_setting,
+)
 from .bench_suite import BenchError, Run, Tool
 from .bench_types import Best, Column, Kind, Setting, Table
 from .perf import format_tokens
@@ -82,7 +89,7 @@ class ParallelRequests(Tool):
         names = StrataSource(config).names()
         return [
             Setting("model", "Model", Kind.CHOICE, names[0] if names else "", "The PolyStrata profile to measure, with "
-                    "its own settings.", choices=names, main=True),
+                    "its own settings.", choices=names, main=True, groups={str(StrataSource.engine): names}),
             Setting("levels", "Requests at once", Kind.TEXT, "1,2,4,8,16,32", "Each number is a step of its own, with a "
                     f"server of its own. strata-poly works on {StrataSource.SLOTS_POLY} at once at most; more wait in its queue."),
             Setting("speed", "Measure the speed", Kind.BOOL, True, "About a minute per step, and the time the model takes to "

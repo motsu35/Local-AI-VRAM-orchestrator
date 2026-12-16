@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import psutil
 import pytest
+from PySide6.QtWidgets import QCheckBox
 
 from tests.bench_files import SERVER
 from tests.fakes import fake_view
@@ -549,6 +550,57 @@ def test_a_number_is_the_models_or_typed(qapp):
     assert f.value() is None and f.editor.value() == 2048
 
 
+def test_a_number_follows_the_model(qapp):
+    """The shape in Weight formats: the model's, grayed out, or typed when no model is chosen."""
+    from vram_orchestrator.bench_fields import field_for
+
+    f = field_for(Setting("hidden", "Hidden size", Kind.INT, None, low=1, high=9999, from_model="hidden", manual=2048, follows=True))
+    assert f.findChildren(QCheckBox) == [] and f.value() is None  # not asked yet: the orchestrator does
+    f.model_says(4096)
+    assert f.value() is None and f.editor.value() == 4096 and not f.editor.isEnabled()
+    f.model_says(None)
+    assert f.value() == 2048 and f.editor.isEnabled()
+    f.editor.setValue(3000)
+    f.model_says(1024)
+    assert f.value() is None and f.editor.value() == 1024
+    f.model_says(None)
+    assert f.value() == 3000  # what was typed
+    f.set(None)
+    assert f.value() == 2048
+
+
+def test_a_model_is_chosen_from_a_tree(qapp):
+    from vram_orchestrator.bench_fields import field_for
+
+    groups = {"": ["None"], "llama.cpp": ["a (llama.cpp)", "b (llama.cpp)"], "PolyStrata": ["a (PolyStrata)"]}
+    f = field_for(Setting("model", "Model", Kind.CHOICE, "b (llama.cpp)", choices=sum(groups.values(), []), groups=groups))
+    f.show()
+    said = []
+    f.changed.connect(lambda: said.append(f.value()))
+    assert f.value() == f.editor.currentText() == "b (llama.cpp)" and f.tree.currentItem().text(0) == "b"
+    none, llama, strata = (f.tree.topLevelItem(i) for i in range(3))
+    assert (none.text(0), llama.text(0), llama.childCount(), strata.child(0).text(0)) == ("None", "llama.cpp", 2, "a")
+    f.editor.showPopup()
+    assert f.editor.menu.isVisible() and llama.isExpanded()
+    f.tree.itemClicked.emit(llama, 0)  # a group folds, and nothing is chosen
+    assert not llama.isExpanded() and f.editor.menu.isVisible() and said == []
+    f.tree.itemClicked.emit(strata.child(0), 0)
+    assert said == ["a (PolyStrata)"] and not f.editor.menu.isVisible()
+    f.set("gone (llama.cpp)")
+    assert f.value() == "a (PolyStrata)"
+    f.close()
+
+
+def test_models_read_short_in_their_groups(qapp):
+    from vram_orchestrator.bench_fields import field_for
+
+    groups = {"llama.cpp": ["a (llama.cpp)", "b (llama.cpp)"], "PolyStrata": ["c (PolyStrata)"]}
+    s = Setting("models", "Models", Kind.PICK, [], choices=sum(groups.values(), []), groups=groups, main=True)
+    f = field_for(s)
+    f.set(["a (llama.cpp)"])
+    assert f.editor.currentText() == "2 of 3: b, c" == Y.subject([s], {"models": f.value()}) and f.value() == ["a (llama.cpp)"]
+
+
 def test_formats_are_picked_in_groups(qapp):
     from PySide6.QtCore import Qt
 
@@ -556,10 +608,10 @@ def test_formats_are_picked_in_groups(qapp):
 
     groups = {"1 bit": ["A", "B"], "2 bits": ["C"]}
     f = field_for(Setting("formats", "Formats", Kind.PICK, [], choices=["A", "B", "C"], groups=groups))
-    assert f.value() == [] and f.editor.text() == "All 3"
+    assert f.value() == [] and f.editor.currentText() == "All 3"
     one, two = f.all.child(0), f.all.child(1)
     one.setCheckState(0, Qt.Unchecked)  # the group, and so all in it
-    assert f.value() == ["A", "B"] and f.all.checkState(0) == Qt.PartiallyChecked and f.editor.text() == "1 of 3: C"
+    assert f.value() == ["A", "B"] and f.all.checkState(0) == Qt.PartiallyChecked and f.editor.currentText() == "1 of 3: C"
     f.items["A"].setCheckState(0, Qt.Checked)
     assert one.checkState(0) == Qt.PartiallyChecked and f.value() == ["B"]
     f.set(["C", "gone"])

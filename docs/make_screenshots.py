@@ -548,7 +548,7 @@ _BENCH = bench_types.BenchState(
 ORCH.benchmarks = lambda: _BENCH_INFOS
 ORCH.benchmark_state = lambda: None
 ORCH.benchmark_runs = lambda tool: [
-    bench_types.RunInfo(_BENCH.run, _BENCH.started, _BENCH.phase, _BENCH.settings["engine"], _BENCH.seconds)
+    bench_types.RunInfo(_BENCH.run, _BENCH.started, _BENCH.phase, "All 4", _BENCH.seconds)
 ] if tool == _BENCH.tool else []
 ORCH.benchmark_facts = _BENCH_TOOLS.facts
 ORCH.benchmark_result = lambda tool, run: _BENCH

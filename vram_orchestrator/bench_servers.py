@@ -481,34 +481,30 @@ def port_setting() -> Setting:
                    low=1024, high=65535)
 
 
+def by_engine(labels: list[str], found: dict[str, Model]) -> dict[str, list[str]]:
+    """The labels of models, under their engine's name."""
+    out: dict[str, list[str]] = {}
+    for label in labels:
+        out.setdefault(str(found[label].source.engine), []).append(label)
+    return out
+
+
 def model_setting(config) -> Setting:
-    labels = list(models(config))
-    return Setting("model", "Model", Kind.CHOICE, labels[0], "The config to measure, with its own settings.",
-                   choices=labels, main=True)
+    found = models(config)
+    return Setting("model", "Model", Kind.CHOICE, next(iter(found)), "The config to measure, with its own settings.",
+                   choices=list(found), main=True, groups=by_engine(list(found), found))
 
 
-ANY_ENGINE = "All"
-
-
-def models_settings(config) -> list[Setting]:
-    """Several models: of one engine or all, and which of those."""
-    by_engine: dict[str, list[str]] = {}
-    for label, m in models(config).items():
-        by_engine.setdefault(m.source.engine, []).append(label)
-    return [
-        Setting("engine", "Models of", Kind.CHOICE, ANY_ENGINE, "Measure the models of one engine, or all.",
-                choices=[ANY_ENGINE, *by_engine], main=True),
-        Setting("models", "Models", Kind.PICK, [], "Uncheck the ones you do not want. Those of an engine that is not chosen "
-                "above are not measured either way.", choices=[x for labels in by_engine.values() for x in labels], groups=by_engine),
-    ]
+def models_setting(config) -> Setting:
+    found = models(config)
+    return Setting("models", "Models", Kind.PICK, [], "Uncheck the ones you do not want: one, or all of an engine.",
+                   choices=list(found), main=True, groups=by_engine(list(found), found))
 
 
 def chosen_models(run: Run) -> list[Model]:
-    engine, left_out = run.settings["engine"], run.settings["models"]
-    out = [m for label, m in models(run.config).items()
-           if label not in left_out and engine in (ANY_ENGINE, m.source.engine)]
+    out = [m for label, m in models(run.config).items() if label not in run.settings["models"]]
     if not out:
-        raise BenchError("No model is chosen: see Models in the settings.")
+        raise BenchError("None of the models chosen is there any more.")
     return out
 
 

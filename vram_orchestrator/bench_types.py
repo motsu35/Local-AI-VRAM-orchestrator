@@ -33,11 +33,12 @@ class Setting:
     high: float = 1_000_000
     choices: list[str] = field(default_factory=list)
     main: bool = False  # always in sight, beside the Start button: what the benchmark is about
-    groups: dict[str, list[str]] | None = None  # PICK: the choices, under a title each
+    groups: dict[str, list[str]] | None = None  # CHOICE, PICK: the choices, under a title each ("": none)
     # A number the model's file says (Tool.facts): the value None stands for it, and `manual` is what the
     # field starts with for who would rather type one.
     from_model: str = ""
     manual: object = None
+    follows: bool = False  # it is the model's whenever that says it, and typed only otherwise
 
 
 class Best(StrEnum):
@@ -89,6 +90,7 @@ class BenchState:
     settings: dict
     started: float  # wall clock
     phase: Phase = Phase.WAITING
+    subject: str = ""  # what it is about: its main settings, in words
     step: str = ""
     progress: float = 0.0  # 0..1
     tables: list[Table] = field(default_factory=list)
@@ -111,8 +113,30 @@ class RunInfo:
     run: str
     started: float
     phase: Phase
-    subject: str  # its main setting (the model)
+    subject: str
     seconds: float = 0.0
+
+
+# ----- choices in words ------------------------------------------------------------------------------------------
+
+
+def short_name(choice: str, title: str) -> str:
+    """A choice as it reads under its group's title: "a (llama.cpp)" is "a" there."""
+    return choice.removesuffix(f" ({title})") if title else choice
+
+
+def picked(s: Setting, left_out: list[str]) -> str:
+    """What is chosen of a PICK, in a line."""
+    names = [short_name(c, title) for title, choices in (s.groups or {"": s.choices}).items() for c in choices
+             if c not in left_out]
+    if len(names) == len(s.choices):
+        return f"All {len(names)}"
+    text = f"{len(names)} of {len(s.choices)}" + (": " if names else "") + ", ".join(names[:4]) + (", …" if len(names) > 4 else "")
+    return text if len(text) <= 90 else text[:89] + "…"
+
+
+def subject(settings: list[Setting], values: dict) -> str:
+    return ", ".join(picked(s, values[s.key]) if s.kind == Kind.PICK else str(values[s.key]) for s in settings if s.main)
 
 
 # ----- settings ------------------------------------------------------------------------------------------------
@@ -153,8 +177,9 @@ def resolved(settings: list[Setting], values: dict, facts: dict[str, int]) -> di
     """What the model says for the settings that are left to it."""
     out = {}
     for s in settings:
-        if s.from_model and values[s.key] is None:
-            if (said := facts.get(s.from_model)) is None:
+        said = facts.get(s.from_model) if s.from_model else None
+        if s.from_model and (values[s.key] is None or (s.follows and said is not None)):
+            if said is None:
                 raise RpcError(f"{s.label}: the model's file does not say it. Enter a value in the settings.")
             out[s.key] = _checked(s, said)
     return out

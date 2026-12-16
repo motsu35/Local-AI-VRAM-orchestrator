@@ -23,7 +23,7 @@ from .bench_servers import (
     long_text,
     model_setting,
     models,
-    models_settings,
+    models_setting,
     port_setting,
 )
 from .bench_suite import BenchError, Run, Tool
@@ -75,7 +75,7 @@ class ModelComparison(Tool):
 
     def settings(self, config) -> list[Setting]:
         return [
-            *models_settings(config),
+            models_setting(config),
             Setting("long", "Long prompt", Kind.INT, 8000, "Tokens, about.", 1000, 200_000),
             Setting("tokens", "Reply length", Kind.INT, 256, "Tokens each answer has.", 32, 8192),
             Setting("window", "Context", Kind.INT, 32768, "The context every model is loaded with, so that they compare: a "
