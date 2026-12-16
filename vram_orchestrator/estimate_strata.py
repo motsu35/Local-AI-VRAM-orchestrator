@@ -116,7 +116,8 @@ def estimate(cfg: dict, files: ModelFiles, meta: dict, machine: Machine, flags: 
     value = f"≈{share(start)} ({gb(start)} of {gb(w.experts)})"
     if grows and full < start:
         value += f", ≈{share(full)} with the context full"
-    est.figure("Experts in VRAM", value, f"measured on its last load: {last.note}" if last is not None else "")
+    est.figure("Experts in VRAM", value, f"measured on its last load: {last.note}" if last is not None
+               else f"{gb(machine.vram_free)} of VRAM is free for the model")
 
     # --- what the context costs
     if per_token:

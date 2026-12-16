@@ -7,9 +7,12 @@ import sys
 from pathlib import Path
 
 from vram_orchestrator.config import Config, ServiceConfig
+from vram_orchestrator.estimate import Machine
 
 GiB = 1024**3
 MiB = 1024**2
+# A machine for the estimates, the same wherever the tests run.
+CARD = Machine(vram=12 * GiB, vram_others=1 * GiB, ram=64 * GiB, ram_others=14 * GiB, cores=12, threads=24)
 
 
 def _s(text: str) -> bytes:

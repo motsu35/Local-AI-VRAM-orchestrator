@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import html
+from dataclasses import replace
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QGuiApplication
@@ -20,16 +21,15 @@ from PySide6.QtWidgets import (
 
 from . import compositor, desktop
 from .client import OrchestratorClient
-from .config import Config, Expansion, ServiceKind, expand_text
+from .config import Config, Expansion, ServiceConfig, ServiceKind, expand_text
 from .control import Feature, RpcError
 from .form_tools import ERROR_COLOR, SAVED_COLOR, on_any_edit
 from .general_tab import CUSTOM, GeneralTab
 from .gpu_tab import GpuProcessesTab
 from .logs_tab import LogsTab
 from .perf_tab import PerformanceTab
-from .presets_tab import LlamaPresetsTab
+from .presets_page import LlamaPage, StrataPage
 from .services_tab import ServicesTab
-from .strata_tab import StrataPresetsTab
 
 
 class SettingsDialog(QDialog):
@@ -50,20 +50,21 @@ class SettingsDialog(QDialog):
         self.config = copy.deepcopy(config)
 
         tabs = QTabWidget()
-        self.general = GeneralTab(self.config.general, self.local, self.desktop, self._offers)
+        self.general = GeneralTab(self.config.general, self.local, self.desktop, self._offers,
+                                  orch.clear_config_history if orch is not None else None)
         tabs.addTab(self.general, "General")
         self.services = ServicesTab(self.config, self._expand, self._offers, self.desktop, orch)
         tabs.addTab(self.services, "Services")
-        self.presets_tab = LlamaPresetsTab(self.config, orch)
-        tabs.addTab(self.presets_tab, PRESETS_LABELS["presets_tab"])
-        self.strata_tab = None
+        self.llama_page = LlamaPage(self.config, orch)
+        tabs.addTab(self.llama_page, PRESETS_LABELS["llama_page"])
+        self.strata_page = None
         self.logs_tab = None
         if self._has_strata():
-            self.strata_tab = StrataPresetsTab(self.config, orch)
-            tabs.addTab(self.strata_tab, PRESETS_LABELS["strata_tab"])
+            self.strata_page = StrataPage(self.config, orch)
+            tabs.addTab(self.strata_page, PRESETS_LABELS["strata_page"])
         # The presets tabs show the files of these services. Once saved services differ, a tab is
         # filled again the next time it is shown (named here until then).
-        self._presets_for = copy.deepcopy(self.config.services)
+        self._presets_for = self._sources()
         self._stale_presets: set[str] = set()
         tabs.currentChanged.connect(self._tab_shown)
         if orch is not None:
@@ -107,7 +108,7 @@ class SettingsDialog(QDialog):
         self._change_check.setSingleShot(True)
         self._change_check.setInterval(CHANGE_CHECK_MS)
         self._change_check.timeout.connect(self._update_changed)
-        for tab in (self.general, self.services, self.presets_tab, self.strata_tab):
+        for tab in (self.general, self.services, self.llama_page, self.strata_page):
             if tab is not None:
                 on_any_edit(tab, self._change_check.start)
         self.services.structure_changed.connect(self._change_check.start)
@@ -160,7 +161,7 @@ class SettingsDialog(QDialog):
             self.logs_tab.select_source(sid)
 
     def _benchmarking(self) -> list:
-        return [t for t in (self.presets_tab, self.strata_tab) if t is not None and t.benchmark_running()]
+        return [t for t in (self.llama_page, self.strata_page) if t is not None and t.benchmark_running()]
 
     def done(self, result: int) -> None:
         """Closing Settings ends a running benchmark (it puts its result in a tab that goes away)."""
@@ -180,23 +181,27 @@ class SettingsDialog(QDialog):
     def _has_strata(self) -> bool:
         return any(s.kind == ServiceKind.POLYSTRATA for s in self.config.services)
 
+    def _sources(self) -> list[ServiceConfig]:
+        """The services as the presets pages read them. Their models folder is the pages' own setting."""
+        return [replace(s, models_folder="") for s in copy.deepcopy(self.config.services)]
+
     def _services_saved(self) -> None:
         """After a save: if the services changed since the presets tabs were filled, flag them to be
         filled again when shown (the one on screen now), and add or drop the Strata presets tab."""
-        if self.config.services == self._presets_for:
+        if self._sources() == self._presets_for:
             return
-        self._presets_for = copy.deepcopy(self.config.services)
+        self._presets_for = self._sources()
         self._stale_presets = {name for name in PRESETS_LABELS if getattr(self, name) is not None}
-        if self._has_strata() and self.strata_tab is None:
-            self.strata_tab = StrataPresetsTab(self.config, self.orch)
-            self.tabs.insertTab(self.tabs.indexOf(self.presets_tab) + 1, self.strata_tab, PRESETS_LABELS["strata_tab"])
-            on_any_edit(self.strata_tab, self._change_check.start)
-            self._stale_presets.discard("strata_tab")
-        elif not self._has_strata() and self.strata_tab is not None and not self.strata_tab.benchmark_running():
-            self.tabs.removeTab(self.tabs.indexOf(self.strata_tab))
-            self.strata_tab.deleteLater()
-            self.strata_tab = None
-            self._stale_presets.discard("strata_tab")
+        if self._has_strata() and self.strata_page is None:
+            self.strata_page = StrataPage(self.config, self.orch)
+            self.tabs.insertTab(self.tabs.indexOf(self.llama_page) + 1, self.strata_page, PRESETS_LABELS["strata_page"])
+            on_any_edit(self.strata_page, self._change_check.start)
+            self._stale_presets.discard("strata_page")
+        elif not self._has_strata() and self.strata_page is not None and not self.strata_page.benchmark_running():
+            self.tabs.removeTab(self.tabs.indexOf(self.strata_page))
+            self.strata_page.deleteLater()
+            self.strata_page = None
+            self._stale_presets.discard("strata_page")
         self._tab_shown(self.tabs.currentIndex())
 
     def _tab_shown(self, index: int) -> None:
@@ -226,8 +231,14 @@ class SettingsDialog(QDialog):
         """The settings as the dialog shows them now (unchecked), to compare with what was saved."""
         shown = copy.deepcopy(self.config)
         self.services.form_into(shown)
+        self._folders_into(shown)
         self.general.into(shown.general)
         return shown
+
+    def _folders_into(self, config: Config) -> None:
+        for page in (self.llama_page, self.strata_page):
+            if page is not None:
+                page.settings_into(config)
 
     def _remember_saved(self) -> None:
         self._saved = self._shown()
@@ -235,7 +246,7 @@ class SettingsDialog(QDialog):
 
     def has_changes(self) -> bool:
         return (self._shown() != self._saved or self.general.login.isChecked() != self._saved_login
-                or any(t.has_changes() for t in (self.presets_tab, self.strata_tab) if t is not None))
+                or any(t.has_changes() for t in (self.llama_page, self.strata_page) if t is not None))
 
     def _update_changed(self) -> None:
         """The button that leaves says Cancel while there is something to lose, else Close."""
@@ -257,12 +268,13 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, "Duplicate IDs", "Every service needs a unique ID.")
             return False
         self.general.into(self.config.general)
+        self._folders_into(self.config)
         if self.config.general.log_viewer == CUSTOM and not self.config.general.log_viewer_command:
             QMessageBox.warning(self, "Log viewer", "Give the application for the custom log viewer.")
             return False
-        if self.presets_tab.has_changes() and not self.presets_tab.save():
+        if self.llama_page.has_changes() and not self.llama_page.save():
             return False
-        if self.strata_tab is not None and self.strata_tab.has_changes() and not self.strata_tab.save():
+        if self.strata_page is not None and self.strata_page.has_changes() and not self.strata_page.save():
             return False
         if self.local:
             desktop.set_autostart(self.general.login.isChecked())
@@ -280,6 +292,6 @@ class SettingsDialog(QDialog):
         return True
 
 
-PRESETS_LABELS = {"presets_tab": "llama.cpp presets", "strata_tab": "Strata presets"}  # attribute -> tab
+PRESETS_LABELS = {"llama_page": "llama.cpp presets", "strata_page": "Strata presets"}  # attribute -> tab
 STATUS_AFTER_SAVE_MS = 1500
 CHANGE_CHECK_MS = 150

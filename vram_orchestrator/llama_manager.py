@@ -76,7 +76,10 @@ class LlamaManager(ModelManager):
             check = Check(Status.OK, "its model is there")
         return ConfigRow(name, check, str(self.store.path))
 
-    def no_config(self) -> Check:
+    def no_config(self, model: FoundModel) -> Check:
+        if not self._router_name(model):
+            return Check(Status.BAD, "llama-server does not find it: it looks in --models-dir and one folder deep. Organize "
+                                     "the folder, or make a config that names its file")
         return Check(Status.WARN, "no config of its own: it runs on the defaults ([*])")
 
     def apply_to_running(self, configs: list[str]) -> str | None:

@@ -14,7 +14,8 @@ from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig
 
 PACKAGE = Path(__file__).resolve().parent.parent / "vram_orchestrator"
 GUI = ["tray", "settings_dialog", "general_tab", "services_tab", "timeline_tab", "timeline_graph", "profiler_panel",
-       "perf_tab", "memory_tab", "gpu_tab", "logs_tab", "presets_tab", "strata_tab"]
+       "perf_tab", "memory_tab", "gpu_tab", "logs_tab", "presets_tab", "strata_tab", "presets_page",
+       "models_tab", "strata_models_tab", "config_view"]
 
 
 def used_on_orch(module: str) -> dict[str, int]:

@@ -157,8 +157,8 @@ class ModelManager:
         """The config, and whether it can work."""
         raise NotImplementedError
 
-    def no_config(self) -> Check:
-        """What it means that a model has no config."""
+    def no_config(self, model: FoundModel) -> Check:
+        """What it means that `model` has no config."""
         raise NotImplementedError
 
     def pack_check(self, model: FoundModel, configs: list[str]) -> Check | None:
@@ -233,7 +233,7 @@ class ModelManager:
             used |= set(names)
             rows = [self.config_row(n) for n in names]
             if not rows:
-                check = self.no_config()
+                check = self.no_config(m)
             elif bad := [r for r in rows if r.check.status in (Status.WARN, Status.BAD)]:
                 check = Check(Status.WARN, f"{len(bad)} of {len(rows)} configs need a look: {bad[0].check.text}"
                               if len(rows) > 1 else bad[0].check.text)

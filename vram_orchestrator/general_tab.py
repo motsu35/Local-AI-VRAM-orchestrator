@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QWidget,
 )
@@ -23,19 +24,21 @@ from PySide6.QtWidgets import (
 from . import apps
 from . import desktop as desktop_files
 from .config import GlobalConfig
-from .control import Feature
-from .form_tools import desktop_only, spin
+from .control import Feature, RpcError
+from .form_tools import TokenSpin, desktop_only, spin
 
 CUSTOM = "custom"  # GlobalConfig.log_viewer: the command in log_viewer_command
 
 
 class GeneralTab(QWidget):
     def __init__(self, general: GlobalConfig, local: bool, desktop: bool, offers: Callable[[Feature], bool],
-                 parent=None):
+                 clear_history: Callable[[], int] | None = None, parent=None):
         """`local` / `desktop`: the orchestrator runs on this machine / has a desktop; `offers(feature)`:
-        whether it can do that (control.Feature)."""
+        whether it can do that (control.Feature); `clear_history`: forgets every config's history, and
+        says how many had one (None: there is no orchestrator to ask)."""
         super().__init__(parent)
         self.local, self.desktop, self._offers = local, desktop, offers
+        self._clear_history = clear_history
         g = general
         form = QFormLayout(self)
 
@@ -174,11 +177,12 @@ class GeneralTab(QWidget):
         self.log_viewer.currentIndexChanged.connect(self._viewer_changed)
         self._viewer_changed()
 
+        # Below a line: the history of the model configs (config_history.py).
+        form.addRow(_line())
+        self._tracking_rows(form, g)
+
         # Below a line: how this machine's orchestrator looks in the tray.
-        line = QFrame()
-        line.setFrameShape(QFrame.HLine)
-        line.setFrameShadow(QFrame.Sunken)
-        form.addRow(line)
+        form.addRow(_line())
         from .tray import ICON_STYLES, draw_icon
 
         self.tray_icon = QComboBox()
@@ -191,6 +195,62 @@ class GeneralTab(QWidget):
             "orchestrator, give each its own to tell their icons apart."
         )
         form.addRow("Tray icon:", self.tray_icon)
+
+    def _tracking_rows(self, form: QFormLayout, g: GlobalConfig) -> None:
+        self.track = QCheckBox("Track config changes")
+        self.track.setChecked(g.track_configs)
+        self.track.setToolTip(
+            "Keep each version a model config goes through, whether it is changed here or in its file, to compare\n"
+            "with and to go back to (llama.cpp / Strata presets → model management)."
+        )
+        form.addRow(self.track)
+        self.track_max = spin(1, 1000, g.track_configs_max, "")
+        self.track_max.setToolTip("How many versions of each config are kept; the oldest go first.")
+        self.clear_history = QPushButton("Clear all config history")
+        self.clear_history.setToolTip("Forget the older versions and the averages of every config. The configs stay as they are.")
+        self.clear_history.clicked.connect(self._ask_clear_history)
+        form.addRow(_row(24, QLabel("Max config changes to track:"), self.track_max, self.clear_history))
+        self.track_speed = QCheckBox("Record performance averages for config versions")
+        self.track_speed.setChecked(g.track_performance)
+        self.track_speed.setToolTip(
+            "With each version, the average generation speed of the requests that ran with it (those in\n"
+            "Performance → Requests), to see whether a change made the model faster."
+        )
+        form.addRow(_row(24, self.track_speed))
+        self.track_context = TokenSpin(0, 1_000_000, g.track_performance_min_context)
+        self.track_context.setToolTip(
+            "Requests that used fewer tokens of context than this do not count: a short one is fast with any config.\n"
+            "Applies to requests from now on. Type 16000 or 16k."
+        )
+        self.track_context_label = QLabel("Ignore performance averaging on requests with less than this much used context:")
+        form.addRow(_row(48, self.track_context_label, self.track_context))
+        for box in (self.track, self.track_speed):
+            box.toggled.connect(self._tracking_toggled)
+        self._tracking_toggled()
+
+    def _tracking_toggled(self) -> None:
+        on, speed = self.track.isChecked(), self.track_speed.isChecked()
+        self.track_max.setEnabled(on)
+        self.clear_history.setEnabled(on and self._clear_history is not None)
+        self.track_speed.setEnabled(on)
+        self.track_context.setEnabled(on and speed)
+        self.track_context_label.setEnabled(on and speed)
+
+    def _ask_clear_history(self) -> None:
+        answer = QMessageBox.question(
+            self, "Clear all config history",
+            "Forget the older versions and the performance averages of <b>every</b> llama.cpp and Strata config?<br><br>"
+            "To clear a single config's history instead, go to its tool's presets → model management, select the config, "
+            "and press Clear config history there.<br><br>The configs themselves stay as they are.",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            n = self._clear_history()
+        except (RpcError, ConnectionError, OSError) as e:
+            QMessageBox.warning(self, "Clear all config history", f"The history could not be cleared: {e}")
+            return
+        QMessageBox.information(self, "Clear all config history", f"The history of {n} config{'s' if n != 1 else ''} was cleared.")
 
     def _follow_up_toggled(self) -> None:
         on = self.follow_up.isChecked()
@@ -222,9 +282,20 @@ class GeneralTab(QWidget):
         g.compositor_discrete_on_exit = self.compositor_exit.isChecked()
         g.speed_as_seconds = self.speed_seconds.isChecked()
         g.full_tool_logs = self.full_logs.isChecked()
+        g.track_configs = self.track.isChecked()
+        g.track_configs_max = self.track_max.value()
+        g.track_performance = self.track_speed.isChecked()
+        g.track_performance_min_context = self.track_context.value()
         g.tray_icon = self.tray_icon.currentData() or "chip"
         g.log_viewer = self.log_viewer.currentData() or ""
         g.log_viewer_command = self.log_command.text().strip()
+
+
+def _line() -> QFrame:
+    line = QFrame()
+    line.setFrameShape(QFrame.HLine)
+    line.setFrameShadow(QFrame.Sunken)
+    return line
 
 
 def _row(indent: int, *widgets) -> QHBoxLayout:

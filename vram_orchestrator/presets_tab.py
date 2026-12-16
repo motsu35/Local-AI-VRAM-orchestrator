@@ -17,7 +17,7 @@ import html
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QPalette, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QGroupBox,
@@ -37,6 +37,8 @@ from . import completion
 from . import presets as P
 from .completing_edit import CompletingEdit, KeyInfo, line_key, value_span
 from .config import Config
+from .estimate_llama import long_name
+from .form_tools import CHANGED_COLOR
 from .model_info import ModelInfoView
 from .presets_bench import SAVED_COLOR, BenchmarkControls
 from .presets_doc import PresetsDocument
@@ -49,7 +51,6 @@ INSTALLED = Qt.UserRole + 1
 SAVED_MS = 3000  # how long the confirmation replaces the hint under the editors
 BENCH_DONE_MS = 15000  # how long a benchmark's outcome (or a note on saving) stays in the hint
 DISK_CHECK_MS = 1000
-CHANGED_COLOR = "#d9822b"
 
 
 def _editor() -> CompletingEdit:
@@ -57,6 +58,8 @@ def _editor() -> CompletingEdit:
 
 
 class PresetsTab(QWidget):
+    shown = Signal()  # show_model(): bring this tab to the front
+
     PLACEHOLDER = "No overrides: this model uses the defaults."
     HINT = ""
     DEFAULTS_TITLE = "Defaults (every model)"
@@ -422,9 +425,9 @@ class PresetsTab(QWidget):
         if version == self._disk_version or self.benchmark.state is not None:  # it writes its own files
             return
         self._disk_version = version
-        self._disk_changed()
+        self.follow_disk()
 
-    def _disk_changed(self) -> None:
+    def follow_disk(self) -> None:
         """The presets file, the profiles or the models changed outside this tab: show them, keeping
         any edits not saved yet (and saying that saving overwrites what changed)."""
         try:
@@ -493,6 +496,35 @@ class PresetsTab(QWidget):
         self.doc.set_value(model, key, value)
         if model == self._editing:
             self._edit(model)
+
+    def show_model(self, model: str) -> None:
+        """Open `model`'s settings in the editor (from the model management tab)."""
+        self.shown.emit()
+        for i in range(self.models.count()):
+            if self.models.item(i).data(Qt.UserRole) == model:
+                self.models.setCurrentRow(i)
+                self.right_tabs.setCurrentIndex(0)
+                return
+
+    def _key_in(self, model: str, key: str) -> str:
+        """`key` as `model`'s settings spell it, if they set it."""
+        return key
+
+    def add_settings(self, model: str, lines: str) -> None:
+        """Put setting lines into `model`'s settings, over those of the same keys; not saved yet."""
+        for line in lines.splitlines():
+            key, span = line_key(line), value_span(line)
+            if key is None:
+                continue
+            if span is not None:
+                self.set_value(model, self._key_in(model, key), line[span[0] : span[1]])
+                continue
+            # A switch (--flag), or a removal (!--flag): a line of its own, in place of the key's others.
+            kept = [ln for ln in self.doc.section(model).splitlines() if line_key(ln) != key]
+            self.doc.set_section(model, "\n".join([*kept, line.strip()]))
+            if model == self._editing:
+                self._edit(model)
+        self.style_model(model)
 
     def shade(self) -> None:
         self.override.set_shaded({
@@ -565,3 +597,8 @@ class LlamaPresetsTab(PresetsTab):
     KIND = PresetsKind.LLAMA
     WATCH = Changed.LLAMA
     _judge = staticmethod(judge_llama)
+
+    def _key_in(self, model: str, key: str) -> str:
+        """llama-server has several names for most settings (ctx-size, c)."""
+        same = long_name(key)
+        return next((k for k in self._options(self.doc.section(model)) if long_name(k) == same), key)

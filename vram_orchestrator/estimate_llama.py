@@ -21,11 +21,15 @@ _SPELLINGS = {
 _OFF = {"0", "off", "false", "no", "disabled"}
 
 
+def long_name(key: str) -> str:
+    return _SPELLINGS.get(key, key)
+
+
 def normal(options: dict[str, str]) -> dict[str, str]:
     """The options by their long names; `no-x = on` reads as `x = off`, as llama-server takes it."""
     out = {}
     for key, value in options.items():
-        key = _SPELLINGS.get(key, key)
+        key = long_name(key)
         if key.startswith("no-"):
             key, value = key[3:], "on" if value.strip().lower() in _OFF else "off"
         out[key] = value

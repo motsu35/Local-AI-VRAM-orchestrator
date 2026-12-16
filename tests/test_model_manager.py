@@ -7,14 +7,11 @@ from types import SimpleNamespace
 import pytest
 
 from tests.fakes import view_stores
-from tests.model_files import GiB, MiB, PolyStrata, llama_config, mmproj, model, write_gguf
+from tests.model_files import CARD, GiB, MiB, PolyStrata, llama_config, mmproj, model, write_gguf
 from vram_orchestrator import presets as P
-from vram_orchestrator.estimate import Machine
 from vram_orchestrator.model_manager import ModelManager
 from vram_orchestrator.presets_store import StoreError
 from vram_orchestrator.strata_packs import PackJob
-
-CARD = Machine(vram=12 * GiB, vram_others=1 * GiB, ram=64 * GiB, ram_others=14 * GiB, cores=12, threads=24)
 
 
 @pytest.fixture(autouse=True)
@@ -58,14 +55,28 @@ def test_each_model_says_whether_it_has_a_config_and_a_pack(poly):
     assert "not a folder" in m.overview("/nowhere").problem
 
 
+@pytest.mark.parametrize("files, folder", [
+    (["a-Q8_0.gguf"], "models"),  # loose in the folder: not the folder above it, whatever else is there
+    (["a-Q8_0.gguf", "b/Q8_0/b-Q8_0.gguf"], "models"),
+    (["a/Q8_0/a-Q8_0.gguf"], "models"),
+    (["a/a-Q8_0.gguf", "b/b-Q8_0.gguf"], "models"),
+    (["a/a-Q8_0.gguf"], "models/a"),  # cannot be told from a loose one
+])
+def test_the_folder_is_guessed_from_the_profiles_never_too_high(poly, files, folder):
+    for i, name in enumerate(files):
+        poly.profile(f"p{i}", model(poly.models / name), poly.root / "pack")
+    assert manager(poly.config("p0")).overview("").folder == str(poly.root.parent / folder)
+
+
 def test_a_llama_model_without_a_section_runs_on_the_defaults(tmp_path):
     models, ini = tmp_path / "m", tmp_path / "p.ini"
     a = model(models / "a-Q4_0.gguf", "llama")
     model(models / "b" / "b-Q4_0.gguf", "llama")
+    model(models / "deep" / "Q4_0" / "deep-Q4_0.gguf", "llama")  # the router looks one folder deep
     ini.write_text(f"version = 1\n\n[a-Q4_0]\nctx-size = 1\n\n[a-long]\nmodel = {a}\nctx-size = 2\n\n[gone]\nctx-size = 3\n")
     view = manager(llama_config(models, ini), "llama").overview("")
     assert [(m.name, [c.name for c in m.configs], m.config.status, m.pack) for m in view.models] == [
-        ("a", ["a-long", "a-Q4_0"], "ok", None), ("b", [], "warn", None)]
+        ("a", ["a-long", "a-Q4_0"], "ok", None), ("b", [], "warn", None), ("deep", [], "bad", None)]
     assert [c.name for c in view.others] == ["gone"]
 
 
@@ -245,7 +256,7 @@ def test_the_last_load_counts_when_it_ran_with_the_same_settings(poly):
     log.write_text(start + loaded)
     assert figure().note == "measured on its last load: 250 of 2,560 experts" and figure().value.startswith("≈10% (3.0 GB")
     log.write_text(start.replace("32768", "4096") + loaded)  # other settings then: they say nothing about these
-    assert figure().note == ""
+    assert "measured" not in figure().note
 
 
 @pytest.mark.parametrize("body, fix", [

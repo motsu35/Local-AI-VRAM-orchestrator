@@ -57,13 +57,22 @@ class StrataManager(ModelManager):
                 for name, paths in self.store.profiles.items()}
 
     def default_folder(self) -> Path | None:
-        """The folder most of the profiles' models are in."""
-        bases = Counter()
+        """The folder most of the profiles' models are in. It is searched, so it is only taken to be above a
+        model's own folder where that is plain: never a folder that merely holds one with models."""
+        bases, alone = Counter(), set()
         for path in (f for files in self.weights_of().values() for f in files):
             folder = path.parent
             if is_quant(folder.name) or (folder.parent / STRATA_EXTRAS).is_dir():
                 folder = folder.parent
+            elif not (folder / STRATA_EXTRAS).is_dir():
+                alone.add(folder)  # one model's folder, or the folder of them all
+                bases[folder] += 1
+                continue
             bases[folder.parent] += 1
+        # Several folders side by side, with a model each: they are the models' own.
+        for parent, count in Counter(folder.parent for folder in alone).items():
+            if count > 1 or parent in bases:
+                bases[parent] += count
         return bases.most_common(1)[0][0] if bases else None
 
     def config_row(self, name: str) -> ConfigRow:
@@ -95,7 +104,7 @@ class StrataManager(ModelManager):
         missing = [v for v in dict.fromkeys(named) if v and not (base / os.path.expanduser(v)).exists()]
         return [Path(v).name for v in missing]
 
-    def no_config(self) -> Check:
+    def no_config(self, model: FoundModel) -> Check:
         return Check(Status.BAD, "no profile points at it, so PolyStrata does not offer it")
 
     def apply_to_running(self, configs: list[str]) -> str | None:
