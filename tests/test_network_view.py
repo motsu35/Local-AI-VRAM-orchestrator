@@ -112,6 +112,7 @@ def test_the_map_follows_the_machine(tmp_path, monkeypatch):
         assert net["tool"].on_demand.state == Listen.YES and net["tool"].on_demand.addresses == [f"127.0.0.1:{demand}"]
         assert net["tool"].service.state == Listen.SOON and net["tool"].gate is None
         assert net["llama"].gate.state == Listen.YES and net["llama"].on_demand is None
+        assert not net["llama"].gate.open and not net["llama"].hop_open
         assert net["clash"].on_demand.state == Listen.PROBLEM and "is taken by" in net["clash"].on_demand.note
         assert net["off"].gate.note == "off while the service is disabled" and net["off"].service.note == "disabled"
 
@@ -170,6 +171,22 @@ def test_each_way_to_a_service_is_an_arrow(diagram, qapp):
         qapp.processEvents()
         assert all(0 <= b.rect.left() < b.rect.right() <= max(diagram.width(), 760) for b in diagram.blocks)
     assert not diagram.grab().isNull()
+
+
+def test_arrows_tell_local_from_network_access(diagram):
+    from vram_orchestrator.network_view import IDLE_COLOR
+    from vram_orchestrator.network_view import LOCAL_COLOR as LOCAL
+    from vram_orchestrator.network_view import NETWORK_COLOR as NETWORK
+
+    def colors(service, gate, **over):
+        diagram.show_services([NetService("a", "A", True, service, gate=gate, **over)])
+        return [a.color for a in diagram.arrows]  # to the gate, on to the service, past the gate
+
+    shared = node(address="0.0.0.0:80", open=True)
+    assert colors(node(), shared) == [NETWORK, LOCAL, LOCAL]
+    assert colors(shared, node()) == [LOCAL, LOCAL, NETWORK]  # the gate itself still goes over 127.0.0.1
+    assert colors(shared, shared, hop_open=True) == [NETWORK] * 3
+    assert colors(node(Listen.NO), shared) == [NETWORK, IDLE_COLOR, IDLE_COLOR]
 
 
 def test_the_tooltip_has_what_does_not_fit(diagram):

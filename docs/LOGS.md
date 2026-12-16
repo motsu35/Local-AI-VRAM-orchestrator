@@ -41,10 +41,14 @@ runs, a port another program has taken, and a service that runs but does not lis
 
 | Colour | What |
 |---|---|
-| Green | listening; a solid arrow: requests can go this way now (thicker while connections are open) |
+| Green | listening; an arrow: requests can go this way now, within this machine only (`127.0.0.1`) |
+| Purple arrow | requests can go this way now from other machines too: the address is on a network interface |
 | Orange | starting, or asleep until the first connection |
 | Gray, dashed | not listening |
 | Red | needs a look; the block says why |
+
+An arrow is thicker while connections are open. So a service on `127.0.0.1` behind a gate on `0.0.0.0` has a
+purple arrow to the gate and a green one from there to the service.
 
 Hover a block for the process behind it and any other ports it listens on. For a
 [headless](HEADLESS.md) orchestrator, it is that machine's network.

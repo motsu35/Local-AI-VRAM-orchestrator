@@ -23,6 +23,9 @@ from .network_map import Listen, NetNode, NetService
 REFRESH_MS = 1000
 IDLE_COLOR = "#8a8f98"
 COLORS = {Listen.YES: SAVED_COLOR, Listen.SOON: CHANGED_COLOR, Listen.NO: IDLE_COLOR, Listen.PROBLEM: ERROR_COLOR}
+# An arrow a request can take now: to an address only this machine reaches, or to one on a network interface.
+LOCAL_COLOR, NETWORK_COLOR = SAVED_COLOR, "#9b59d0"
+ARROWS = ((LOCAL_COLOR, "this machine only"), (NETWORK_COLOR, "open to your network"))
 LEGEND = ((Listen.YES, "listening"), (Listen.SOON, "starting, or asleep until it is needed"),
           (Listen.NO, "not listening"), (Listen.PROBLEM, "needs a look"))
 
@@ -121,19 +124,26 @@ class NetworkDiagram(QWidget):
                 rect = QRectF(proxy_x, lane_y, block_w, h)
                 self.blocks.append(_Block(rect, title, node, s, what))
                 mid, up = rect.center().y(), node.state == Listen.YES
-                self._arrow(MARGIN + clients_w, proxy_x, mid, up, node, busy=node.connections > 0)
-                self._arrow(proxy_x + block_w, service_x, mid, up and service_up, s.service, busy=node.connections > 0)
+                busy = node.connections > 0
+                self._arrow(MARGIN + clients_w, proxy_x, mid, up, node, node.open, busy=busy)
+                # The proxy's own way on, whatever else the service listens on.
+                self._arrow(proxy_x + block_w, service_x, mid, up and service_up, s.service, s.hop_open, busy=busy)
                 lane_y += h + GAP / 2
             label = ("directly, past the gate" if s.gate is not None else "directly") if lanes else ""
-            self._arrow(MARGIN + clients_w, service_x, lane_y + heights[-1] / 2, service_up, s.service, label)
+            self._arrow(MARGIN + clients_w, service_x, lane_y + heights[-1] / 2, service_up, s.service, s.service.open, label)
             y += total + GAP
         bottom = max(y - GAP, MARGIN + 4 * line)
         self._clients = QRectF(MARGIN, MARGIN, clients_w, bottom - MARGIN)
         self.setMinimumHeight(int(bottom + MARGIN))
         self.update()
 
-    def _arrow(self, x1: float, x2: float, y: float, live: bool, to: NetNode, label: str = "", busy: bool = False) -> None:
-        color = SAVED_COLOR if live else COLORS[Listen(to.state)] if to.state == Listen.PROBLEM else IDLE_COLOR
+    def _arrow(self, x1: float, x2: float, y: float, live: bool, to: NetNode, network: bool, label: str = "",
+               busy: bool = False) -> None:
+        """`network`: the way goes over a network address (else: within this machine)."""
+        if live:
+            color = NETWORK_COLOR if network else LOCAL_COLOR
+        else:
+            color = ERROR_COLOR if to.state == Listen.PROBLEM else IDLE_COLOR
         self.arrows.append(_Arrow(QPointF(x1, y), QPointF(x2, y), live, color, label, busy))
 
     # ----- drawing ----------------------------------------------------------------------------------
@@ -238,6 +248,10 @@ class NetworkView(QWidget):
         legend = QHBoxLayout()
         for state, words in LEGEND:
             legend.addWidget(rich_label(f'<span style="color:{COLORS[state]}">■</span> {words}', wrap=False))
+            legend.addSpacing(12)
+        legend.addSpacing(12)
+        for color, words in ARROWS:
+            legend.addWidget(rich_label(f'<span style="color:{color}"><b>→</b></span> {words}', wrap=False))
             legend.addSpacing(12)
         legend.addStretch(1)
         self.status = QLabel()

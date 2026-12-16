@@ -54,6 +54,7 @@ class NetService:
     service: NetNode
     gate: NetNode | None = None
     on_demand: NetNode | None = None
+    hop_open: bool = False  # the proxies reach the service over a network address, not within this machine
 
 
 # ----- addresses ----------------------------------------------------------------------------------------
@@ -77,10 +78,13 @@ def _answers(bound: Listener, host: str, port: int) -> bool:
     return bound.port == port and (bound.ip in WILDCARDS or host in ("", *WILDCARDS) or bound.ip in _ips(host))
 
 
+def _loopback(host: str) -> bool:
+    return host in ("", "localhost", *WILDCARDS) or any(ipaddress.ip_address(ip).is_loopback for ip in _ips(host))
+
+
 def _here(host: str, own: frozenset[str]) -> bool:
     """The host is this machine."""
-    return host in ("", "localhost", *WILDCARDS) or any(
-        ip in own or ipaddress.ip_address(ip).is_loopback for ip in _ips(host))
+    return _loopback(host) or any(ip in own for ip in _ips(host))
 
 
 def _is_open(bound: list[Listener]) -> bool:
@@ -192,7 +196,8 @@ def build(orch) -> list[NetService]:
         out.append(NetService(
             svc.id, svc.name, svc.enabled, service_node(svc, sockets, run, own),
             proxy_node(svc, svc.gate_address, sockets, live.get(RouteKind.GATE), pid),
-            proxy_node(svc, svc.listen_address, sockets, live.get(RouteKind.ON_DEMAND), pid)))
+            proxy_node(svc, svc.listen_address, sockets, live.get(RouteKind.ON_DEMAND), pid),
+            not _loopback(svc.host())))
     return out
 
 

@@ -446,13 +446,13 @@ def _demo_network() -> list[NetService]:
     yes, no, soon = Listen.YES, Listen.NO, Listen.SOON
     nodes = {
         "comfyui": NetNode(["127.0.0.1:8188"], yes, process="python (pid 4101)"),
-        "llama": NetNode(["0.0.0.0:8081"], yes, open=True, process="llama-server (pid 4202)", also=["127.0.0.1:41873"]),
+        "llama": NetNode(["127.0.0.1:8081"], yes, process="llama-server (pid 4202)", also=["127.0.0.1:41873"]),
         "polystrata": NetNode(["0.0.0.0:8090"], yes, open=True, process="python (pid 4301)"),
         "invokeai": NetNode(["127.0.0.1:9090"], no, "stopped"),
         "openwebui": NetNode(["127.0.0.1:8080"], yes, "started outside the orchestrator"),
         "playwright": NetNode(["127.0.0.1:18931"], soon, "asleep: starts on the first connection"),
     }
-    gates = {"llama": NetNode(["127.0.0.1:8082"], yes, connections=1)}
+    gates = {"llama": NetNode(["0.0.0.0:8082"], yes, open=True, connections=1)}
     demand = {"playwright": NetNode(["127.0.0.1:8931"], yes)}
     return [NetService(s.id, s.name, True, nodes[s.id], gates.get(s.id), demand.get(s.id)) for s in SERVICES]
 
