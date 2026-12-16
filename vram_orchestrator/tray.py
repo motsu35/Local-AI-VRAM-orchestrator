@@ -461,7 +461,7 @@ class Tray:
         can delete a submenu its parent menu already deleted (a crash in ~QObject)."""
         self.timer.stop()
         if self._settings is not None:
-            self._settings.reject()
+            self._settings.leave()
         self.icon.hide()
         self.icon.setContextMenu(None)
         # findChildren lists a parent before its children; reversed, each goes before its parent.

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QAbstractSpinBox,
     QComboBox,
     QLabel,
     QLineEdit,
@@ -75,6 +76,23 @@ class TokenSpin(QSpinBox):
             fits = self.minimum() <= self.valueFromText(text) <= self.maximum()
             return (QValidator.Acceptable if fits else QValidator.Intermediate), text, pos
         return (QValidator.Intermediate if not text.strip() else QValidator.Invalid), text, pos
+
+
+class _WheelFilter(QObject):
+    def eventFilter(self, widget, event) -> bool:
+        if event.type() == QEvent.Wheel and not widget.hasFocus():
+            event.ignore()  # on to the scroll area
+            return True
+        return False
+
+
+def keep_wheel_for_scrolling(page: QWidget) -> None:
+    """In a page that scrolls, the wheel changes a number or a choice only once it was clicked: scrolling
+    past one must not change it."""
+    wheel = _WheelFilter(page)
+    for w in (*page.findChildren(QAbstractSpinBox), *page.findChildren(QComboBox)):
+        w.setFocusPolicy(Qt.StrongFocus)
+        w.installEventFilter(wheel)
 
 
 def on_any_edit(root: QWidget, callback) -> None:

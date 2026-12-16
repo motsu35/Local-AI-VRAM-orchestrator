@@ -36,6 +36,7 @@ from .config import STATE_DIR, Config, ServiceConfig
 from .control import CALLS, Feature, RpcError
 from .events import Event, EventLevel
 from .processes import ProcState
+from .updater import UpdateStatus
 
 log = logging.getLogger(__name__)
 
@@ -325,6 +326,7 @@ class View(Protocol):
     procs: dict[str, ProcView]
     proc_status: dict
     file_versions: dict[str, int]
+    update: UpdateStatus
 
     def supports(self, feature: Feature) -> bool: ...
     def in_background(self, method: str, *args) -> None: ...
@@ -365,6 +367,7 @@ class OrchestratorClient:
         self.proc_status: dict = {}
         self.procs: dict[str, ProcView] = {}
         self.file_versions: dict[str, int] = {}
+        self.update = UpdateStatus()
         self._gpu = None
         self._calls: list = []
         self._context: dict = {}
@@ -466,6 +469,7 @@ class OrchestratorClient:
             self.profiler._update(snap["profiler"])
             self.gpu_counters._update(snap["counters"])
             self.file_versions = snap["file_versions"]
+            self.update = snap["update"]
 
     def _new_instance(self) -> None:
         """The orchestrator restarted (or its machine did): what was kept of the old run is

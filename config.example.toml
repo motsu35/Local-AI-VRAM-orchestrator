@@ -36,6 +36,8 @@ track_configs = true          # keep the versions each model config goes through
 track_configs_max = 50        #   at most this many of each config,
 track_performance = true      #   with the average speed of the requests that ran with it,
 track_performance_min_context = 10000  #   leaving out those that used less context than this
+check_updates = false         # look for a new version of the orchestrator at the start and every hour:
+update_url = "https://github.com/motsu35/Local-AI-VRAM-orchestrator.git"  # in this repository's main branch
 
 # llama.cpp in router mode: every model in --models-dir, one loaded at a time. Its presets file is
 # llama-presets.ini next to this file (Settings → llama.cpp presets).

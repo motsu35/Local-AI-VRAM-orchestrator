@@ -59,7 +59,7 @@ def test_settings_rows_and_what_they_save(qapp):
         # Right under the checkboxes: after the last one, before the safety margin.
         from PySide6.QtWidgets import QFormLayout
 
-        form, role = d.general.layout(), QFormLayout.ItemRole
+        form, role = d.general.form, QFormLayout.ItemRole
         rows = [form.itemAt(i, role.SpanningRole) or form.itemAt(i, role.FieldRole) for i in range(form.rowCount())]
         follow_row = next(i for i, r in enumerate(rows) if r.layout() and r.layout().indexOf(tab.follow_up) >= 0)
         assert rows[follow_row - 1].widget() is tab.full_logs

@@ -20,6 +20,7 @@ from vram_orchestrator.config_history import ConfigTracker
 from vram_orchestrator.control import Feature
 from vram_orchestrator.gpu import GpuSnapshot
 from vram_orchestrator.timeline import Limits
+from vram_orchestrator.updater import UpdateStatus
 
 
 def view_members() -> set[str]:
@@ -54,7 +55,7 @@ def fake_view(**over) -> SimpleNamespace:
         profiler=fake_profiler(), gpu_counters=fake_counters(),
         gpu=SimpleNamespace(name="GPU", snapshot=lambda: None),
         perf=SimpleNamespace(calls=lambda: [], context=lambda sid: (None, None), current_model=lambda sid: ""),
-        procs={}, proc_status={}, file_versions={},
+        procs={}, proc_status={}, file_versions={}, update=UpdateStatus(),
         supports=lambda feature: feature is not Feature.WORKER, monotonic=time.monotonic,  # a desktop's
         status=lambda: {"gpu": {"available": False, "total": 0, "free": 0, "name": ""}, "queue": [], "services": []},
         drain_events=lambda: [], service_configs=lambda: [], store=None, manager=None, apply_config=lambda config: None,

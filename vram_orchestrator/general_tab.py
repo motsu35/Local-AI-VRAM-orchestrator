@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -25,22 +27,41 @@ from . import apps
 from . import desktop as desktop_files
 from .config import GlobalConfig
 from .control import Feature, RpcError
-from .form_tools import TokenSpin, desktop_only, spin
+from .form_tools import TokenSpin, desktop_only, keep_wheel_for_scrolling, spin
+from .update_section import UpdateSection
 
 CUSTOM = "custom"  # GlobalConfig.log_viewer: the command in log_viewer_command
 
 
 class GeneralTab(QWidget):
     def __init__(self, general: GlobalConfig, local: bool, desktop: bool, offers: Callable[[Feature], bool],
-                 clear_history: Callable[[], int] | None = None, parent=None):
+                 orch=None, unsaved: Callable[[], bool] = lambda: False, parent=None):
         """`local` / `desktop`: the orchestrator runs on this machine / has a desktop; `offers(feature)`:
-        whether it can do that (control.Feature); `clear_history`: forgets every config's history, and
-        says how many had one (None: there is no orchestrator to ask)."""
+        whether it can do that (control.Feature); `orch`: the orchestrator (None: there is none to
+        ask); `unsaved`: whether Settings has changes not saved yet."""
         super().__init__(parent)
         self.local, self.desktop, self._offers = local, desktop, offers
-        self._clear_history = clear_history
+        self.orch = orch
         g = general
-        form = QFormLayout(self)
+        # The options scroll when the window is too low for them; updates stay below, at its bottom edge.
+        page = QWidget()
+        form = self.form = QFormLayout(page)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(page)
+        for w in (scroll.viewport(), page):  # the tab's own background
+            w.setAutoFillBackground(False)
+        self.updates = UpdateSection(general, orch, unsaved)
+        bottom = QVBoxLayout()
+        margins = form.contentsMargins()
+        bottom.setContentsMargins(margins.left(), 0, margins.right(), margins.bottom())
+        bottom.addWidget(_line())
+        bottom.addWidget(self.updates)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll, 1)
+        outer.addLayout(bottom)
 
         self.login = QCheckBox("Start VRAM Orchestrator when I log in")
         self.login.setChecked(desktop_files.autostart_enabled() and self.local)
@@ -195,6 +216,7 @@ class GeneralTab(QWidget):
             "orchestrator, give each its own to tell their icons apart."
         )
         form.addRow("Tray icon:", self.tray_icon)
+        keep_wheel_for_scrolling(page)
 
     def _tracking_rows(self, form: QFormLayout, g: GlobalConfig) -> None:
         self.track = QCheckBox("Track config changes")
@@ -231,7 +253,7 @@ class GeneralTab(QWidget):
     def _tracking_toggled(self) -> None:
         on, speed = self.track.isChecked(), self.track_speed.isChecked()
         self.track_max.setEnabled(on)
-        self.clear_history.setEnabled(on and self._clear_history is not None)
+        self.clear_history.setEnabled(on and self.orch is not None)
         self.track_speed.setEnabled(on)
         self.track_context.setEnabled(on and speed)
         self.track_context_label.setEnabled(on and speed)
@@ -246,7 +268,7 @@ class GeneralTab(QWidget):
         if answer != QMessageBox.Yes:
             return
         try:
-            n = self._clear_history()
+            n = self.orch.clear_config_history()
         except (RpcError, ConnectionError, OSError) as e:
             QMessageBox.warning(self, "Clear all config history", f"The history could not be cleared: {e}")
             return
@@ -286,6 +308,7 @@ class GeneralTab(QWidget):
         g.track_configs_max = self.track_max.value()
         g.track_performance = self.track_speed.isChecked()
         g.track_performance_min_context = self.track_context.value()
+        self.updates.into(g)
         g.tray_icon = self.tray_icon.currentData() or "chip"
         g.log_viewer = self.log_viewer.currentData() or ""
         g.log_viewer_command = self.log_command.text().strip()
