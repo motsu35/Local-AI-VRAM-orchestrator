@@ -6,7 +6,7 @@ from __future__ import annotations
 import html
 from pathlib import Path
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -202,9 +202,12 @@ class NewConfigDialog(QDialog):
         """Room for the longest description, whichever is chosen: a dialog does not make room for text
         that wraps by itself."""
         texts = [self.options.problem] if self.options.problem else [t.text for t in self.options.templates]
-        metrics, width = self.about.fontMetrics(), max(100, self.about.width())
-        lines = [metrics.boundingRect(QRect(0, 0, width, 10_000), Qt.TextWordWrap, t).height() for t in texts]
-        self.about.setFixedHeight(max(lines, default=0) + metrics.descent())
+        shown, width, heights = self.about.text(), max(100, self.about.width()), []
+        for text in texts:  # measured by the label itself: rich text is laid out taller than plain text
+            self.about.setText(html.escape(text))
+            heights.append(self.about.heightForWidth(width))
+        self.about.setText(shown)
+        self.about.setFixedHeight(max(heights, default=0))
         self.setMinimumHeight(0)
         self.layout().activate()  # measured anew, not with the height the label needed before
         self.setMinimumHeight(self.layout().totalHeightForWidth(self.width()))

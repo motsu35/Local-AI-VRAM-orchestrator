@@ -21,13 +21,19 @@ jobs:
           # Alpine sometimes ships a py3-pyside6 built against an older Qt than its qt6-qtbase
           # (3.25: PySide6 6.12.0 on Qt 6.12.1), and then QtCore will not load. Take PySide6 from
           # edge only in that case; this does nothing once the release is consistent again.
+          # Both packages are held to the installed Qt's version: without one, apk silently keeps the
+          # old Shiboken when it cannot install the new one. Edge's main repository is needed too, for
+          # libraries the new Shiboken links to (libxml2).
           if ! python3 -c 'import PySide6.QtCore' 2>/dev/null; then
-            echo "Alpine's PySide6 does not match its Qt; using PySide6 from edge"
-            echo "@edge https://dl-cdn.alpinelinux.org/alpine/edge/community" >> /etc/apk/repositories
-            apk add --no-cache py3-pyside6@edge py3-shiboken6@edge
+            qt=$(apk info -v 2>/dev/null | sed -n 's/^qt6-qtbase-\([0-9.]*\)-r[0-9]*$/\1/p')
+            echo "Alpine's PySide6 does not match its Qt $qt; using PySide6 from edge"
+            for repo in main community; do
+              echo "@edge https://dl-cdn.alpinelinux.org/alpine/edge/$repo" >> /etc/apk/repositories
+            done
+            apk add --no-cache "py3-pyside6@edge~$qt" "py3-shiboken6@edge~$qt"
             python3 -c 'import PySide6.QtCore'
           fi
-          apk info -v 2>/dev/null | grep -E '^(python3|qt6-qtbase|py3-pyside6)-[0-9]'
+          apk info -v 2>/dev/null | grep -E '^(python3|qt6-qtbase|py3-pyside6|py3-shiboken6)-[0-9]'
       - name: Checkout
         env:
           TOKEN: ${{ github.token }}
