@@ -79,6 +79,36 @@ def test_the_list_shows_configs_under_their_models(opened, poly):
     assert str(poly.models) in page.models.folder.placeholderText()
 
 
+def test_a_header_sorts_the_models_both_ways_and_then_not_at_all(opened, poly, qapp):
+    model(poly.models / "Alpha" / "Q8_0" / "Alpha-Q8_0.gguf", dense=64 * 2**20)
+    poly.profile("z-second", poly.models / "m-Q8_0.gguf", poly.root.parent / "packs" / "m")
+    poly.profile("gone", poly.models / "gone.gguf", poly.root / "nowhere")
+    tab = opened(StrataPage, poly.config("m")).models
+    tab.select(str(poly.models / "m-Q8_0.gguf"), "m")
+
+    def shown():
+        items = [tab.list.topLevelItem(i) for i in range(tab.list.topLevelItemCount())]
+        assert items[-1].text(0).startswith("Configs without a model")  # always last
+        return [i.text(0).split(" ")[0] for i in items[:-1]]
+
+    def click(column):
+        tab.list.header().sectionClicked.emit(tab.COLUMNS.index(column))
+        return shown()
+
+    usual = shown()
+    assert usual == ["Alpha", "bare", "m"]
+    assert [click("Model") for _ in range(3)] == [["Alpha", "bare", "m"], ["m", "bare", "Alpha"], usual]
+    assert [click("Size") for _ in range(3)] == [["m", "bare", "Alpha"], ["Alpha", "bare", "m"], usual]
+    assert [click("Config") for _ in range(3)] == [["m", "Alpha", "bare"], ["Alpha", "bare", "m"], usual]  # 2, 0, 0
+    assert not tab.list.header().isSortIndicatorShown()
+    assert click("Pack") == ["Alpha", "bare", "m"]  # those without one first
+    assert click("Size") == ["m", "bare", "Alpha"]  # another header starts with its own first order
+    assert tab.current_config() == "m" and tab.list.header().isSortIndicatorShown()
+    tab.refresh()
+    settle(tab, qapp)
+    assert shown() == ["m", "bare", "Alpha"] and tab.current_config() == "m"  # a refresh keeps both
+
+
 def test_organizing_asks_first_and_the_editor_follows(opened, poly, qapp, monkeypatch):
     page = opened(StrataPage, poly.config("m"))
     tab = page.models
@@ -94,6 +124,35 @@ def test_organizing_asks_first_and_the_editor_follows(opened, poly, qapp, monkey
     tab.organize.click()
     settle(tab, qapp)
     assert (poly.models / "m" / "Q8_0" / "m-Q8_0.gguf").exists() and "1 model moved, 1 config updated" in tab.note.text()
+
+
+def test_the_organize_dialog_is_as_large_as_what_it_says(qapp, tmp_path):
+    from vram_orchestrator.organize import ModelPlan, Move, OrganizePlan
+
+    move = Move(tmp_path / "a", tmp_path / "b" / "a", "weights")
+    dialogs = [model_dialogs.OrganizeDialog(OrganizePlan(tmp_path, models, 8, notes), "its place") for models, notes in (
+        ([], []), ([], ["A model: left where it is, for a reason that takes a line or two to tell the user about."]),
+        ([ModelPlan("k", "A", "Q8_0", [move])], []))]
+    try:
+        for d in dialogs:
+            d.show()
+        qapp.processEvents()
+        nothing, with_a_note, work = dialogs
+        assert nothing.width() <= 520 and nothing.height() < 160
+        assert nothing.height() < with_a_note.height() < 260
+        assert work.width() >= 1000
+    finally:
+        for d in dialogs:
+            shiboken6.delete(d)
+
+
+def test_a_config_s_file_is_under_its_name(opened, poly, qapp):
+    page = opened(StrataPage, poly.config("m"))
+    tab = page.models
+    tab.find("m")
+    settle(tab, qapp)
+    title = tab.config_view.title
+    assert title.text() == f"<b>m</b><br><small>{poly.root / 'strata-m.json'}</small>" and title.wordWrap()
 
 
 def test_unsaved_edits_are_asked_about_before_a_change(opened, poly, qapp, monkeypatch):

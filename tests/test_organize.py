@@ -132,16 +132,17 @@ def test_a_plan_that_no_longer_holds_is_refused(messy):
 
 
 def test_nothing_is_overwritten_and_a_blocked_model_stays_whole(messy):
-    (messy.models / "Loose-7B").mkdir()
-    (messy.models / "Loose-7B" / "mmproj-loose.gguf").write_text("someone else's")
+    theirs = messy.models / "Loose-7B" / "UD-Q4_K_M" / "Loose-7B-UD-Q4_K_M.gguf.done"
+    theirs.parent.mkdir(parents=True)
+    theirs.write_text("someone else's")
     manager = managers(messy.config("good"))("strata")
     plan = manager.organize_plan(str(messy.models))
     blocked = next(m for m in plan.models if m.name == "Loose-7B")
     assert "exists already" in blocked.problem
     with pytest.raises(StoreError, match="nothing to move"):
         manager.organize(str(messy.models), plan.token, [blocked.key])
-    assert (messy.models / "Loose-7B" / "mmproj-loose.gguf").read_text() == "someone else's"
-    assert (messy.models / "Loose-7B-UD-Q4_K_M.gguf").exists()
+    assert theirs.read_text() == "someone else's"
+    assert (messy.models / "Loose-7B-UD-Q4_K_M.gguf").exists() and (messy.models / "mmproj-loose.gguf").exists()
 
 
 def test_a_loaded_model_is_not_moved(messy, monkeypatch):
@@ -204,6 +205,124 @@ def test_a_downloader_s_owner_folder_goes(poly):
     plan = manager.organize_plan(str(poly.models))
     manager.organize(str(poly.models), plan.token, [plan.models[0].key])
     assert tree(poly.models) == ["Model-GGUF/Q4_K_M/model-Q4_K_M.gguf"] and not (poly.models / "owner").exists()
+
+
+# ----- a quantisation in the model's folder name ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name, quant, rest", [
+    ("Qwen4-35B-A3B-UD-q4_k_xl", "q4_k_xl", "Qwen4-35B-A3B-UD"),  # as its quantisation's folder is called
+    ("Qwen4-35B-A3B-UD-Q4_K_M", "UD-Q4_K_M", "Qwen4-35B-A3B"),
+    ("Next-GGUF-UD-Q4_k_XL", "UD-Q4_K_XL", "Next-GGUF"),
+    ("Model-Q4_K_XL", "UD-Q4_K_XL", "Model"),
+    ("Qwen4-UD-IQ4_XS-tuned", "UD-IQ4_XS", "Qwen4-tuned"),
+    ("Model-Q4_K_M", "Q4_K", "Model-Q4_K_M"),  # another quantisation, which starts alike
+    ("Q8_0", "Q8_0", "Q8_0"),
+    ("plain", "Q8_0", "plain"),
+])
+def test_the_quantisation_goes_from_the_folder_s_name(name, quant, rest):
+    assert model_folder.drop_quant(name, quant) == rest
+
+
+def strata_home(poly, home: str, quant: str, profile: str, vision="mmproj.gguf"):
+    """A model as it is after a download: everything of one quantisation in a folder named after both."""
+    folder = poly.models / home
+    for i in (1, 2):
+        model(folder / quant / f"m-{quant}-0000{i}-of-00002.gguf")
+    pack = poly.pack(folder / "strata" / "packs" / quant)
+    (pack / "expert-profile.txt").write_text(home)
+    (folder / ".cache").mkdir()
+    (folder / ".cache" / "marks").write_text(home)
+    return poly.profile(profile, folder / quant / f"m-{quant}-00001-of-00002.gguf", pack, mmproj(folder / vision))
+
+
+def all_there(poly) -> bool:
+    """Every path in every profile exists."""
+    return all(os.path.exists(v) for p in poly.root.glob("strata-*.json") for v in _paths(json.loads(p.read_text())))
+
+
+def _paths(cfg: dict) -> list[str]:
+    return [v for v in [*cfg["args"], cfg["tokenizer"], *cfg.get("vision", {}).values()]
+            if isinstance(v, str) and v.startswith("/")]
+
+
+def test_a_folder_named_after_its_quantisation_is_renamed_with_all_that_is_in_it(poly):
+    strata_home(poly, "Qwen4-35B-A3B-UD-q4_k_xl", "q4_k_xl", "q")
+    manager = managers(poly.config("q"))("strata")
+    plan = manager.organize_plan(str(poly.models))
+    (entry,) = plan.models
+    assert not entry.problem and not plan.notes and set(entry.configs) == {"q"}
+    assert manager.organize(str(poly.models), plan.token, [entry.key]) == "1 model moved, 1 config updated."
+    assert tree(poly.models) == [f"Qwen4-35B-A3B-UD/{f}" for f in (
+        ".cache/marks", "mmproj.gguf", "q4_k_xl/m-q4_k_xl-00001-of-00002.gguf", "q4_k_xl/m-q4_k_xl-00002-of-00002.gguf",
+        "strata/packs/q4_k_xl/expert-profile.txt", "strata/packs/q4_k_xl/tokenizer/vocab.json")]
+    assert [p.name for p in poly.models.iterdir()] == ["Qwen4-35B-A3B-UD"] and all_there(poly)
+    again = manager.organize_plan(str(poly.models))
+    assert not again.models and again.in_place == 1
+
+
+def test_quantisations_of_one_model_come_together(poly):
+    """Their vision projectors have one name: the second stays with its weights, and nothing is lost."""
+    strata_home(poly, "Qwen4-UD-IQ4_XS", "UD-IQ4_XS", "small")
+    strata_home(poly, "Qwen4-UD-Q4_K_M", "UD-Q4_K_M", "large")
+    manager = managers(poly.config("small"))("strata")
+    plan = manager.organize_plan(str(poly.models))
+    assert [m.problem for m in plan.models] == ["", ""]
+    assert any(n.startswith("Qwen4-UD-Q4_K_M/.cache stays where it is") for n in plan.notes)
+    manager.organize(str(poly.models), plan.token, [m.key for m in plan.models])
+    assert [f for f in tree(poly.models) if "packs" not in f and "0000" not in f] == [
+        "Qwen4-UD-Q4_K_M/.cache/marks", "Qwen4/.cache/marks", "Qwen4/UD-Q4_K_M/mmproj.gguf", "Qwen4/mmproj.gguf"]
+    for quant, was in (("UD-IQ4_XS", "Qwen4-UD-IQ4_XS"), ("UD-Q4_K_M", "Qwen4-UD-Q4_K_M")):
+        assert (poly.models / "Qwen4" / "strata" / "packs" / quant / "expert-profile.txt").read_text() == was
+    assert all_there(poly)
+    view = manager.overview(str(poly.models))
+    assert [(m.name, m.quant, m.pack.status, m.config.status) for m in view.models] == [
+        ("Qwen4", "UD-IQ4_XS", "ok", "ok"), ("Qwen4", "UD-Q4_K_M", "ok", "ok")]
+    again = manager.organize_plan(str(poly.models))
+    assert not again.models and again.in_place == 2  # the second projector is where it can be
+
+
+def test_weights_directly_in_such_a_folder_get_their_own(poly):
+    weights = model(poly.models / "Next-UD-Q4_k_XL" / "next-UD-Q4_K_XL.gguf")
+    (poly.models / "Next-UD-Q4_k_XL" / "strata" / "rt").mkdir(parents=True)
+    (poly.models / "Next-UD-Q4_k_XL" / "strata" / "rt" / "dense.bin").write_text("head")
+    poly.profile("n", weights, poly.pack(poly.models / "Next-UD-Q4_k_XL" / "strata" / "packs" / "UD-Q4_K_XL"),
+                 args=("--mtp", str(poly.models / "Next-UD-Q4_k_XL" / "strata" / "rt")))
+    manager = managers(poly.config("n"))("strata")
+    plan = manager.organize_plan(str(poly.models))
+    manager.organize(str(poly.models), plan.token, [plan.models[0].key])
+    assert tree(poly.models) == ["Next/UD-Q4_K_XL/next-UD-Q4_K_XL.gguf", "Next/strata/packs/UD-Q4_K_XL/tokenizer/vocab.json",
+                                 "Next/strata/rt/dense.bin"]
+    cfg = json.loads((poly.root / "strata-n.json").read_text())
+    assert all(os.path.exists(v) for v in cfg["args"] if v.startswith("/") and "expert-profile" not in v)
+
+
+def test_a_folder_goes_whole_or_not_at_all(poly, monkeypatch):
+    from vram_orchestrator.strata_manager import StrataManager
+
+    strata_home(poly, "Two-UD-Q4_K_M", "UD-Q4_K_M", "a")
+    poly.profile("b", model(poly.models / "Two-UD-Q4_K_M" / "Q8_0" / "two-Q8_0.gguf"), poly.root / "pack")
+    monkeypatch.setattr(StrataManager, "_loaded", lambda self: {"b"})
+    manager = managers(poly.config("a"))("strata")
+    (entry,) = manager.organize_plan(str(poly.models)).models
+    assert entry.name == "Two-UD-Q4_K_M" and "unload it first" in entry.problem
+    monkeypatch.setattr(StrataManager, "_loaded", lambda self: set())
+    plan = manager.organize_plan(str(poly.models))
+    before, calls, real = tree(poly.models), [], os.rename
+
+    def rename(src, dst):
+        calls.append(src)
+        if len(calls) == 4:
+            raise OSError("the drive went away")
+        real(src, dst)
+
+    monkeypatch.setattr(organize.os, "rename", rename)
+    with pytest.raises(StoreError, match="Everything was put back"):
+        manager.organize(str(poly.models), plan.token, [plan.models[0].key])
+    monkeypatch.setattr(organize.os, "rename", real)
+    assert tree(poly.models) == before
+    manager.organize(str(poly.models), plan.token, [plan.models[0].key])
+    assert {p.name for p in (poly.models / "Two").iterdir()} == {".cache", "Q8_0", "UD-Q4_K_M", "mmproj.gguf", "strata"}
 
 
 # ----- llama.cpp ------------------------------------------------------------------------------------------

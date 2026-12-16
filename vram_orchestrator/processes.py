@@ -67,15 +67,30 @@ def pid_listening_on(port: int | None) -> int | None:
     return None
 
 
-def listening_sockets() -> dict[int, set[tuple[str, int]]]:
-    """PID -> {(ip, port)} of every listening TCP socket on the machine (one scan)."""
-    out: dict[int, set[tuple[str, int]]] = {}
+@dataclass(frozen=True)
+class Listener:
+    """A listening TCP socket on this machine."""
+
+    ip: str
+    port: int
+    pid: int | None  # None: another user's
+
+
+def listeners() -> list[Listener]:
+    """Every listening TCP socket (one scan)."""
     try:
-        for conn in psutil.net_connections(kind="tcp"):
-            if conn.status == psutil.CONN_LISTEN and conn.laddr and conn.pid:
-                out.setdefault(conn.pid, set()).add((conn.laddr.ip, conn.laddr.port))
+        return [Listener(c.laddr.ip.split("%", 1)[0].removeprefix("::ffff:"), c.laddr.port, c.pid)
+                for c in psutil.net_connections(kind="tcp") if c.status == psutil.CONN_LISTEN and c.laddr]
     except psutil.AccessDenied:
-        pass
+        return []
+
+
+def listening_sockets() -> dict[int, set[tuple[str, int]]]:
+    """PID -> {(ip, port)} of the listening TCP sockets whose process is known."""
+    out: dict[int, set[tuple[str, int]]] = {}
+    for s in listeners():
+        if s.pid:
+            out.setdefault(s.pid, set()).add((s.ip, s.port))
     return out
 
 

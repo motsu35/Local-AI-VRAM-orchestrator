@@ -130,7 +130,7 @@ def test_settings_buttons_only_for_a_remote_worker(qapp, monkeypatch):
         def settings_into(self, config):
             pass
 
-    for name in ("LlamaPage", "StrataPage", "GpuProcessesTab", "PerformanceTab", "LogsTab"):
+    for name in ("LlamaPage", "StrataPage", "GpuProcessesTab", "PerformanceTab", "LogsPage"):
         monkeypatch.setattr(sd, name, Blank)
     orch = fake_remote(Config())
     asked = []

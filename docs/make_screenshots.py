@@ -45,6 +45,7 @@ from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig  # noqa
 from vram_orchestrator.config_history import ConfigHistory, ConfigTracker, Snapshot  # noqa: E402
 from vram_orchestrator.gpu import GpuSnapshot  # noqa: E402
 from vram_orchestrator.model_manager import ModelManager  # noqa: E402
+from vram_orchestrator.network_map import Listen, NetNode, NetService  # noqa: E402
 from vram_orchestrator.timeline import Limits, Sample, ServiceSample  # noqa: E402
 
 from tests.model_files import CARD, PolyStrata, model  # noqa: E402
@@ -440,8 +441,25 @@ def make_history() -> None:
             BACKEND.tracker.history.record("strata", "qwen4-35b-a3b-ud-iq4_xs", when + 60, 900, 900 / speed)
 
 
+def _demo_network() -> list[NetService]:
+    """What would listen: ComfyUI, llama.cpp behind its gate and PolyStrata up, Playwright asleep."""
+    yes, no, soon = Listen.YES, Listen.NO, Listen.SOON
+    nodes = {
+        "comfyui": NetNode(["127.0.0.1:8188"], yes, process="python (pid 4101)"),
+        "llama": NetNode(["127.0.0.1:8081"], yes, process="llama-server (pid 4202)", also=["127.0.0.1:41873"]),
+        "polystrata": NetNode(["0.0.0.0:8090"], yes, open=True, process="python (pid 4301)"),
+        "invokeai": NetNode(["127.0.0.1:9090"], no, "stopped"),
+        "openwebui": NetNode(["127.0.0.1:8080"], yes, "started outside the orchestrator"),
+        "playwright": NetNode(["127.0.0.1:18931"], soon, "asleep: starts on the first connection"),
+    }
+    gates = {"llama": NetNode(["0.0.0.0:8082"], yes, open=True, connections=1)}
+    demand = {"playwright": NetNode(["127.0.0.1:8931"], yes)}
+    return [NetService(s.id, s.name, True, nodes[s.id], gates.get(s.id), demand.get(s.id)) for s in SERVICES]
+
+
 make_history()
 ORCH = fake_view(
+    network=_demo_network,
     config=CONFIG,
     store=view_stores(BACKEND),
     expand_texts=_expand_for_docs,
@@ -696,10 +714,17 @@ def shoot_settings() -> None:
 
     show("Logs")
     dlg.resize(1250, 560)
-    dlg.logs_tab.select_source(logs_mod.ORCHESTRATOR)
-    src = dlg.logs_tab.sources
+    dlg.logs_page.logs.select_source(logs_mod.ORCHESTRATOR)
+    src = dlg.logs_page.logs.sources
     src.setCurrentRow([src.item(i).text() for i in range(src.count())].index("All logs"))
     save(dlg, "logs.png")
+
+    dlg.logs_page.setCurrentWidget(dlg.logs_page.network)
+    while dlg.logs_page.network.calls.busy():
+        app.processEvents()
+    dlg.logs_page.network.status.setText("as of 21:06:14")
+    dlg.resize(1250, 900)
+    save(dlg, "network_view.png")
 
     dlg.resize(1400, 900)
     show("Performance")

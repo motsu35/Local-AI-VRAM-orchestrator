@@ -8,7 +8,7 @@ import copy
 import html
 import re
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -50,6 +50,9 @@ URL_TIP = (
     "A tool listening on 0.0.0.0:8080 (--host 0.0.0.0) is open to your network; the URL can still say 127.0.0.1."
 )
 STATUS_MS = 2000
+NAME_ROOM = 28  # px beside the longest service name
+MOST_WIDTH = 320  # px: a name may not take more from the form
+BUTTON_WIDTH = 34
 HELP_MIN_HEIGHT = 40  # px: the help area gives way first when Settings is small
 PENDING_COLOR = "#8a8a8a"
 
@@ -160,14 +163,24 @@ class ServicesTab(QWidget):
         self._current: int | None = None
         outer = QHBoxLayout(self)
 
-        left = QVBoxLayout()
+        # As wide as the longest name: the form has more use for the room.
+        self.side = QWidget()
+        left = QVBoxLayout(self.side)
+        left.setContentsMargins(0, 0, 0, 0)
         self.list = QListWidget()
         self.list.currentRowChanged.connect(self._select)
+        for changed in (self.list.model().rowsInserted, self.list.model().rowsRemoved, self.list.model().dataChanged):
+            changed.connect(lambda *_: self._fit_list())
         left.addWidget(self.list)
         row = QHBoxLayout()
-        add = QPushButton("Add")
+        row.setSpacing(4)
+        add = QPushButton("+")
+        add.setToolTip("Add a service")
+        add.setAccessibleName("Add")
         add.clicked.connect(self._add)
-        remove = QPushButton("Remove")
+        remove = QPushButton("−")
+        remove.setToolTip("Remove the selected service")
+        remove.setAccessibleName("Remove")
         remove.clicked.connect(self._remove)
         self.up = QPushButton("↑")
         self.up.setToolTip("Move up (services appear in the tray menu in this order)")
@@ -175,15 +188,11 @@ class ServicesTab(QWidget):
         self.down = QPushButton("↓")
         self.down.setToolTip("Move down (services appear in the tray menu in this order)")
         self.down.clicked.connect(lambda: self._move(1))
-        for b in (self.up, self.down):
-            b.setFixedWidth(36)
-        row.addWidget(add)
-        row.addWidget(remove)
-        row.addStretch()
-        row.addWidget(self.up)
-        row.addWidget(self.down)
+        for b in (add, remove, self.up, self.down):
+            b.setFixedWidth(BUTTON_WIDTH)
+            row.addWidget(b)
         left.addLayout(row)
-        outer.addLayout(left, 1)
+        outer.addWidget(self.side)
 
         form_w = QWidget()
         self.form = form = QFormLayout(form_w)
@@ -272,7 +281,7 @@ class ServicesTab(QWidget):
         right.addWidget(form_w)
         right.addWidget(line)
         right.addWidget(scroll, 1)
-        outer.addLayout(right, 2)
+        outer.addLayout(right, 1)
 
         self.f_kind.currentIndexChanged.connect(self._kind_changed)
         self.f_gate.toggled.connect(self._gate_toggled)
@@ -291,6 +300,7 @@ class ServicesTab(QWidget):
         self._update_move_buttons()
 
     def showEvent(self, event) -> None:
+        self._fit_list()  # the style that measures the names is the screen's now
         self.refresh_help()
         self.timer.start(STATUS_MS)
         super().showEvent(event)
@@ -330,6 +340,22 @@ class ServicesTab(QWidget):
             self.f_gate_listen.setFocus()  # ticked: the port is what it needs next
 
     # ----- the list ---------------------------------------------------------------------
+
+    def _fit_list(self) -> None:
+        """The longest name and some room beside it, the buttons below at least; a name past MOST_WIDTH
+        is cut off, with the whole of it in its tooltip."""
+        for item in (self.list.item(i) for i in range(self.list.count())):
+            if item.toolTip() != item.text():  # setting it is a change, which leads here again
+                item.setToolTip(item.text())
+        names = max(self.list.sizeHintForColumn(0), 0) + NAME_ROOM + 2 * self.list.frameWidth()
+        names += self.list.verticalScrollBar().sizeHint().width() if self.list.verticalScrollBar().isVisible() else 0
+        buttons = 4 * BUTTON_WIDTH + 3 * 4
+        self.side.setFixedWidth(max(buttons, min(names, MOST_WIDTH)))
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.FontChange:
+            self._fit_list()
 
     def _update_move_buttons(self) -> None:
         row = self.list.currentRow()

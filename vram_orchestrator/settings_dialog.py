@@ -26,7 +26,7 @@ from .control import Feature, RpcError
 from .form_tools import ERROR_COLOR, SAVED_COLOR, on_any_edit
 from .general_tab import CUSTOM, GeneralTab
 from .gpu_tab import GpuProcessesTab
-from .logs_tab import LogsTab
+from .logs_page import LogsPage
 from .perf_tab import PerformanceTab
 from .presets_page import LlamaPage, StrataPage
 from .services_tab import ServicesTab
@@ -58,7 +58,7 @@ class SettingsDialog(QDialog):
         self.llama_page = LlamaPage(self.config, orch)
         tabs.addTab(self.llama_page, PRESETS_LABELS["llama_page"])
         self.strata_page = None
-        self.logs_tab = None
+        self.logs_page = None
         if self._has_strata():
             self.strata_page = StrataPage(self.config, orch)
             tabs.addTab(self.strata_page, PRESETS_LABELS["strata_page"])
@@ -72,8 +72,8 @@ class SettingsDialog(QDialog):
             performance = PerformanceTab(orch, self.general.speed_seconds.isChecked)
             performance.show_config.connect(self.show_config)
             tabs.addTab(performance, "Performance")
-            self.logs_tab = LogsTab(orch)
-            tabs.addTab(self.logs_tab, "Logs")
+            self.logs_page = LogsPage(orch)
+            tabs.addTab(self.logs_page, "Logs")
         self.tabs = tabs
 
         # Save keeps the dialog open (and says so); the other button reads Close, or Cancel while
@@ -156,11 +156,10 @@ class SettingsDialog(QDialog):
 
     def show_logs(self, sid: str | None = None) -> None:
         """Open on the Logs tab, showing `sid`'s log."""
-        if self.logs_tab is None:
+        if self.logs_page is None:
             return
-        self.tabs.setCurrentWidget(self.logs_tab)
-        if sid:
-            self.logs_tab.select_source(sid)
+        self.tabs.setCurrentWidget(self.logs_page)
+        self.logs_page.show_log(sid)
 
     def show_config(self, sid: str, model: str) -> None:
         """Open model management on the config of `model`, which the service `sid` ran."""

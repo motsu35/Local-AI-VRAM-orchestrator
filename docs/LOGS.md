@@ -2,7 +2,9 @@
 
 ![Logs](images/logs.png)
 
-**Settings → Logs** has every log in one place: the orchestrator's own and each service's on the
+**Settings → Logs** has two views: **Logs**, described here, and **[Network view](#network-view)**.
+
+**Logs** has every log in one place: the orchestrator's own and each service's on the
 left, and **All logs** at the bottom, every log merged by time with the service's name in front of
 each line. The view follows the logs while the tab is open, reading only what is new (also for a
 [headless](HEADLESS.md) orchestrator on another machine).
@@ -22,6 +24,34 @@ each line. The view follows the logs while the tab is open, reading only what is
   the console output both. The files are emptied, never removed: a running tool writes its next
   line into the empty file. With **All logs** it reads **Clear all logs**, empties every service's
   logs and the orchestrator's own, and asks first.
+
+## Network view
+
+![Network view](images/network_view.png)
+
+A live flowchart of every configured service: your tools on the left, the orchestrator's own listeners
+in the middle (the [VRAM gate proxy](SERVICES.md#vram-gate-proxy) and the
+[start on demand](SERVICES.md#start-on-demand) address), the service on the right. A service behind a
+proxy has a second arrow, **directly**: the way past it.
+
+Once a second, while it shows, what listens is read from the machine's sockets, not from the settings.
+So an address is shown as it is bound (a service whose URL says `127.0.0.1` may listen on `0.0.0.0`,
+open to your network), and it also shows a service started elsewhere, one that is disabled here but
+runs, a port another program has taken, and a service that runs but does not listen where its URL says.
+
+| Colour | What |
+|---|---|
+| Green | listening; an arrow: requests can go this way now, within this machine only (`127.0.0.1`) |
+| Purple arrow | requests can go this way now from other machines too: the address is on a network interface |
+| Orange | starting, or asleep until the first connection |
+| Gray, dashed | not listening |
+| Red | needs a look; the block says why |
+
+An arrow is thicker while connections are open. So a service on `127.0.0.1` behind a gate on `0.0.0.0` has a
+purple arrow to the gate and a green one from there to the service.
+
+Hover a block for the process behind it and any other ports it listens on. For a
+[headless](HEADLESS.md) orchestrator, it is that machine's network.
 
 ## Request logs
 

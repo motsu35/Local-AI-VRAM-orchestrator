@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from . import status_dots
 from .estimate import Estimate
-from .form_tools import rich_label
+from .form_tools import name_and_path, rich_label
 from .model_dialogs import change_text
 from .model_manager import ConfigDetails, VersionRow
 from .perf import TOK, format_speed
@@ -203,14 +203,14 @@ class ConfigView(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.title = QLabel()
+        self.title = rich_label()
         self.title.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.edit_button = QPushButton("Edit config")
         self.edit_button.setToolTip("Open this config in the Presets tab.")
         self.edit_button.clicked.connect(self.edit)
         top = QHBoxLayout()
         top.addWidget(self.title, 1)
-        top.addWidget(self.edit_button)
+        top.addWidget(self.edit_button, 0, Qt.AlignTop)
 
         self.estimate = EstimateView()
         check = QGroupBox("Performance check (estimated for this machine)")
@@ -229,9 +229,9 @@ class ConfigView(QWidget):
         layout.addLayout(top)
         layout.addWidget(split, 1)
 
-    def waiting(self, name: str) -> None:
-        self.title.setText(f"<b>{html.escape(name)}</b>")
-        self.title.setToolTip("")
+    def waiting(self, name: str, file: str) -> None:
+        """`file`: the config's own, or the one it is a section of."""
+        self.title.setText(name_and_path(name, file))
         self.estimate.show_text("Reading the model's header…")
         self.history.show_versions([], True, False)
 
@@ -239,6 +239,5 @@ class ConfigView(QWidget):
         self.estimate.show_text(error)
 
     def show_details(self, details: ConfigDetails, tracked: bool, per_unit: bool) -> None:
-        self.title.setToolTip(details.config.file)
         self.estimate.show_estimate(details.estimate)
         self.history.show_versions(details.versions, tracked, per_unit)
