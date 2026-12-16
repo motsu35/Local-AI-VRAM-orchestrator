@@ -242,7 +242,9 @@ def test_the_services_list_is_as_wide_as_its_longest_name(qapp):
         qapp.processEvents()
         text = tab.list.fontMetrics().horizontalAdvance("Playwright server")
         assert text + NAME_ROOM <= tab.side.width() <= text + 2 * NAME_ROOM + 20
-        assert tab.f_command.width() > 0.7 * tab.width()  # the form has the rest
+        form = tab.f_command.parentWidget()  # has the rest (how much of it the labels take is the font's)
+        margins = tab.layout().contentsMargins()
+        assert form.width() == tab.width() - tab.side.width() - margins.left() - margins.right() - tab.layout().spacing()
         before = tab.side.width()
         tab.list.setCurrentRow(1)
         tab.f_name.setText("A considerably longer service name")
