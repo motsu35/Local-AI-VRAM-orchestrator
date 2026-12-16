@@ -239,6 +239,9 @@ _LOG_CACHE = re.compile(r"the expert cache \d+ -> (\d+) experts \(([\d.]+) GiB\)
 _LOG_PINNED = re.compile(r"the (\d+) experts outside VRAM in ([\d.]+) GiB of pinned memory")
 _LOG_REPACK = re.compile(r"repacked \d+ cold experts .*?\(([\d.]+) GiB -> ([\d.]+) GiB")
 _LOG_KV = re.compile(r"KV resident: (\d+) cells in VRAM, (\d+) in pinned RAM")
+# The strata engine (native packs) says it in its own words.
+_LOG_SLOTS = re.compile(r"expert cache (\d+) slots, ([\d.]+) GiB of VRAM")
+_LOG_RESIDENT = re.compile(r"resident RAM mode: ([\d.]+) GiB of experts in RAM")
 _STARTED = "engine started:"
 CACHED, OUTSIDE = "Routed experts cached in VRAM", "Routed experts outside VRAM"
 
@@ -264,6 +267,12 @@ def strata_rows(log_text: str) -> tuple[list[MemoryRow], list[str]]:
             before, after = repack[-1]
             note += f"; repacked for the CPU from {before} to {after} GiB"
         rows.append(MemoryRow(OUTSIDE, 0, int(float(gib) * GiB), Source.REPORTED, note))
+    if not in_vram and (slots := _LOG_SLOTS.findall(text)):
+        held, gib = slots[-1]
+        rows.append(MemoryRow(CACHED, int(float(gib) * GiB), 0, Source.REPORTED, f"{int(held):,} experts"))
+        if resident := _LOG_RESIDENT.findall(text):
+            rows.append(MemoryRow(OUTSIDE, 0, int(float(resident[-1]) * GiB), Source.REPORTED,
+                                  "kept in RAM; the rest are read from the model's files"))
     if kv := _LOG_KV.findall(text):
         in_vram_cells, in_ram_cells = kv[-1]
         notes.append(f"KV cache: {int(in_vram_cells):,} cells in VRAM and {int(in_ram_cells):,} in pinned RAM "

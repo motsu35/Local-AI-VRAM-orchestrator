@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 from .config import STATE_DIR, STRATA_PRESETS_PATH, ServiceConfig
@@ -42,6 +43,9 @@ SWITCH = "\0switch"  # option value: an engine flag without a value
 PROTECTED = {"args", "args_written"}
 # Top-level keys that are setup's: hidden from the editor (as are values that are absolute paths).
 HIDDEN_TOP = {"exe", "args", "args_written", "cwd", "tokenizer", "log", "lib_dirs", "model_name", "display_name"}
+
+# Setup's record of what it wrote, not settings: a change to it changes nothing the model does.
+NOT_SETTINGS = ("args_written", "log")
 
 HEADER = """\
 ; Strata / PolyStrata default settings, written by the orchestrator into every strata-<model>.json
@@ -202,6 +206,27 @@ def gguf_files(path: Path) -> list[Path]:
         if p.suffix == ".gguf" and p.is_file() and p not in out:
             out.append(p)
     return out
+
+
+def map_strings(cfg: dict, new: Callable[[str], str | None]) -> tuple[dict, list[tuple[str, str]]]:
+    """A copy of a profile with `new(value)` in place of each text value it is not None for (a path, as
+    it stands or behind "--flag="), and what changed: (before, after), each once."""
+    changed: dict[str, str] = {}
+
+    def walk(node):
+        if isinstance(node, dict):
+            return {k: walk(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [walk(v) for v in node]
+        if not isinstance(node, str):
+            return node
+        flag, eq, value = node.partition("=") if node.startswith("--") else ("", "", node)
+        if (after := new(value)) is None:
+            return node
+        changed[value] = after
+        return flag + eq + after
+
+    return walk(cfg), list(changed.items())
 
 
 def installed(path: Path) -> bool:
@@ -402,7 +427,7 @@ def apply(
             else:
                 applied.pop(str(path), None)
             if json.dumps(cfg) != before:
-                _write(path, cfg)
+                write(path, cfg)
                 changed.append(path.name)
     applied_path.parent.mkdir(parents=True, exist_ok=True)
     applied_path.write_text(json.dumps(applied, indent=1, sort_keys=True))
@@ -443,9 +468,15 @@ def rendered(path: Path, defaults: str, model: str, applied_path: Path = APPLIED
     return cfg
 
 
-def _write(path: Path, cfg: dict) -> None:
-    shutil.copy2(path, path.with_name(path.name + ".bak"))  # as PolyStrata's own page does
+def dumps(cfg: dict) -> str:
+    return json.dumps(cfg, indent=1, ensure_ascii=False) + "\n"
+
+
+def write(path: Path, cfg: dict) -> None:
+    """Write a profile; the one it replaces, if any, is kept beside it as .bak."""
+    if path.exists():
+        shutil.copy2(path, path.with_name(path.name + ".bak"))  # as PolyStrata's own page does
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(cfg, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.write_text(dumps(cfg), encoding="utf-8")
     tmp.replace(path)
     log.info("Strata settings written to %s", path)

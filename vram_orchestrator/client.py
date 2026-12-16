@@ -297,6 +297,13 @@ def remote_store(client: OrchestratorClient, kind: str) -> Remote:
     return Remote(client, "store", kind, STORES[kind].REMOTE)
 
 
+def remote_manager(client: OrchestratorClient, kind: str) -> Remote:
+    """The model manager for `kind` in the orchestrator `client` reaches (model_manager.ModelManager)."""
+    from .model_manager import manager_classes
+
+    return Remote(client, "models", kind, next(m.REMOTE for m in manager_classes() if m.KIND == kind))
+
+
 # ----- the client ----------------------------------------------------------------------------------
 
 
@@ -326,6 +333,7 @@ class View(Protocol):
     def drain_events(self) -> list: ...
     def service_configs(self) -> list[ServiceConfig]: ...
     def store(self, kind: str) -> Remote: ...
+    def manager(self, kind: str) -> Remote: ...
     def apply_config(self, config: Config) -> None: ...
     def rss(self, pids) -> int: ...
     def log_file(self, sid: str) -> Path: ...
@@ -517,6 +525,9 @@ class OrchestratorClient:
 
     def store(self, kind: str) -> Remote:
         return remote_store(self, kind)
+
+    def manager(self, kind: str) -> Remote:
+        return remote_manager(self, kind)
 
     def apply_config(self, config: Config) -> None:
         """Save and apply a changed config (Settings → OK)."""

@@ -10,6 +10,7 @@ another machine, so every call takes and returns plain data.
 from __future__ import annotations
 
 import html
+import json
 import logging
 import os
 from enum import StrEnum
@@ -20,7 +21,8 @@ from . import completion
 from . import presets as P
 from . import strata_presets as S
 from .background import background
-from .config import ServiceKind
+from .config import ServiceConfig, ServiceKind
+from .config_history import Snapshot
 from .control import CALL_TIMEOUT, RpcError
 
 log = logging.getLogger(__name__)
@@ -45,11 +47,17 @@ class Store:
         "load", "installed", "model_files", "write", "remove", "remove_question", "completions",
         "key_data", "preview_extra", "undocumented", "bench_start", "bench_state", "bench_stop", "bench_forget",
     ), CALL_TIMEOUT)
+    CHANGES = frozenset({"write", "remove"})  # ... and those that change configs (control.py)
 
     def __init__(self, config, orch=None):
         self.orch = orch
-        self.svc = next((s for s in config.services if s.kind == self.SERVICE_KIND), None)
+        self.svc = self.service(config)
         self._job: B.Job | None = None
+
+    @classmethod
+    def service(cls, config) -> ServiceConfig | None:
+        """The service whose configs the store holds (the first of its kind)."""
+        return next((s for s in config.services if s.kind == cls.SERVICE_KIND), None)
 
     # --- what every store answers (each returns plain data)
 
@@ -59,6 +67,10 @@ class Store:
 
     def installed(self) -> list[str]:
         return []
+
+    def snapshots(self) -> dict[str, Snapshot]:
+        """Each config as it is on disk now, for its history (config_history.py)."""
+        raise NotImplementedError
 
     def model_files(self, name: str, own: str) -> list[str]:
         """The .gguf files behind `name` (its section `own` as edited), model first."""
@@ -137,6 +149,17 @@ class LlamaStore(Store):
             del presets.sections[name]  # left by a benchmark that never finished; saving drops it
         return {"path": str(self.path), "header": presets.header, "sections": presets.sections}
 
+    def snapshots(self) -> dict[str, Snapshot]:
+        """Each section with the defaults it inherits: they apply to it as well."""
+        presets = P.Presets.load(self.path)
+        try:
+            changed = self.path.stat().st_mtime
+        except OSError:
+            changed = None
+        defaults = presets.sections.get(P.DEFAULTS, "")
+        return {name: Snapshot(body, {**P.inherited(defaults, body), **P.options(body)}, changed)
+                for name, body in presets.sections.items() if name != P.DEFAULTS and not name.endswith(B.BENCH_TAG)}
+
     def _adapter(self):
         if self.orch is None or self.svc is None:
             return None
@@ -178,7 +201,7 @@ class LlamaStore(Store):
                 P.Presets(header, dict(sections)).save(self.path)
         except OSError as e:
             raise StoreError(f"Could not write {self.path}:\n{e}") from None
-        self._reload()
+        self.reload()
 
     def remove(self, name: str) -> str | None:
         with B.PRESETS_LOCK:
@@ -188,7 +211,7 @@ class LlamaStore(Store):
                     on_disk.save(self.path)
                 except OSError as e:
                     raise StoreError(f"Could not write {self.path}:\n{e}") from None
-                self._reload()
+                self.reload()
         on_disk.sections.setdefault(P.DEFAULTS, "")
         return on_disk.dumps()
 
@@ -213,7 +236,7 @@ class LlamaStore(Store):
             self._keys = completion.llama_keys(binary) if binary else {}
         return {"keys": self._keys, "names": [e.name for e in self.completions(None)]}
 
-    def _reload(self) -> None:
+    def reload(self) -> None:
         """Have a running router re-read the preset file (GET /models?reload=1)."""
         if self.svc is None or not self.svc.url:
             return
@@ -267,6 +290,25 @@ class StrataStore(Store):
         self._profiles = S.profiles(self.directory)
         self._key_cache: tuple | None = None
 
+    @property
+    def profiles(self) -> dict[str, list[Path]]:
+        """model name -> its profile files, as of the last load()."""
+        return self._profiles
+
+    def snapshots(self) -> dict[str, Snapshot]:
+        out = {}
+        for name, paths in self._profiles.items():
+            try:
+                text, changed = paths[0].read_text(encoding="utf-8-sig"), paths[0].stat().st_mtime
+                settings = S.flatten(json.loads(text))
+            except (OSError, ValueError, AttributeError) as e:
+                log.warning("Cannot read %s: %s", paths[0], e)
+                continue
+            for key in S.NOT_SETTINGS:
+                settings.pop(key, None)
+            out[name] = Snapshot(text, settings, changed)
+        return out
+
     def load(self) -> dict:
         self._profiles = S.profiles(self.directory)  # profiles come and go (setup, removal)
         presets = S.load(self.path)
@@ -295,9 +337,9 @@ class StrataStore(Store):
             raise StoreError(f"Could not write the profiles:\n{e}") from None
         if changed:
             log.info("Strata settings: updated %s", ", ".join(changed))
-        return self._apply_to_running(changed)
+        return self.apply_to_running(changed)
 
-    def _apply_to_running(self, changed: list[str]) -> str | None:
+    def apply_to_running(self, changed: list[str]) -> str | None:
         """PolyStrata reads a profile when it starts and when it switches to a model; the model it
         has now (loaded or, with --lazy, not yet) keeps what it read, even through an unload and
         reload (the engine restarts with the same command). So when that model's profile changed,
@@ -347,7 +389,7 @@ class StrataStore(Store):
 
     # --- keys
 
-    def _engine(self, path: Path) -> str | None:
+    def engine(self, path: Path) -> str | None:
         cfg = S.read(path) or {}
         exe = cfg.get("exe")
         if not exe:
@@ -356,7 +398,7 @@ class StrataStore(Store):
 
     def _engines(self, name: str | None) -> list[str]:
         paths = self._profiles.get(name, []) if name else [p for ps in self._profiles.values() for p in ps]
-        return list(dict.fromkeys(e for e in map(self._engine, paths) if e))  # each engine once, in order
+        return list(dict.fromkeys(e for e in map(self.engine, paths) if e))  # each engine once, in order
 
     def _profile_keys(self) -> tuple:
         """(completable keys, undocumented guesses, documented keys, tops PolyStrata reads or None)."""

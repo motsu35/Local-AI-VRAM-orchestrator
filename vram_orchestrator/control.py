@@ -78,11 +78,15 @@ def _register_defaults() -> None:
     from . import (
         benchmark,
         completion,
+        config_history,
         cuda_profiler,
+        estimate,
         gguf,
         gpu,
         gpu_counters,
         memory_report,
+        model_manager,
+        organize,
         processes,
         scheduler,
         timeline,
@@ -100,6 +104,10 @@ def _register_defaults() -> None:
         memory_report.UsageRow, memory_report.Resource, memory_report.WeightPlace, memory_report.WeightRow,
         memory_report.MemoryReport,
         gpu_counters.CounterCapture, gpu_counters.Series,
+        config_history.Change, estimate.Estimate, estimate.Figure, estimate.Finding,
+        organize.Move, organize.ModelPlan, organize.OrganizePlan,
+        model_manager.Check, model_manager.ConfigRow, model_manager.ModelRow, model_manager.Overview,
+        model_manager.VersionRow, model_manager.ConfigDetails, model_manager.Template, model_manager.NewConfigOptions,
     )
 
 
@@ -314,7 +322,7 @@ class ControlService:
         self.orch = orch
         self.headless = headless
         self._worker_action = worker_action  # restart / stop this process (__main__.main_headless)
-        self._stores = None
+        self._stores = self._managers = None
         # Which run of the orchestrator this is: a client that sees it change (the orchestrator, or
         # its machine, restarted) forgets what it kept of the old one, whose clock may have restarted.
         self.instance = uuid.uuid4().hex
@@ -325,14 +333,19 @@ class ControlService:
             target = self._family(family).get(kind)
             if target is None or name.startswith("_") or name not in type(target).REMOTE:
                 raise RpcError(f"no such call: {method}")
-            return getattr(target, name)(*args)
+            result = getattr(target, name)(*args)
+            if name in type(target).CHANGES:
+                self.orch.tracker.sync()  # the configs' history, without waiting for the file watcher
+            return result
         if method not in CALLS:
             raise RpcError(f"no such call: {method}")
         return getattr(self, method)(*args)
 
     def _family(self, family: str) -> dict:
         """The objects whose calls (their REMOTE) clients reach as <family>.<kind>.<call>."""
-        return self.stores() if family == "store" else {}
+        if family == "store":
+            return self.stores()
+        return self.managers() if family == "models" else {}
 
     def stores(self) -> dict:
         if self._stores is None:
@@ -340,6 +353,13 @@ class ControlService:
 
             self._stores = make_stores(self.orch.config, self.orch)
         return self._stores
+
+    def managers(self) -> dict:
+        if self._managers is None:
+            from .model_manager import make_managers
+
+            self._managers = make_managers(self.stores(), self.orch.tracker.history)
+        return self._managers
 
     def features(self) -> set[Feature]:
         if self.headless:
@@ -489,7 +509,15 @@ class ControlService:
         if self.orch.config_path is not None:
             config.save(self.orch.config_path)
         self.orch.apply_config(config)
-        self._stores = None  # services (and so presets files) may have changed
+        self._stores = self._managers = None  # services (and so presets files) may have changed
+        self.orch.tracker.sync()  # tracking may be on now, or another presets file in use
+
+    @api(timeout=60.0)
+    def clear_config_history(self) -> int:
+        """Forget the older versions and the averages of every config; returns how many configs had any."""
+        cleared = self.orch.tracker.history.clear_all()
+        self.orch.tracker.sync()
+        return cleared
 
     @api(timeout=5.0)
     def expand_texts(self, items: list) -> list[str]:

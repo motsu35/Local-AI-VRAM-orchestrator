@@ -1,0 +1,228 @@
+"""Model management for llama.cpp: the sections of llama-server's presets file (--models-preset) are the
+configs. A model in --models-dir runs without one, on the defaults ([*]); a section named after it holds
+its own settings, and a section of any other name is another config for the model its `model = ` names."""
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+
+from . import gguf
+from . import presets as P
+from .benchmark import PRESETS_LOCK
+from .config_history import Version
+from .estimate import Estimate, Finding, Level, Machine, Weights, trained_context, whole
+from .estimate_llama import estimate, normal
+from .gguf import MiB
+from .memory_report import read_files
+from .model_folder import FoundModel
+from .model_manager import Check, ConfigRow, ModelManager, Status, Template
+from .organize import LlamaLayout, PathMap
+from .presets_store import PresetsKind, StoreError
+
+log = logging.getLogger(__name__)
+
+FILE_KEYS = ("model", "mmproj", "model-draft")  # the options that name a model's files (by their long names)
+TEMPLATES = (
+    ("gpu", "Everything on the GPU", "All of the model in VRAM, with as much context as fits beside it (at most 64K)."),
+    ("cpu-experts", "Experts shared with the CPU",
+     "For a mixture-of-experts model larger than the card: 64K of context, and as many layers' experts on the GPU as fit."),
+    ("long-context", "Long context",
+     "As much context as the model was trained for, up to 128K; a mixture-of-experts model keeps more of its experts on the "
+     "CPU for it."),
+)
+
+
+class LlamaManager(ModelManager):
+    KIND = PresetsKind.LLAMA
+    LAYOUT = LlamaLayout()
+
+    def _presets(self) -> P.Presets:
+        return P.Presets.load(self.store.path)
+
+    def _sections(self) -> dict[str, str]:
+        return {n: b for n, b in self._presets().sections.items() if n != P.DEFAULTS}
+
+    def _named(self, value: str) -> Path:
+        return self.svc.resolve_path(value) if self.svc is not None else Path(os.path.expanduser(value))
+
+    def _router_file(self, name: str) -> Path | None:
+        """The weights of the model llama-server calls `name` from its --models-dir."""
+        return next(iter(P.model_files(P.models_dir(self.svc), name)), None)
+
+    def _weights(self, name: str, body: str) -> list[Path]:
+        """The file a section loads: the one it names, else the one the router finds by its name."""
+        if given := normal(P.options(body)).get("model"):
+            return [self._named(given)]
+        found = self._router_file(name)
+        return [found] if found is not None else []
+
+    def weights_of(self) -> dict[str, list[Path]]:
+        return {name: self._weights(name, body) for name, body in self._sections().items()}
+
+    def default_folder(self) -> Path | None:
+        return P.models_dir(self.svc)
+
+    def config_row(self, name: str) -> ConfigRow:
+        body = self._sections().get(name, "")
+        opts = normal(P.options(body))
+        missing = [Path(opts[k]).name for k in FILE_KEYS if opts.get(k) and not self._named(opts[k]).exists()]
+        if missing:
+            check = Check(Status.BAD, f"it names files that are not there: {', '.join(missing)}")
+        elif not self._weights(name, body):
+            check = Check(Status.WARN, "no model in --models-dir has this name")
+        else:
+            check = Check(Status.OK, "its model is there")
+        return ConfigRow(name, check, str(self.store.path))
+
+    def no_config(self) -> Check:
+        return Check(Status.WARN, "no config of its own: it runs on the defaults ([*])")
+
+    def apply_to_running(self, configs: list[str]) -> str | None:
+        self.store.reload()
+        return None
+
+    # ----- organize.Configs -------------------------------------------------------------------------
+
+    def _new_path(self, paths: PathMap):
+        base = Path(self.svc.workdir()) if self.svc is not None and self.svc.cwd else None
+        return lambda value: paths.new(value, base)
+
+    def edits(self, paths: PathMap) -> dict[str, list[tuple[str, str]]]:
+        out = {}
+        for name, body in self._presets().sections.items():
+            _new, changed = P.map_values(body, self._new_path(paths))
+            if changed:
+                out["defaults ([*])" if name == P.DEFAULTS else name] = changed
+        return out
+
+    def rewrite(self, paths: PathMap, renames: dict[str, str]) -> None:
+        with PRESETS_LOCK:
+            presets = self._presets()
+            new = {}
+            for name, body in presets.sections.items():
+                target = renames.get(name, name)
+                new[target if target not in presets.sections else name] = P.map_values(body, self._new_path(paths))[0]
+            if new != presets.sections:
+                P.Presets(presets.header, new).save(self.store.path)
+
+    def files(self) -> list[Path]:
+        return [self.store.path]
+
+    def rewritten(self, text: str, paths: PathMap) -> str:
+        return P.map_values(text, self._new_path(paths))[0]
+
+    # ----- estimates ------------------------------------------------------------------------------------
+
+    def _effective(self, name: str) -> dict[str, str]:
+        presets = self._presets()
+        body = presets.sections.get(name, "")
+        return {**P.inherited(presets.sections.get(P.DEFAULTS, ""), body), **P.options(body)}
+
+    def _margin(self) -> int:
+        return self.orch.config.general.safety_margin_mb * MiB if self.orch is not None else 0
+
+    def _estimate(self, options: dict[str, str], files: list[Path], machine: Machine) -> Estimate:
+        meta = gguf.header(files[0]).metadata
+        return estimate(options, read_files(files), meta, machine, self._margin())
+
+    def estimate(self, name: str, machine: Machine) -> Estimate:
+        out = Estimate()
+        files = [Path(p) for p in self.store.model_files(name, self._sections().get(name, ""))]
+        if files:
+            try:
+                out = self._estimate(self._effective(name), files, machine)
+            except (OSError, gguf.GGUFError, ValueError) as e:
+                out.add(Level.WARN, f"The model's header cannot be read: {e}")
+        row = self.config_row(name)
+        if row.check.status is not Status.OK:
+            out.findings.insert(0, Finding(Level.BAD, f"{row.check.text[0].upper()}{row.check.text[1:]}."))
+        return out
+
+    # ----- new configs ------------------------------------------------------------------------------------
+
+    def base_name(self, model: FoundModel) -> str:
+        """The router's name for the model, so that its first config is the one the router finds."""
+        return self._router_name(model) or super().base_name(model)
+
+    def _router_name(self, model: FoundModel) -> str:
+        folder = P.models_dir(self.svc)
+        if folder is None:
+            return ""
+        for name in (model.path.name.replace(".gguf", ""), model.path.parent.name):
+            if self._router_file(name) == model.path:
+                return name
+        return ""
+
+    def templates(self, model: FoundModel) -> tuple[list[Template], str]:
+        if model.native:
+            return [], "llama.cpp does not read Strata's own format."
+        try:
+            experts = Weights.of(read_files([model.path])).experts
+        except (OSError, gguf.GGUFError, ValueError):
+            experts = 0
+        base = self.base_name(model)
+        fitting = [t for t in TEMPLATES if t[0] != "cpu-experts" or experts]
+        return [Template(i, title, text, self.free_name(base if n == 0 else f"{base}-{i}"))
+                for n, (i, title, text) in enumerate(fitting)], ""
+
+    def make_config(self, model: FoundModel, name: str, template: str, source: str) -> None:
+        if template:
+            options = self._from_template(model, template)
+            lines = [f"{k} = {v}" for k, v in options.items()]
+        else:
+            if source not in self._sections():
+                raise StoreError(f"There is no config {source} any more. Refresh the list.")
+            lines = [ln for ln in self._sections()[source].splitlines()
+                     if P.line_key(ln) is None or next(iter(normal({P.line_key(ln): ""}))) not in FILE_KEYS]
+        if self._router_name(model) != name:  # the router finds no model by this name: say which it is
+            files = [("model", model.path)] + [("mmproj", p) for p in model.vision[:1]]
+            files += [("model-draft", p) for p in model.drafts[:1]]
+            lines = [f"{k} = {p}" for k, p in files] + lines
+        self._write(name, "\n".join(lines))
+
+    def _write(self, name: str, body: str) -> None:
+        try:
+            with PRESETS_LOCK:
+                presets = self._presets()
+                presets.sections[name] = body
+                presets.save(self.store.path)
+        except OSError as e:
+            raise StoreError(f"Could not write {self.store.path}:\n{e}") from None
+        self.store.reload()
+
+    def _from_template(self, model: FoundModel, template: str) -> dict[str, str]:
+        if template not in {t[0] for t in TEMPLATES}:
+            raise StoreError(f"There is no template {template}.")
+        files, machine = [model.path, *model.vision[:1], *model.drafts[:1]], self.machine()
+        try:
+            h = gguf.header(model.path)
+        except (OSError, gguf.GGUFError, ValueError) as e:
+            raise StoreError(f"The model's header cannot be read: {e}") from None
+        trained = trained_context(h.metadata) or 32768
+        longest = min(trained, {"gpu": 65536, "cpu-experts": 65536, "long-context": 131072}[template])
+        options = {"n-gpu-layers": "all", "ctx-size": str(longest), "flash-attn": "on", "cache-type-k": "q8_0",
+                   "cache-type-v": "q8_0"}
+        if machine.cores:
+            options["threads"] = str(machine.cores)
+        # What the estimate says has to change for it to fit, as long as it says so.
+        for _ in range(3):
+            found = self._estimate(options, files, machine).findings
+            fix = next((f.fix for f in found if f.level is Level.BAD and f.fix), "")
+            if not fix:
+                break
+            options.update(P.options(fix))
+        if template != "gpu" and whole(options.get("n-cpu-moe"), 0) == 0:
+            options.pop("n-cpu-moe", None)
+        return options
+
+    def put_back(self, name: str, version: Version) -> str:
+        """The section as it was. A default it inherited then and that has changed since goes in as a
+        setting of its own, so that the model runs as it did."""
+        defaults = P.options(self._presets().sections.get(P.DEFAULTS, ""))
+        own = P.options(version.text)
+        changed = [f"{k} = {v}" for k, v in version.settings.items() if k not in own and defaults.get(k) != v]
+        self._write(name, "\n".join(x for x in (version.text.rstrip("\n"), *changed) if x))
+        newer = [k for k in defaults if k not in version.settings]
+        return f"Defaults set since then still apply: {', '.join(newer)}." if newer else ""

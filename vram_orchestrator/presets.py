@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -136,6 +137,20 @@ def model_files(directory: Path | None, name: str) -> list[Path]:
     files = [f for f in files if _first_shard(f)]
     own = [f for f in files if not _is_companion(f)]
     return [directory / name / f for f in own + [f for f in files if _is_companion(f)]]
+
+
+def map_values(body: str, new: Callable[[str], str | None]) -> tuple[str, list[tuple[str, str]]]:
+    """A section body with `new(value)` in place of each setting's value it is not None for, and what
+    changed: (before, after), each once. Everything else in the text stays."""
+    lines, changed = body.splitlines(), {}
+    for i, line in enumerate(lines):
+        if (span := value_span(line)) is None:
+            continue
+        value = line[span[0] : span[1]]
+        if (after := new(value)) is not None:
+            changed[value] = after
+            lines[i] = line[: span[0]] + after + line[span[1] :]
+    return "\n".join(lines), list(changed.items())
 
 
 # ----- one line of a section ------------------------------------------------------------

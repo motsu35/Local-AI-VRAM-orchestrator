@@ -58,9 +58,9 @@ _VALUE_TYPE_NAMES = {
 ARRAY_HEAD = 8
 
 
-def _read_kv(f, path: str, n_kv: int, summarize) -> dict:
+def _read_kv(f, path: str, n_kv: int, summarize, enough=None) -> dict:
     """Read n_kv key/value pairs at f. Arrays for which summarize(key, count) is true come back
-    as ArrayInfo (the rest of them is skipped, not stored)."""
+    as ArrayInfo (the rest of them is skipped, not stored). `enough(meta)`: stop once it is true."""
 
     def read_string() -> str:
         (n,) = struct.unpack("<Q", f.read(8))
@@ -97,6 +97,8 @@ def _read_kv(f, path: str, n_kv: int, summarize) -> dict:
         key = read_string()
         (vtype,) = struct.unpack("<I", f.read(4))
         meta[key] = read_value(vtype, key)
+        if enough is not None and enough(meta):
+            break
     return meta
 
 
@@ -117,6 +119,26 @@ def read_metadata(path: str) -> dict:
         # Per-layer arrays are needed; tokenizer arrays are huge and are not.
         meta = _read_kv(f, path, n_kv, lambda key, _count: key.startswith("tokenizer."))
     return {k: None if isinstance(v, ArrayInfo) else v for k, v in meta.items()}
+
+
+@lru_cache(maxsize=512)
+def _identity(path: str, mtime: float) -> tuple[str, int | None]:
+    with open(path, "rb") as f:
+        _version, _n_tensors, n_kv = _open_header(f, path)
+        # Both keys stand before the tokenizer, whose arrays take most of the time to get past.
+        meta = _read_kv(f, path, n_kv, lambda key, _count: key.startswith("tokenizer."),
+                        lambda m: {"general.architecture", "general.file_type"} <= m.keys()
+                        or any(k.startswith("tokenizer.") for k in m))
+    return str(meta.get("general.architecture", "")), meta.get("general.file_type")
+
+
+def identity(path: str | os.PathLike) -> tuple[str, int | None]:
+    """(architecture, general.file_type) of a GGUF: quick enough to ask of every file in a folder."""
+    path = os.fspath(path)
+    try:
+        return _identity(path, os.path.getmtime(path))
+    except struct.error:
+        raise GGUFError(f"{path}: the file ends inside its header") from None
 
 
 # ----- full header (Settings -> Model info) -------------------------------------------------

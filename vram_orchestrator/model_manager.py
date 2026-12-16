@@ -1,0 +1,418 @@
+"""Managing the models of a tool that serves several of them, and their configs: what
+Settings → … → model management shows and does.
+
+A ModelManager runs in the orchestrator, beside the tool's presets store (presets_store.Store), and the
+GUI calls it over the control API (models.<kind>.<call>), so every call takes and returns plain data and
+the dataclasses below. What every tool shares is here: the list of models with their configs, putting the
+folder in order, estimates, a config's history. What differs is in the subclasses:
+
+- strata_manager.StrataManager: strata-*.json profiles, packs;
+- llama_manager.LlamaManager: sections of llama-server's presets file.
+
+A config goes by the name its tool gives it: a profile's model_name, a preset section's name.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import Path
+
+import psutil
+
+from . import model_folder, organize
+from .benchmark import BENCH_TAG, Job
+from .config import ServiceConfig, expand
+from .config_history import Change, ConfigHistory, Version, changes
+from .control import CALL_TIMEOUT
+from .estimate import Estimate, Machine
+from .model_folder import Found, FoundModel
+from .organize import Layout, ModelPlan, OrganizeError, OrganizePlan, PathMap
+from .presets_store import Store, StoreError
+
+log = logging.getLogger(__name__)
+
+
+class Status(StrEnum):
+    OK = "ok"
+    WARN = "warn"  # works, or may; worth a look
+    BAD = "bad"  # missing, or cannot work
+    NONE = "none"  # nothing to say
+
+
+@dataclass
+class Check:
+    status: Status
+    text: str
+
+
+@dataclass
+class ConfigRow:
+    name: str
+    check: Check
+    file: str = ""  # its own file, or the one it is a section of
+
+
+@dataclass
+class ModelRow:
+    key: str  # its weights file, which every call names it by
+    name: str
+    quant: str
+    arch: str
+    size: int
+    folder: str  # in the models folder ("" : directly in it)
+    config: Check  # at least one config points at it
+    configs: list[ConfigRow] = field(default_factory=list)
+    pack: Check | None = None  # Strata's pack (None: the tool has none)
+    problem: str = ""  # why its files cannot load as they are
+    loaded: bool = False
+
+
+@dataclass
+class Overview:
+    folder: str  # the folder looked in ("" : none is known)
+    models: list[ModelRow] = field(default_factory=list)
+    others: list[ConfigRow] = field(default_factory=list)  # configs whose model is not in the folder
+    problem: str = ""  # why there is nothing to show
+
+
+@dataclass
+class VersionRow:
+    """A version of a config, as the history lists it."""
+
+    id: int
+    saved: float
+    changes: list[Change]  # from the version before it (the first one: none)
+    first: bool
+    speed: float | None  # tokens/s, averaged over its requests
+    requests: int
+
+
+@dataclass
+class ConfigDetails:
+    config: ConfigRow
+    estimate: Estimate
+    versions: list[VersionRow]
+
+
+@dataclass
+class Template:
+    id: str
+    title: str
+    text: str
+    name: str  # a free name for a config made from it
+
+
+@dataclass
+class NewConfigOptions:
+    templates: list[Template]
+    configs: list[str]  # those that can be copied, the model's own first
+    copy_name: str  # a free name for a copy
+    problem: str = ""  # why no template fits this model
+
+
+def version_rows(versions: list[Version]) -> list[VersionRow]:
+    """`versions` newest first, each with what it changed."""
+    out = []
+    for i, v in enumerate(versions):
+        before = versions[i + 1] if i + 1 < len(versions) else None
+        out.append(VersionRow(v.id, v.saved, changes(before.settings, v.settings) if before else [], before is None,
+                              v.speed, v.requests))
+    return out
+
+
+class ModelManager:
+    KIND: str
+    LAYOUT: Layout
+    # The calls a GUI may make, and how long it waits for each.
+    REMOTE = {
+        "overview": 60.0, "details": 30.0, "organize_plan": 60.0, "organize": 120.0, "new_config_options": 30.0,
+        "new_config": 30.0, "compare": CALL_TIMEOUT, "restore": 30.0, "delete_version": CALL_TIMEOUT,
+        "clear_history": CALL_TIMEOUT,
+    }
+    CHANGES = frozenset({"organize", "new_config", "restore"})  # ... and those that change configs (control.py)
+
+    def __init__(self, store: Store, history: ConfigHistory):
+        self.store = store
+        self.orch = store.orch
+        self.history = history
+
+    @property
+    def svc(self) -> ServiceConfig | None:
+        return self.store.svc
+
+    # ----- what each tool answers ---------------------------------------------------------------
+
+    def default_folder(self) -> Path | None:
+        """Where its models are when no folder is set."""
+        raise NotImplementedError
+
+    def weights_of(self) -> dict[str, list[Path]]:
+        """Each config -> the weights files it loads."""
+        raise NotImplementedError
+
+    def config_row(self, name: str) -> ConfigRow:
+        """The config, and whether it can work."""
+        raise NotImplementedError
+
+    def no_config(self) -> Check:
+        """What it means that a model has no config."""
+        raise NotImplementedError
+
+    def pack_check(self, model: FoundModel, configs: list[str]) -> Check | None:
+        return None
+
+    def pack_of(self, model: FoundModel) -> Path | None:
+        """The Strata pack the model's configs use."""
+        return None
+
+    def estimate(self, name: str, machine: Machine) -> Estimate:
+        raise NotImplementedError
+
+    def templates(self, model: FoundModel) -> tuple[list[Template], str]:
+        """The templates for `model`, and why there are none."""
+        raise NotImplementedError
+
+    def make_config(self, model: FoundModel, name: str, template: str, source: str) -> None:
+        """Write a new config from a template, or else from the config `source`."""
+        raise NotImplementedError
+
+    def put_back(self, name: str, version: Version) -> str:
+        """Write an older version of a config. Returns what else there is to say."""
+        raise NotImplementedError
+
+    # (and organize.Configs: edits, rewrite, files)
+
+    # ----- models and their configs ----------------------------------------------------------------
+
+    def _folder(self, folder: str) -> Path | None:
+        """The folder the GUI names (its field, saved or not), or the tool's own when it is empty."""
+        text = folder.strip()
+        path = Path(os.path.normpath(expand(text))) if text else self.default_folder()
+        return path if path is not None and path.is_absolute() else None
+
+    def _scan(self, folder: str) -> Found:
+        base = self._folder(folder)
+        if base is None:
+            raise StoreError("Choose the folder your models are in.")
+        if not base.is_dir():
+            raise StoreError(f"{base} is not a folder.")
+        return model_folder.scan(base)
+
+    def _model(self, folder: str, key: str) -> FoundModel:
+        """The model in `folder` whose weights are at `key`."""
+        model = next((m for m in self._scan(folder).models if str(m.path) == key), None)
+        if model is None:
+            raise StoreError(f"{key} is gone. Refresh the list.")
+        return model
+
+    def _configs_of(self, model: FoundModel, weights: dict[str, list[Path]]) -> list[str]:
+        own = {os.path.realpath(p) for p in model.shards}
+        return sorted((name for name, paths in weights.items() if own & {os.path.realpath(p) for p in paths}),
+                      key=str.lower)
+
+    def _loaded(self) -> set[str]:
+        """The configs whose model is in memory now."""
+        from .adapters import RouterAdapter
+
+        adapter = self.orch.adapters.get(self.svc.id) if self.orch is not None and self.svc is not None else None
+        return set(adapter.loaded_models()) if isinstance(adapter, RouterAdapter) else set()
+
+    def overview(self, folder: str) -> Overview:
+        self.store.load()  # configs come and go
+        try:
+            found = self._scan(folder)
+        except StoreError as e:
+            return Overview(str(self._folder(folder) or ""), problem=str(e))
+        weights, loaded = self.weights_of(), self._loaded()
+        out, used = Overview(str(found.base)), set()
+        for m in found.models:
+            names = self._configs_of(m, weights)
+            used |= set(names)
+            rows = [self.config_row(n) for n in names]
+            if not rows:
+                check = self.no_config()
+            elif bad := [r for r in rows if r.check.status in (Status.WARN, Status.BAD)]:
+                check = Check(Status.WARN, f"{len(bad)} of {len(rows)} configs need a look: {bad[0].check.text}"
+                              if len(rows) > 1 else bad[0].check.text)
+            else:
+                check = Check(Status.OK, "1 config" if len(rows) == 1 else f"{len(rows)} configs")
+            relative = m.path.parent.relative_to(found.base)
+            out.models.append(ModelRow(str(m.path), m.name, m.quant, m.arch, m.size,
+                                       "" if relative == Path(".") else str(relative), check, rows,
+                                       self.pack_check(m, names), m.problem, bool(loaded & set(names))))
+        out.others = [self.config_row(n) for n in weights if n not in used]
+        return out
+
+    # ----- putting the folder in order -----------------------------------------------------------------
+
+    def organize_plan(self, folder: str) -> OrganizePlan:
+        """What "Organize model folder" would do. Nothing is changed."""
+        self.store.load()
+        found = self._scan(folder)
+        weights, loaded = self.weights_of(), self._loaded()
+        busy = {str(m.path): "it is loaded now; unload it first" for m in found.models
+                if loaded & set(self._configs_of(m, weights))}
+        return organize.plan(found, self.LAYOUT, self, busy, self.pack_of)
+
+    def organize(self, folder: str, token: str, keys: list[str]) -> str:
+        """Carry out the plan the user confirmed (`token`) for the models `keys`. Returns what was done."""
+        if Job.active:
+            raise StoreError("A benchmark is running; organize the folder once it has finished.")
+        plan = self.organize_plan(folder)
+        if plan.token != token:
+            raise StoreError("The folder or the configs changed since the plan was made. Nothing was moved; look at the "
+                             "new plan.")
+        chosen = [m for m in plan.models if m.key in set(keys) and not m.problem]
+        if not chosen:
+            raise StoreError("There is nothing to move.")
+        # One step for the history: the paths change in its older versions as well, so they can still be
+        # put back, and the configs are not taken for changed ones in between.
+        with self.history.hold():
+            try:
+                organize.carry_out(chosen, plan.folder, self)
+            except OrganizeError as e:
+                raise StoreError(f"The folder could not be organized: {e}") from None
+            self._history_follows(chosen)
+        edited = sorted({name for m in chosen for name in m.configs})
+        note = self.apply_to_running(edited)
+        done = f"{len(chosen)} model{'s' if len(chosen) != 1 else ''} moved" + (
+            f", {len(edited)} config{'s' if len(edited) != 1 else ''} updated." if edited else ".")
+        return f"{done} {note}" if note else done
+
+    def _history_follows(self, chosen: list[ModelPlan]) -> None:
+        paths = PathMap(mv for m in chosen for mv in m.moves)
+        renames = {old: new for m in chosen for old, new in m.renames.items()}
+        try:
+            for old, new in renames.items():
+                self.history.rename(self.KIND, old, new)
+            for name in self.weights_of():
+                self.history.rewrite(self.KIND, name, lambda text: self.rewritten(text, paths),
+                                     lambda value: paths.new(value) or value)
+        except OSError as e:
+            log.warning("The config history still names the old paths: %s", e)
+
+    def rewritten(self, text: str, paths: PathMap) -> str:
+        """A version's text with the new paths."""
+        raise NotImplementedError
+
+    def apply_to_running(self, configs: list[str]) -> str | None:
+        """Have the running tool use the changed configs; what to tell the user about it."""
+        raise NotImplementedError
+
+    # ----- one config ---------------------------------------------------------------------------------
+
+    def _known(self, name: str) -> None:
+        if name not in self.weights_of():
+            raise StoreError(f"There is no config {name} any more. Refresh the list.")
+
+    def details(self, name: str) -> ConfigDetails:
+        self.store.load()
+        self._known(name)
+        return ConfigDetails(self.config_row(name), self.estimate(name, self.machine()),
+                             version_rows(self.history.versions(self.KIND, name)))
+
+    def machine(self) -> Machine:
+        """This machine. What the orchestrator's services use counts as free: it has them unload when
+        this model needs the room."""
+        vm = psutil.virtual_memory()
+        vram = others = ram_services = 0
+        if self.orch is not None:
+            snap = self.orch.gpu.snapshot()
+            pids = {pid for sid, st in self.orch.proc_status.items()
+                    if (svc := self.orch.config.service(sid)) is not None and svc.manages_memory for pid in st.pids}
+            vram = snap.total if snap.available else 0
+            others = max(0, snap.used - sum(snap.per_pid.get(pid, 0) for pid in pids))
+            ram_services = self.orch.rss(pids) if pids else 0
+        used = vm.total - vm.available
+        return Machine(vram, others, vm.total, max(0, used - ram_services), psutil.cpu_count(logical=False) or 0,
+                       psutil.cpu_count() or 0)
+
+    # ----- new configs --------------------------------------------------------------------------------
+
+    def free_name(self, wanted: str) -> str:
+        """`wanted`, or with a number when a config has that name."""
+        taken = {n.lower() for n in self.weights_of()}
+        name, n = wanted, 2
+        while name.lower() in taken:
+            name, n = f"{wanted}-{n}", n + 1
+        return name
+
+    def base_name(self, model: FoundModel) -> str:
+        """The model and its quantisation, as a config's name starts."""
+        quant = model.quant
+        return model.name if not quant or quant.lower() in model.name.lower() else f"{model.name}-{quant}"
+
+    def new_config_options(self, folder: str, key: str) -> NewConfigOptions:
+        self.store.load()
+        model, weights = self._model(folder, key), self.weights_of()
+        templates, why = self.templates(model)
+        own = self._configs_of(model, weights)
+        return NewConfigOptions(templates, own + sorted((n for n in weights if n not in own), key=str.lower),
+                                self.free_name(self.base_name(model)), why)
+
+    def new_config(self, folder: str, key: str, name: str, template: str, source: str) -> str:
+        """Make a config called `name` for the model at `key`, from the template `template` or else from
+        the config `source`. Returns what to tell the user."""
+        self.store.load()
+        name = name.strip()
+        if not name or any(c in name for c in "[]/\\\n\r") or name == "*" or BENCH_TAG in name:
+            raise StoreError("Give the config a name, without [ ] / or \\.")
+        if name.lower() in {n.lower() for n in self.weights_of()}:
+            raise StoreError(f"There is a config called {name} already.")
+        self.make_config(self._model(folder, key), name, template, source)
+        return f"{name} was created."
+
+    # ----- a config's history ---------------------------------------------------------------------------
+
+    def _version(self, name: str, vid: int) -> Version:
+        version = self.history.version(self.KIND, name, vid)
+        if version is None:
+            raise StoreError("That version is gone. Refresh the list.")
+        return version
+
+    def compare(self, name: str, vid: int) -> list[Change]:
+        """What is different in the config now, from the version `vid`."""
+        self.store.load()
+        self._known(name)
+        return changes(self._version(name, vid).settings, self.store.snapshots()[name].settings)
+
+    def restore(self, name: str, vid: int) -> str:
+        """Put an older version back: it becomes the config's newest one, the others stay."""
+        self.store.load()
+        self._known(name)
+        version = self._version(name, vid)
+        try:
+            extra = self.put_back(name, version)
+        except OSError as e:
+            raise StoreError(f"The config could not be written:\n{e}") from None
+        note = self.apply_to_running([name])
+        return " ".join(x for x in ("The version was put back.", extra, note) if x)
+
+    def delete_version(self, name: str, vid: int) -> None:
+        self.history.delete(self.KIND, name, vid)
+
+    def clear_history(self, name: str) -> None:
+        self.history.clear(self.KIND, name)
+
+
+def manager_for(kind: str, config, orch):
+    """The manager a tab uses: the orchestrator's, over the control API (client.remote_manager); with no
+    orchestrator (tests of the tab alone), one on the files directly."""
+    from .presets_store import STORES
+
+    return orch.manager(kind) if orch is not None else make_managers(
+        {k: cls(config) for k, cls in STORES.items()}, ConfigHistory())[kind]
+
+
+def make_managers(stores: dict[str, Store], history: ConfigHistory) -> dict[str, ModelManager]:
+    return {m.KIND: m(stores[m.KIND], history) for m in manager_classes()}
+
+
+def manager_classes() -> tuple[type[ModelManager], ...]:
+    from .llama_manager import LlamaManager
+    from .strata_manager import StrataManager
+
+    return LlamaManager, StrataManager
