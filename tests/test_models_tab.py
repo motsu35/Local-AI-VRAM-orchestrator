@@ -79,6 +79,36 @@ def test_the_list_shows_configs_under_their_models(opened, poly):
     assert str(poly.models) in page.models.folder.placeholderText()
 
 
+def test_a_header_sorts_the_models_both_ways_and_then_not_at_all(opened, poly, qapp):
+    model(poly.models / "Alpha" / "Q8_0" / "Alpha-Q8_0.gguf", dense=64 * 2**20)
+    poly.profile("z-second", poly.models / "m-Q8_0.gguf", poly.root.parent / "packs" / "m")
+    poly.profile("gone", poly.models / "gone.gguf", poly.root / "nowhere")
+    tab = opened(StrataPage, poly.config("m")).models
+    tab.select(str(poly.models / "m-Q8_0.gguf"), "m")
+
+    def shown():
+        items = [tab.list.topLevelItem(i) for i in range(tab.list.topLevelItemCount())]
+        assert items[-1].text(0).startswith("Configs without a model")  # always last
+        return [i.text(0).split(" ")[0] for i in items[:-1]]
+
+    def click(column):
+        tab.list.header().sectionClicked.emit(tab.COLUMNS.index(column))
+        return shown()
+
+    usual = shown()
+    assert usual == ["Alpha", "bare", "m"]
+    assert [click("Model") for _ in range(3)] == [["Alpha", "bare", "m"], ["m", "bare", "Alpha"], usual]
+    assert [click("Size") for _ in range(3)] == [["m", "bare", "Alpha"], ["Alpha", "bare", "m"], usual]
+    assert [click("Config") for _ in range(3)] == [["m", "Alpha", "bare"], ["Alpha", "bare", "m"], usual]  # 2, 0, 0
+    assert not tab.list.header().isSortIndicatorShown()
+    assert click("Pack") == ["Alpha", "bare", "m"]  # those without one first
+    assert click("Size") == ["m", "bare", "Alpha"]  # another header starts with its own first order
+    assert tab.current_config() == "m" and tab.list.header().isSortIndicatorShown()
+    tab.refresh()
+    settle(tab, qapp)
+    assert shown() == ["m", "bare", "Alpha"] and tab.current_config() == "m"  # a refresh keeps both
+
+
 def test_organizing_asks_first_and_the_editor_follows(opened, poly, qapp, monkeypatch):
     page = opened(StrataPage, poly.config("m"))
     tab = page.models

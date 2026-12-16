@@ -47,6 +47,9 @@ MODEL = Qt.UserRole + 1  # a config row's ModelRow (None: its model is not in th
 NOTE_MS = 15000
 CHECK_MS = 1000
 SELECT = "Select a model to set it up, or one of its configs to check and tune it. Right click a config for more."
+_MOST = "Click to sort from the {0} to the {1}, then the other way round, then back to the usual order."
+SORT_TIPS = {"Config": _MOST.format("most configs", "fewest"), "Size": _MOST.format("largest", "smallest"),
+             "Pack": "Click for the models without a pack first, then those with one, then the usual order."}
 OTHERS = "Configs without a model in this folder"
 
 
@@ -97,6 +100,13 @@ class ModelManagementTab(QWidget):
         self.list.header().setStretchLastSection(False)
         for col in range(len(self.COLUMNS)):
             self.list.header().setSectionResizeMode(col, QHeaderView.ResizeToContents if col else QHeaderView.Stretch)
+        header = self.list.header()
+        header.setSectionsClickable(True)
+        header.sectionClicked.connect(self._sort_by)
+        self.list.headerItem().setToolTip(0, "Click to sort A to Z, then Z to A, then back to the usual order.")
+        for col in range(1, len(self.COLUMNS)):
+            self.list.headerItem().setToolTip(col, SORT_TIPS[self.COLUMNS[col]])
+        self._sort = ("", False)  # (the column the models are sorted by, "": none; the second way round)
         self.list.currentItemChanged.connect(lambda *_: self._select())
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._menu)
@@ -191,9 +201,25 @@ class ModelManagementTab(QWidget):
         self.view = view
         self.folder.setPlaceholderText(f"{view.folder} (from your configs)" if view.folder else "")
         self.organize.setEnabled(not view.problem)
+        self._fill_list()
+        if view.problem:
+            self.hint.setText(html.escape(view.problem))
+        elif not view.models:
+            self.hint.setText(f"No models were found in {html.escape(view.folder)}.")
+        else:
+            self.hint.setText(SELECT)
+        self._select()
+        if wanted := self._wanted:
+            self._wanted = ""
+            if not self._go_to(wanted):
+                self.say(f"{wanted} has no config here, and no model in this folder goes by that name.", ERROR_COLOR)
+
+    def _fill_list(self) -> None:
+        """The list from what was last found, in the order chosen; the same row stays selected."""
+        view = self.view
         self.list.blockSignals(True)
         self.list.clear()
-        for m in view.models:
+        for m in self._sorted(view.models):
             top = QTreeWidgetItem(self.list)
             self._fill_model(top, m)
             for c in m.configs:
@@ -208,17 +234,38 @@ class ModelManagementTab(QWidget):
             group.setExpanded(True)
         self._select_again()
         self.list.blockSignals(False)
-        if view.problem:
-            self.hint.setText(html.escape(view.problem))
-        elif not view.models:
-            self.hint.setText(f"No models were found in {html.escape(view.folder)}.")
-        else:
-            self.hint.setText(SELECT)
-        self._select()
-        if wanted := self._wanted:
-            self._wanted = ""
-            if not self._go_to(wanted):
-                self.say(f"{wanted} has no config here, and no model in this folder goes by that name.", ERROR_COLOR)
+
+    # ----- their order
+
+    def _sort_by(self, col: int) -> None:
+        """A header was clicked: its column's first order, then the other way round, then none."""
+        column = self.COLUMNS[col]
+        self._sort = {(column, False): (column, True), (column, True): ("", False)}.get(self._sort, (column, False))
+        chosen, again = self._sort
+        header = self.list.header()
+        header.setSortIndicatorShown(bool(chosen))
+        if chosen:
+            first = Qt.AscendingOrder if chosen == "Model" else Qt.DescendingOrder  # names A to Z, numbers from the top
+            second = Qt.DescendingOrder if chosen == "Model" else Qt.AscendingOrder
+            header.setSortIndicator(col, second if again else first)
+        if self.view is not None:
+            self._fill_list()
+            if item := self.list.currentItem():
+                self.list.scrollToItem(item)
+
+    def _sorted(self, models: list[ModelRow]) -> list[ModelRow]:
+        """Equal ones keep the usual order, whichever way round."""
+        column, again = self._sort
+        keys = {"Model": lambda m: model_title(m).lower(), "Size": lambda m: -m.size,
+                "Config": lambda m: -sum(not c.disabled for c in m.configs), "Pack": self._pack_rank}
+        if not column:
+            return models
+        return sorted(models, key=keys[column], reverse=again)
+
+    @staticmethod
+    def _pack_rank(m: ModelRow) -> int:
+        """Those that need a pack come first."""
+        return 1 if m.pack is not None and m.pack.status == "ok" else 0
 
     def _cell(self, item: QTreeWidgetItem, column: str, check: Check, text: str) -> None:
         col = self.COLUMNS.index(column)

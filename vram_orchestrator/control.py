@@ -86,6 +86,7 @@ def _register_defaults() -> None:
         gpu_counters,
         memory_report,
         model_manager,
+        network_map,
         organize,
         processes,
         scheduler,
@@ -105,6 +106,7 @@ def _register_defaults() -> None:
         memory_report.UsageRow, memory_report.Resource, memory_report.WeightPlace, memory_report.WeightRow,
         memory_report.MemoryReport,
         gpu_counters.CounterCapture, gpu_counters.Series, updater.UpdateStatus,
+        network_map.NetNode, network_map.NetService,
         config_history.Change, estimate.Estimate, estimate.Figure, estimate.Finding,
         organize.Move, organize.ModelPlan, organize.OrganizePlan,
         model_manager.Check, model_manager.ConfigRow, model_manager.ModelRow, model_manager.Overview,
@@ -684,6 +686,13 @@ class ControlService:
         from . import memory_report
 
         return memory_report.build(self.orch, sid)
+
+    @api()
+    def network(self) -> list:
+        """What listens for each configured service now (network_map.py)."""
+        from . import network_map
+
+        return network_map.build(self.orch)
 
     # --- model files
 

@@ -239,7 +239,7 @@ def test_gate_traffic_counts_as_the_services_traffic_and_a_busy_port_is_said(gat
     post(port, "/v1/chat/completions", {"model": "Qwen"})
     assert wait_for(lambda: proxy.stats("llama")[0] == 0)
     assert proxy.stats("llama")[1] >= before
-    assert proxy.listeners("llama") == {"gate": {"address": f"127.0.0.1:{port}", "error": ""}}
+    assert proxy.listeners("llama") == {"gate": {"address": f"127.0.0.1:{port}", "error": "", "connections": 0}}
 
     orch = Orch()
     busy = ProxyManager(orch)
@@ -337,8 +337,8 @@ def test_the_orchestrator_listens_where_the_services_say(orch_for):
                           gate_proxy=True, gate_listen="1")
     o = orch_for(llama, comfy)
     entry = {s["id"]: s for s in o.status()["services"]}
-    assert entry["llama"]["listeners"] == {"gate": {"address": f"127.0.0.1:{gate_port}", "error": ""},
-                                           "on_demand": {"address": f"127.0.0.1:{demand_port}", "error": ""}}
+    assert entry["llama"]["listeners"] == {"gate": {"address": f"127.0.0.1:{gate_port}", "error": "", "connections": 0},
+                                           "on_demand": {"address": f"127.0.0.1:{demand_port}", "error": "", "connections": 0}}
     assert entry["comfy"]["listeners"] == {}
     routes = {r.kind: r for r in o._routes(llama)}
     assert routes[RouteKind.GATE].start_first  # an on-demand router is started by its gate too

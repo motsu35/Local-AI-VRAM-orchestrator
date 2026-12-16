@@ -21,6 +21,9 @@ Each model has its configs indented under it. The dots say (hover for the detail
 | ! amber | one of its configs needs a look; for llama.cpp also: no config of its own, it runs on the defaults | |
 | ✕ red | Strata: no profile points at it, so PolyStrata does not offer it. llama.cpp: the router does not find it | there is no pack, or it is not complete |
 
+Click a header to sort the models by it: **Model** A to Z, **Config** and **Size** from the most,
+**Pack** those without one first. A second click turns it round, a third goes back to the usual order.
+
 Configs whose model is not in the folder are listed at the end, and disabled ones are gray.
 
 **Find in management view** in the Presets tab, and **Show config in model management** in the

@@ -108,9 +108,11 @@ class ProxyManager:
 
     def listeners(self, sid: str) -> dict[str, dict]:
         """For status(): each route of the service -> {"address": "host:port", "error": why it
-        does not listen ("" when it does)}."""
+        does not listen ("" when it does), "connections": open now}."""
+        open_now = {key: lst.connections for key, lst in list(self._listeners.items())}
         return {
-            kind: {"address": format_address(route.host, route.port), "error": self._failed.get((s, kind), "")}
+            kind: {"address": format_address(route.host, route.port), "error": self._failed.get((s, kind), ""),
+                   "connections": open_now.get((s, kind), 0)}
             for (s, kind), route in list(self._routes.items()) if s == sid
         }
 
