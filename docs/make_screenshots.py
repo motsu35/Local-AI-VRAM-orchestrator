@@ -527,31 +527,30 @@ counters.auto = True
 ORCH.gpu_counters = counters
 
 # Benchmarks: the real tools' settings, and a made-up result
-from vram_orchestrator import bench_formats, bench_parallel, bench_suite, polystrata_install  # noqa: E402
+from vram_orchestrator import bench_suite, bench_types, polystrata_install  # noqa: E402
+from vram_orchestrator import strata_presets as _sp  # noqa: E402
+from vram_orchestrator.bench_speed import ModelComparison  # noqa: E402
 
-polystrata_install.find = lambda svc: None  # the demo has no PolyStrata checkout
-_BENCH_TOOLS = [bench_parallel.ParallelRequests(), bench_formats.ExpertFormats()]
-_BENCH_INFOS = [t.info(CONFIG) for t in _BENCH_TOOLS]
-_BENCH = bench_suite.BenchState(
-    "parallel", "20261204-193002", {s.key: s.default for s in _BENCH_INFOS[0].settings} | {"model": "qwen4-35b-a3b-ud-iq4_xs"},
-    time.mktime((2026, 12, 4, 19, 30, 2, 0, 0, -1)), bench_suite.Phase.DONE, progress=1.0, seconds=5520,
-    folder="state/benchmarks/parallel/20261204-193002",
-    tables=[
-        bench_suite.Table("Speed", bench_parallel.SPEED_COLUMNS, [
-            ["1", "1", "112.0", "112.0", "112.2", "0.3", "0"], ["2", "2", "84.0", "81.9", "163.5", "0.7", "0"],
-            ["4", "4", "65.1", "63.1", "252.1", "0.7", "0"], ["8", "8", "39.4", "38.0", "303.1", "1.0", "0"],
-            ["16", "16", "20.5", "19.9", "318.2", "1.3", "0"], ["32", "16", "18.2", "15.6", "271.5", "33.0", "0"]]),
-        bench_suite.Table("Largest context", bench_parallel.CONTEXT_COLUMNS, [
-            ["1", "287,963", "288k", "57.2", "the largest asked for"],
-            ["2", "158,939", "318k", "12.9", "not enough VRAM to grow the attention cache"],
-            ["4", "81,030", "324k", "9.8", "not enough VRAM to grow the attention cache"],
-            ["8", "37,428", "299k", "7.1", "not enough VRAM to grow the attention cache"],
-            ["16", "6,654", "106k", "6.4", "not enough VRAM to grow the attention cache"]],
-            note="Beyond 16 requests at once the others wait in the queue, and hold no context.")])
+_PROFILES = _sp.profiles_dir(next(s for s in CONFIG.services if s.kind == "polystrata"))
+polystrata_install.find = lambda svc: polystrata_install.Install(_PROFILES, "python3", _PROFILES)  # no checkout in the demo
+_BENCH_TOOLS = bench_suite.Suite(SimpleNamespace(config=CONFIG), None, demo / "benchmarks")
+_BENCH_INFOS = _BENCH_TOOLS.infos()
+_BENCH = bench_types.BenchState(
+    "models", "20261204-193002", {s.key: s.default for s in _BENCH_INFOS[0].settings},
+    time.mktime((2026, 12, 4, 19, 30, 2, 0, 0, -1)), bench_types.Phase.DONE, progress=1.0, seconds=1260,
+    folder="state/benchmarks/models/20261204-193002",
+    tables=[bench_types.Table("Models", ModelComparison.COLUMNS, [
+        ["Qwen3-30B-A3B-Q4_K_M (llama.cpp)", "48.3", "1,210", "6.7", "41.9", "19", "10.6", "18.6", ""],
+        ["gemma-3-12b-it-Q6_K (llama.cpp)", "31.5", "1,874", "4.3", "28.8", "9", "10.9", "2.1", ""],
+        ["qwen3.8-flash-next-iq3_s (PolyStrata)", "52.8", "655", "12.4", "44.1", "41", "11.2", "47.5", ""],
+        ["qwen4-35b-a3b-ud-iq4_xs (PolyStrata)", "131.4", "590", "13.8", "112.6", "24", "11.1", "17.9", ""]],
+        note="Long prompt: about 8,000 tokens. Context: 32,768.")])
 ORCH.benchmarks = lambda: _BENCH_INFOS
 ORCH.benchmark_state = lambda: None
 ORCH.benchmark_runs = lambda tool: [
-    bench_suite.RunInfo(_BENCH.run, _BENCH.started, _BENCH.phase, _BENCH.settings["model"])] if tool == "parallel" else []
+    bench_types.RunInfo(_BENCH.run, _BENCH.started, _BENCH.phase, _BENCH.settings["engine"], _BENCH.seconds)
+] if tool == _BENCH.tool else []
+ORCH.benchmark_facts = _BENCH_TOOLS.facts
 ORCH.benchmark_result = lambda tool, run: _BENCH
 
 # ----- shooting ---------------------------------------------------------------------------------
@@ -586,6 +585,7 @@ def with_tooltip(base: QPixmap, html: str, at: QPoint) -> QPixmap:
 
 def shoot_tray() -> None:
     from vram_orchestrator import tray as tray_mod
+    from vram_orchestrator import tray_icons  # noqa: E402
 
     t = tray_mod.Tray.__new__(tray_mod.Tray)  # the menu only, no tray icon or timers
     t.app, t.orch, t.config = app, ORCH, CONFIG
@@ -595,7 +595,7 @@ def shoot_tray() -> None:
     t.rebuild_menu(status())
     settle()
     menu = t.menu.grab()
-    pm = on_mock_desktop(menu, tray_mod.draw_icon(0.62, True, True).pixmap(64, 64))
+    pm = on_mock_desktop(menu, tray_icons.draw_icon(0.62, True, True).pixmap(64, 64))
     OUT.mkdir(parents=True, exist_ok=True)
     pm.save(str(OUT / "tray_menu.png"))
     print("wrote", OUT / "tray_menu.png")
@@ -781,6 +781,7 @@ def shoot_settings() -> None:
     while (bench.page() is None or not bench.page().tables.count()) and time.monotonic() < deadline:
         app.processEvents()
         time.sleep(0.02)
+    bench.page().settings.header.click()
     dlg.resize(1250, 760)
     settle()
     save(dlg, "performance_benchmarks.png")

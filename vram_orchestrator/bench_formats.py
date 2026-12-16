@@ -18,9 +18,11 @@ import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import polystrata_install
-from .bench_suite import BenchError, Column, Kind, Run, Setting, Table, Tool
-from .config import APP_DIR, ServiceKind
+from .bench_servers import StrataSource, facts_of, models
+from .bench_suite import BenchError, Run, Tool
+from .bench_types import Best, Column, Kind, Setting, Table
+from .config import APP_DIR
+from .control import RpcError
 
 SOURCE = APP_DIR / "helpers" / "expert_fmt_bench.cu"
 # The static libraries it may need, in link order; one a build does not have is left out.
@@ -29,6 +31,17 @@ TARGETS = ("strata_kernels", "strata_pf_fp4", "strata_core", "strata_quant")
 # Where PolyStrata's setup builds its engine, in the checkout.
 BUILDS = ("terminal/build-poly", "build-poly", "terminal/build", "build", "engine/build-poly", "engine/build")
 WARP = "STRATA_SLOTS_WARP"
+# Every format the bench knows (helpers/expert_fmt_bench.cu), by the bits a weight takes, roughly.
+FORMATS = {
+    "1 bit": ["IQ1_S", "IQ1_M"],
+    "2 bits": ["IQ2_XXS", "IQ2_XS", "IQ2_S", "Q2_0", "Q2_K"],
+    "3 bits": ["IQ3_XXS", "IQ3_S", "Q3_K"],
+    "4 bits": ["IQ4_XS", "IQ4_NL", "Q4_0", "Q4_K", "MXFP4", "NVFP4"],
+    "5 bits": ["Q5_0", "Q5_1", "Q5_K"],
+    "6 bits": ["Q6_K"],
+    "8 bits": ["Q8_0"],
+}
+NO_MODEL = "None: the sizes in the settings"
 NOISE = "Differences under about 5% are noise: the GPU's clocks drift between runs."
 
 
@@ -86,32 +99,33 @@ def results(usual: list[Measured], warp: list[Measured]) -> Table:
                               "means quality closer to the original. A format that is both faster and larger than another is "
                               "usually a free upgrade over it."),
         Column("MiB/expert", "VRAM one expert takes. Lower: more of them fit, and one on the CPU costs far more than any "
-                             "difference here. " + best(mean, "mib_per_expert", "MiB")),
+                             "difference here. " + best(mean, "mib_per_expert", "MiB"), best=Best.LOW),
         Column("Gate or up µs", f"Time to multiply one token by one input matrix of its {experts} experts. Lower is better. "
-                                + best(mean, "gate_us")),
+                                + best(mean, "gate_us"), best=Best.LOW),
         Column("Down µs", "The same for their down matrices: as many weights, in short rows. Much slower than gate or up: the "
-                          "kernel uses the GPU poorly for this format. " + best(mean, "down_us")),
+                          "kernel uses the GPU poorly for this format. " + best(mean, "down_us"), best=Best.LOW),
         Column("Expert total µs", "The main figure: GPU time for one token's experts in one layer, with the engine's default "
-                                  "settings. Times the model's layers: the cost per token. " + best(mean, "step_us")),
+                                  "settings. Times the model's layers: the cost per token. " + best(mean, "step_us"),
+               best=Best.LOW, main=True),
         Column("Vs. fastest", "Expert total, divided by the fastest format's."),
         Column("4 tokens µs", "Expert total for 4 tokens in one go, as when 4 drafted tokens are checked. "
-                              + best(mean, "step4_us")),
+                              + best(mean, "step4_us"), best=Best.LOW),
     ]
     if warp:
         columns.append(Column("Slots warp µs", f"Expert total with the engine switch {WARP}=1 (off by default on NVIDIA cards); it "
                               "applies to every format at once. If you run the engine with it, go by this column. "
-                              + best(with_warp, "step_us")))
-    rows = []
-    for f in order:
+                              + best(with_warp, "step_us"), best=Best.LOW))
+    rows, wrong = [], [i for i, f in enumerate(order) if not all(r.right.get(f, True) for r in usual)]
+    for i, f in enumerate(order):
         m = mean[f]
-        row = [f if all(r.right.get(f, True) for r in usual) else f"{f} (wrong results)", f"{m['bpw']:.2f}",
+        row = [f"{f} (wrong results)" if i in wrong else f, f"{m['bpw']:.2f}",
                f"{m['mib_per_expert']:.2f}", f"{m['gate_us']:.1f}", f"{m['down_us']:.1f}", f"{m['step_us']:.1f}",
                f"{m['step_us'] / fastest:.2f}×", f"{m['step4_us']:.1f}"]
         if warp:
             w = with_warp[f]["step_us"]
             row.append(f"{w:.1f} ({100 * (w / m['step_us'] - 1):+.0f}%)")
         rows.append(row)
-    return Table("Weight formats, fastest first", columns, rows, NOISE)
+    return Table("Weight formats, fastest first", columns, rows, NOISE, wrong)
 
 
 def notes(usual: list[Measured]) -> list[str]:
@@ -237,15 +251,20 @@ class ExpertFormats(Tool):
              "No model is loaded; 10 to 15 minutes with every format.")
 
     def settings(self, config) -> list[Setting]:
-        polystrata_install.find(self._service(config))
+        StrataSource(config)  # its kernels are what is measured
+        fitting = moe_models(config)
+        shape = lambda key, label, usual, help, low, high: Setting(  # noqa: E731
+            key, label, Kind.INT, None if fitting else usual, help, low, high, from_model=key, manual=usual)
         return [
-            Setting("formats", "Formats", Kind.TEXT, "", "Empty: all of them. Only some is much quicker, such as "
-                    "IQ2_XXS,IQ3_S,IQ4_XS,Q4_K."),
-            Setting("hidden", "Hidden size", Kind.INT, 2048, "The model's embedding length (Model info shows it). 2048: "
-                    "Qwen3.5 / 3.6 / 4 35B-A3B; 2560: Qwen3.8-Flash-Next.", 256, 16384),
-            Setting("ff", "Expert feed-forward size", Kind.INT, 512, "The model's expert feed-forward length. A format whose "
-                    "blocks do not divide it is left out.", 64, 16384),
-            Setting("experts", "Experts per token", Kind.INT, 8, "The model's experts used.", 1, 64),
+            Setting("model", "Shape of", Kind.CHOICE, fitting[0] if fitting else NO_MODEL, "The model whose experts' shape is "
+                    "measured (its weights are not read: random ones do). Only mixture-of-experts models are listed.",
+                    choices=[*fitting, NO_MODEL], main=True),
+            Setting("formats", "Formats", Kind.PICK, [], "Uncheck the ones you would not use: fewer take less time.",
+                    choices=[f for fs in FORMATS.values() for f in fs], groups=FORMATS),
+            shape("hidden", "Hidden size", 2048, "The model's embedding length.", 256, 16384),
+            shape("ff", "Expert feed-forward size", 512, "The model's expert feed-forward length. A format whose blocks "
+                  "do not divide it is left out.", 64, 16384),
+            shape("experts", "Experts per token", 8, "The model's experts used.", 1, 64),
             Setting("runs", "Runs", Kind.INT, 2, "How often everything is measured; the runs are averaged.", 1, 10),
             Setting("rounds", "Rounds per run", Kind.INT, 15, "More: less noise. 3 is a quick look.", 1, 100),
             Setting("warp", f"Also with {WARP}=1", Kind.BOOL, True, "An engine switch that is off by default on NVIDIA cards and "
@@ -256,22 +275,19 @@ class ExpertFormats(Tool):
                     "Several minutes."),
         ]
 
-    @staticmethod
-    def _service(config):
-        return next((s for s in config.services if s.kind == ServiceKind.POLYSTRATA), None)
+    def facts(self, config, model: str) -> dict[str, int]:
+        return facts_of(config, model)
 
     def run(self, run: Run) -> None:
         s = run.settings
-        formats = [f for f in re.split(r"[,\s]+", s["formats"].upper()) if f]
-        if bad := [f for f in formats if not re.fullmatch(r"[A-Z0-9_]+", f)]:
-            raise BenchError(f"Formats: {', '.join(bad)} is not a format's name.")
+        formats = [f for fs in FORMATS.values() for f in fs if f not in s["formats"]]
         gpu = run.config.general.gpu_index
-        build = Builder(run, polystrata_install.find(self._service(run.config)).checkout)
+        build = Builder(run, StrataSource(run.config).install.checkout)
         run.say("Looking for PolyStrata's kernels", 0.01)
         arch = build.architecture(gpu)
         program = build.bench(arch, build.kernels(arch, s["rebuild"]), build.ggml())
         argv = [program, "--hidden", s["hidden"], "--ff", s["ff"], "--experts", s["experts"], "--rounds", s["rounds"],
-                "--vram-frac", s["share"], *(["--formats", ",".join(formats)] if formats else [])]
+                "--vram-frac", s["share"], *(["--formats", ",".join(formats)] if s["formats"] else [])]
         # The engine's defaults: none of its switches from the orchestrator's environment.
         env = {k: v for k, v in build.env.items() if not k.startswith("STRATA_")}
         env |= {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": str(gpu)}
@@ -287,3 +303,11 @@ class ExpertFormats(Tool):
                 done += 1
             run.table(results(measured["usual"], measured.get("warp", [])))
         run.state.notes = notes(measured["usual"])
+
+
+def moe_models(config) -> list[str]:
+    """The labels of the models with routed experts."""
+    try:
+        return [label for label, m in models(config).items() if "experts" in m.source.facts(m.name)]
+    except RpcError:
+        return []

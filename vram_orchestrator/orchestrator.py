@@ -409,6 +409,11 @@ class Orchestrator:
                 run.say(f"Waiting for the GPU: {said}")
             run.wait(decision.retry_after)
 
+    def memory_of(self, pids: set[int]) -> tuple[int, int]:
+        """(VRAM, RAM) these processes hold."""
+        per_pid = self.gpu.snapshot().per_pid
+        return sum(per_pid.get(p, 0) for p in pids), processes.rss(pids)
+
     def give_card(self) -> None:
         with self.lock:
             self.scheduler.exclusive = None

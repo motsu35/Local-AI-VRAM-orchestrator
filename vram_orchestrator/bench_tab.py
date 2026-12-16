@@ -2,7 +2,7 @@
 the Start button and its results, as they come in or of an earlier run.
 
 Nothing here knows a particular benchmark: the form and the tables are drawn from what each declares
-(bench_suite.Setting, Table), and the runs are the orchestrator's.
+(bench_types.Setting, Table), and the runs are the orchestrator's.
 """
 
 from __future__ import annotations
@@ -13,36 +13,34 @@ import time
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
     QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QToolButton,
-    QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from .bench_suite import BenchState, Kind, Phase, Setting, Table, ToolInfo, markdown
+from .bench_fields import ModelNumber, field_for
+from .bench_results import Order, TableView
+from .bench_types import MODEL, BenchState, Kind, Phase, RunInfo, ToolInfo, markdown
 from .form_tools import ERROR_COLOR, keep_wheel_for_scrolling, rich_label
 from .gui_calls import Calls
 from .perf import format_duration
-from .table_tools import inspectable
 
 POLL_MS = 700
 NEWEST = ""  # the results list's first row: the run in hand, or the newest
+RUN = Qt.UserRole + 1  # a row's run
+ENDED = {Phase.DONE: "finished", Phase.STOPPED: "stopped", Phase.FAILED: "failed"}
 
 
 class Fold(QWidget):
@@ -68,89 +66,6 @@ class Fold(QWidget):
         self.content.setVisible(on)
 
 
-class SettingField:
-    """The widget for one Setting."""
-
-    def __init__(self, s: Setting):
-        self.setting = s
-        if s.kind == Kind.BOOL:
-            w = QCheckBox(s.label)
-        elif s.kind == Kind.CHOICE:
-            w = QComboBox()
-            w.addItems(s.choices)
-        elif s.kind == Kind.INT:
-            w = QSpinBox()
-            w.setRange(int(s.low), int(s.high))
-            w.setGroupSeparatorShown(s.high >= 100_000)
-        elif s.kind == Kind.FLOAT:
-            w = QDoubleSpinBox()
-            w.setRange(s.low, s.high)
-            w.setSingleStep(0.05)
-        else:
-            w = QLineEdit()
-            w.setPlaceholderText(s.help)
-        w.setToolTip(s.help)
-        self.widget = w
-        self.set(s.default)
-
-    def value(self):
-        w = self.widget
-        if isinstance(w, QCheckBox):
-            return w.isChecked()
-        if isinstance(w, QComboBox):
-            return w.currentText()
-        return w.text() if isinstance(w, QLineEdit) else w.value()
-
-    def set(self, value) -> None:
-        w = self.widget
-        if isinstance(w, QCheckBox):
-            w.setChecked(bool(value))
-        elif isinstance(w, QComboBox):
-            if (i := w.findText(str(value))) >= 0:  # a model that is gone: what is chosen stays
-                w.setCurrentIndex(i)
-        elif isinstance(w, QLineEdit):
-            w.setText(str(value))
-        else:
-            w.setValue(value)
-
-
-class TableView(QWidget):
-    """A result table, as high as its rows."""
-
-    def __init__(self, table: Table, parent=None):
-        super().__init__(parent)
-        self.tree = tree = QTreeWidget()
-        tree.setRootIsDecorated(False)
-        tree.setAlternatingRowColors(True)
-        tree.setUniformRowHeights(True)
-        tree.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        tree.setHeaderLabels([c.name for c in table.columns])
-        tree.header().setStretchLastSection(table.columns[-1].text)
-        for col, c in enumerate(table.columns):
-            tree.headerItem().setToolTip(col, f"<p>{html.escape(c.help)}</p>" if c.help else "")
-            if not c.text:
-                tree.headerItem().setTextAlignment(col, Qt.AlignRight | Qt.AlignVCenter)
-        for row in table.rows:
-            item = QTreeWidgetItem(tree, row)
-            for col, c in enumerate(table.columns):
-                if not c.text:
-                    item.setTextAlignment(col, Qt.AlignRight | Qt.AlignVCenter)
-                item.setToolTip(col, row[col] if len(row[col]) > 20 else "")
-        for col in range(len(table.columns)):
-            tree.resizeColumnToContents(col)
-            tree.setColumnWidth(col, tree.columnWidth(col) + 18)
-        inspectable(tree)
-        rows = max(1, len(table.rows)) * (tree.sizeHintForRow(0) if table.rows else tree.fontMetrics().height())
-        tree.setFixedHeight(rows + tree.header().sizeHint().height() + 2 * tree.frameWidth()
-                            + tree.horizontalScrollBar().sizeHint().height())
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 6)
-        layout.addWidget(rich_label(f"<b>{html.escape(table.title)}</b>"))
-        layout.addWidget(tree)
-        if table.note:
-            layout.addWidget(rich_label(html.escape(table.note)))
-
-
 class ToolPage(QWidget):
     """One benchmark."""
 
@@ -159,8 +74,9 @@ class ToolPage(QWidget):
         self.tab = tab
         self.info = info
         self.calls = Calls(self)
-        self.fields = {s.key: SettingField(s) for s in info.settings}
+        self.fields = {s.key: field_for(s) for s in info.settings}
         self._shown: tuple | None = None  # what the results show
+        self._orders: dict[str, Order] = {}  # table title -> how the user sorted it
         self._filled = False  # the fields have the last run's settings
 
         self.start = QPushButton("Start benchmark")
@@ -169,7 +85,7 @@ class ToolPage(QWidget):
         for s in info.settings:
             if s.main:
                 row.addWidget(QLabel(f"{s.label}:"))
-                row.addWidget(self.fields[s.key].widget, 1)
+                row.addWidget(self.fields[s.key], 1)
         row.addWidget(self.start)
         if not any(s.main for s in info.settings):
             row.addStretch(1)
@@ -179,7 +95,7 @@ class ToolPage(QWidget):
         form.setContentsMargins(24, 0, 0, 0)
         for s in info.settings:
             if not s.main:
-                w = self.fields[s.key].widget
+                w = self.fields[s.key]
                 form.addRow(w) if s.kind == Kind.BOOL else form.addRow(f"{s.label}:", w)
         defaults = QPushButton("Restore defaults")
         defaults.clicked.connect(self._defaults)
@@ -200,6 +116,9 @@ class ToolPage(QWidget):
         self.copy = QPushButton("Copy as Markdown")
         self.copy.setToolTip("The tables as text, to post or to keep.")
         self.copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(markdown(self._state)))
+        self.delete = QPushButton("Delete")
+        self.delete.setToolTip("Delete the run shown: its results, its log and its folder.")
+        self.delete.clicked.connect(self._delete)
         self._state: BenchState | None = None
         self.results_row = QWidget()
         results = QHBoxLayout(self.results_row)
@@ -207,6 +126,7 @@ class ToolPage(QWidget):
         results.addWidget(QLabel("Results:"))
         results.addWidget(self.earlier, 1)
         results.addWidget(self.copy)
+        results.addWidget(self.delete)
 
         self.output = QPlainTextEdit()
         self.output.setReadOnly(True)
@@ -234,12 +154,29 @@ class ToolPage(QWidget):
         layout.addWidget(self.log)
         layout.addStretch(1)
         self.show_state(None)
+        if MODEL in self.fields and any(isinstance(f, ModelNumber) for f in self.fields.values()):
+            self.fields[MODEL].changed.connect(self._ask_model)
+            self._ask_model()
         self.load_runs()
 
     # ----- settings ------------------------------------------------------------------------------
 
     def values(self) -> dict:
         return {key: f.value() for key, f in self.fields.items()}
+
+    def _ask_model(self) -> None:
+        """What the model's file says, for the settings that are left to it."""
+        model = self.fields[MODEL].value()
+        self.calls.start("facts", self.tab.orch.benchmark_facts, self.info.id, model, done=lambda facts: self._says(model, facts),
+                         failed=lambda _e: self._says(model, {}))
+
+    def _says(self, model: str, facts: dict) -> None:
+        if model != self.fields[MODEL].value():  # another was chosen meanwhile
+            self._ask_model()
+            return
+        for f in self.fields.values():
+            if isinstance(f, ModelNumber):
+                f.model_says(facts.get(f.setting.from_model))
 
     def _defaults(self) -> None:
         for f in self.fields.values():
@@ -289,20 +226,31 @@ class ToolPage(QWidget):
         self.earlier.blockSignals(True)
         self.earlier.clear()
         for i, r in enumerate(runs):
-            how = "" if r.phase == Phase.DONE else f" ({r.phase})"
-            text = time.strftime("%Y-%m-%d %H:%M", time.localtime(r.started)) + (f"  {r.subject}" if r.subject else "") + how
-            self.earlier.addItem(text, NEWEST if i == 0 else r.run)
-            self.earlier.setItemData(i, r.run, Qt.UserRole + 1)
+            self.earlier.addItem(run_text(r), NEWEST if i == 0 else r.run)
+            self.earlier.setItemData(i, r.run, RUN)
         self.earlier.setCurrentIndex(max(0, self.earlier.findData(chosen)))
         self.earlier.blockSignals(False)
-        self.results_row.setVisible(bool(runs) and not self.tab.running_here(self.info.id))
+        here = self.tab.running_here(self.info.id)
+        self.results_row.setVisible(bool(runs) and not here)
+        if not runs and not here:
+            self.show_state(None)
         self._look_up()
 
     def _look_up(self) -> None:
         """Show the run chosen in the list, unless one is running here."""
-        run = self.earlier.currentData(Qt.UserRole + 1)
+        run = self.earlier.currentData(RUN)
         if run and not self.tab.running_here(self.info.id):
             self.calls.start("result", self.tab.orch.benchmark_result, self.info.id, run, done=self._result,
+                             failed=self._failed)
+
+    def _delete(self) -> None:
+        run = self.earlier.currentData(RUN)
+        if not run:
+            return
+        ask = QMessageBox.question(self, "Delete results", f"Delete the results of {self.earlier.currentText()}?\n\nIts folder, with "
+                                   "its log, is deleted too. This cannot be undone.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if ask == QMessageBox.Yes:
+            self.calls.start("delete", self.tab.orch.benchmark_delete, self.info.id, run, done=lambda _: self.load_runs(),
                              failed=self._failed)
 
     def _result(self, state: BenchState) -> None:
@@ -315,31 +263,31 @@ class ToolPage(QWidget):
         self.bar.setVisible(running)
         self.copy.setEnabled(state is not None and bool(state.tables))
         self.log.setVisible(state is not None)
-        self.step.setVisible(state is not None)
+        # How a run ended is said in the list of them; here only what went wrong.
+        self.step.setVisible(running or (state is not None and bool(state.error)))
         if state is None:
+            self._draw([])
+            self.notes.setText("")
             return
         if not self._filled:
             self._fill(state.settings)
         self.bar.setValue(round(1000 * state.progress))
-        took = format_duration(state.seconds)
         if running:
-            self.step.setText(f"{html.escape(state.step)} <small>({took} so far)</small>")
-        elif state.phase == Phase.FAILED:
-            self.step.setText(f'<span style="color:{ERROR_COLOR}"><b>Failed</b> after {took}: '
-                              f'{html.escape(state.error)}</span>'.replace("\n", "<br>"))
-        else:
-            self.step.setText(f"{'Stopped' if state.phase == Phase.STOPPED else 'Finished'} after {took}.")
+            self.step.setText(f"{html.escape(state.step)} <small>({format_duration(state.seconds)} so far)</small>")
+        elif state.error:
+            self.step.setText(f'<span style="color:{ERROR_COLOR}"><b>Failed:</b> {html.escape(state.error)}</span>'
+                              .replace("\n", "<br>"))
         notes = [f"• {html.escape(n)}" for n in state.notes]
+        if said := state.from_model:
+            labels = {key: f.setting.label for key, f in self.fields.items()}
+            notes.append("• From the model: " + html.escape(", ".join(f"{labels.get(k, k)} {v:,}" for k, v in said.items())))
         if not running:
             notes.append(f"<small>Everything of this run is in {html.escape(state.folder)}</small>")
         self.notes.setText("<br>".join(notes))
         shown = (state.run, repr(state.tables))
         if shown != self._shown:  # a table being read is not drawn anew for nothing
             self._shown = shown
-            while (item := self.tables.takeAt(0)) is not None:
-                item.widget().deleteLater()
-            for t in state.tables:
-                self.tables.addWidget(TableView(t))
+            self._draw(state.tables)
         text = "\n".join(state.log)
         if text != self.output.toPlainText():
             bar = self.output.verticalScrollBar()
@@ -347,6 +295,29 @@ class ToolPage(QWidget):
             self.output.setPlainText(text)
             if at_end:
                 bar.setValue(bar.maximum())
+
+
+    def _draw(self, tables: list) -> None:
+        """The tables, each sorted as the user had the one in its place."""
+        if not tables:
+            self._shown = None
+        while (item := self.tables.takeAt(0)) is not None:
+            view = item.widget()
+            if (order := view.order()) is not None:
+                self._orders[view.title] = order
+            else:
+                self._orders.pop(view.title, None)
+            view.hide()
+            view.deleteLater()
+        for t in tables:
+            self.tables.addWidget(TableView(t, self._orders.get(t.title)))
+
+
+def run_text(r: RunInfo) -> str:
+    """A run in the list of them."""
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(r.started))
+    how = ENDED.get(r.phase, r.phase) + (f" after {format_duration(r.seconds)}" if r.seconds else "")
+    return f"{when}  {r.subject} ({how})" if r.subject else f"{when} ({how})"
 
 
 class BenchmarksTab(QWidget):

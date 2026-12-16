@@ -76,7 +76,7 @@ def register(*classes: type) -> None:
 
 def register_defaults() -> None:
     from . import (
-        bench_suite,
+        bench_types,
         benchmark,
         completion,
         config_history,
@@ -108,8 +108,8 @@ def register_defaults() -> None:
         memory_report.MemoryReport,
         gpu_counters.CounterCapture, gpu_counters.Series, updater.UpdateStatus,
         network_map.NetNode, network_map.NetService,
-        bench_suite.Setting, bench_suite.Column, bench_suite.Table, bench_suite.ToolInfo, bench_suite.BenchState,
-        bench_suite.RunInfo,
+        bench_types.Setting, bench_types.Column, bench_types.Table, bench_types.ToolInfo, bench_types.BenchState,
+        bench_types.RunInfo,
         config_history.Change, estimate.Estimate, estimate.Figure, estimate.Finding,
         organize.Move, organize.ModelPlan, organize.OrganizePlan,
         model_manager.Check, model_manager.ConfigRow, model_manager.ModelRow, model_manager.Overview,
@@ -726,6 +726,15 @@ class ControlService:
     @api()
     def benchmark_result(self, tool: str, run: str):
         return self.orch.benchmarks.result(tool, str(run))
+
+    @api()
+    def benchmark_delete(self, tool: str, run: str) -> None:
+        self.orch.benchmarks.delete(tool, str(run))
+
+    @api()
+    def benchmark_facts(self, tool: str, model: str) -> dict:
+        """What the model's file says, for the settings that are left to it."""
+        return self.orch.benchmarks.facts(tool, str(model))
 
     # --- model files
 

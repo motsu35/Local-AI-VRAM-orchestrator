@@ -341,6 +341,11 @@ def _cached_meta(path: str, mtime: float) -> dict:
     return read_metadata(path)
 
 
+def metadata(path: str | os.PathLike) -> dict:
+    """A file's metadata, without its tensors (kept until the file changes). As read_metadata()."""
+    return _cached_meta(str(path), os.path.getmtime(path))
+
+
 def estimate(path: str, n_ctx: int | None, type_k: str = "f16", type_v: str = "f16", mmproj: str | None = None) -> Estimate:
     meta = _cached_meta(path, os.path.getmtime(path))
     arch = meta.get("general.architecture", "")

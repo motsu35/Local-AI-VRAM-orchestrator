@@ -1,6 +1,6 @@
 """Performance → Benchmarks: benchmarks that run by themselves and fill tables.
 
-A Tool (TOOLS) says what it can be set to (Setting) and measures in run(), which gets a Run to work with:
+A Tool says what it can be set to (bench_types.Setting) and measures in run(), which gets a Run to work with:
 it says where it is, fills Tables as results come in, and starts its programs. The Suite runs one at a
 time, on a thread in the orchestrator, and keeps each run in state/benchmarks/<tool>/<when>/: its tables
 (result.json), its settings and what its programs printed. The GUI draws whatever the tools declare
@@ -17,19 +17,21 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import signal
 import subprocess
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass, field, replace
-from enum import StrEnum
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import psutil
 
 from . import control
 from .background import background
+from .bench_types import MODEL, BenchState, Phase, RunInfo, Setting, Table, ToolInfo, checked, markdown, resolved
 from .benchmark import Job
 from .config import STATE_DIR
 from .control import RpcError
@@ -53,93 +55,7 @@ class Stopped(Exception):
     """The user stopped it."""
 
 
-# ----- what a tool declares, and what a run shows ------------------------------------------------------------
-
-
-class Kind(StrEnum):
-    CHOICE = "choice"
-    BOOL = "bool"
-    INT = "int"
-    FLOAT = "float"
-    TEXT = "text"
-
-
-@dataclass
-class Setting:
-    key: str
-    label: str
-    kind: Kind
-    default: object
-    help: str = ""
-    low: float = 0
-    high: float = 1_000_000
-    choices: list[str] = field(default_factory=list)
-    main: bool = False  # always in sight, beside the Start button: what the benchmark is about
-
-
-@dataclass
-class Column:
-    name: str
-    help: str = ""
-    text: bool = False  # words, not a figure
-
-
-@dataclass
-class Table:
-    title: str
-    columns: list[Column]
-    rows: list[list[str]] = field(default_factory=list)
-    note: str = ""
-
-
-@dataclass
-class ToolInfo:
-    id: str
-    title: str
-    about: str
-    settings: list[Setting]
-    problem: str = ""  # why it cannot run here
-
-
-class Phase(StrEnum):
-    WAITING = "waiting"  # for the GPU
-    RUNNING = "running"
-    DONE = "done"
-    STOPPED = "stopped"
-    FAILED = "failed"
-
-
-@dataclass
-class BenchState:
-    """A run, now or as it ended."""
-
-    tool: str
-    run: str  # its folder's name
-    settings: dict
-    started: float  # wall clock
-    phase: Phase = Phase.WAITING
-    step: str = ""
-    progress: float = 0.0  # 0..1
-    tables: list[Table] = field(default_factory=list)
-    notes: list[str] = field(default_factory=list)
-    error: str = ""
-    seconds: float = 0.0
-    folder: str = ""
-    log: list[str] = field(default_factory=list)
-
-    @property
-    def running(self) -> bool:
-        return self.phase in (Phase.WAITING, Phase.RUNNING)
-
-
-@dataclass
-class RunInfo:
-    """A run that is kept, for the list of them."""
-
-    run: str
-    started: float
-    phase: Phase
-    subject: str  # its main setting (the model)
+# ----- a benchmark --------------------------------------------------------------------------------------------
 
 
 class Tool:
@@ -151,6 +67,10 @@ class Tool:
         """What can be set. RpcError: it cannot run here, and why."""
         raise NotImplementedError
 
+    def facts(self, config, model: str) -> dict[str, int]:
+        """What the model's file says (Setting.from_model), as far as it does."""
+        return {}
+
     def run(self, run: Run) -> None:
         raise NotImplementedError
 
@@ -161,41 +81,20 @@ class Tool:
             return ToolInfo(self.id, self.title, self.about, [], str(e))
 
 
-def checked(settings: list[Setting], given: dict) -> dict:
-    """The values to run with: those given, of the right kind and in range, over the defaults."""
-    out = {}
-    for s in settings:
-        value = given.get(s.key, s.default)
-        try:
-            if s.kind == Kind.BOOL:
-                value = bool(value)
-            elif s.kind in (Kind.INT, Kind.FLOAT):
-                value = int(value) if s.kind == Kind.INT else float(value)
-                if not s.low <= value <= s.high:
-                    raise ValueError
-            else:
-                value = str(value).strip()
-                if s.kind == Kind.CHOICE and value not in s.choices:
-                    raise ValueError
-        except (TypeError, ValueError):
-            limits = f" ({s.low:g} to {s.high:g})" if s.kind in (Kind.INT, Kind.FLOAT) else ""
-            raise RpcError(f"{s.label}: {value!r} is not possible{limits}.") from None
-        out[s.key] = value
-    return out
-
-
 # ----- one run ----------------------------------------------------------------------------------------------
 
 
 class Run:
     """What a tool works with while it runs."""
 
-    def __init__(self, config, state: BenchState, folder: Path, work: Path):
+    def __init__(self, config, state: BenchState, folder: Path, work: Path,
+                 memory: Callable[[set[int]], tuple[int, int]] = lambda pids: (0, 0)):
         self.config = config  # the orchestrator's Config
         self.state = state
-        self.settings = state.settings
+        self.settings = {**state.settings, **(state.from_model or {})}
         self.folder = folder  # for this run's files; they stay
         self.work = work  # for what later runs of the tool can use again (builds)
+        self._memory = memory
         self.lines: deque[str] = deque(maxlen=LOG_LINES)
         self._stop = threading.Event()
         self._programs: list[subprocess.Popen] = []
@@ -247,9 +146,12 @@ class Run:
         """Start a program in a process group of its own, its output in `output`."""
         self.check()
         self.line("$ " + " ".join(map(str, argv)))
-        with open(output, "ab") as out:
-            p = subprocess.Popen([str(a) for a in argv], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                 env=env, cwd=cwd, start_new_session=True)
+        try:
+            with open(output, "ab") as out:
+                p = subprocess.Popen([str(a) for a in argv], stdin=subprocess.DEVNULL, stdout=out,
+                                     stderr=subprocess.STDOUT, env=env, cwd=cwd, start_new_session=True)
+        except OSError as e:
+            raise BenchError(f"{argv[0]} could not be started: {e}") from None
         with self._lock:
             self._programs.append(p)
         if self._stop.is_set():  # stopped just now: it was not in the list yet
@@ -307,6 +209,10 @@ class Run:
         with self._lock:
             return {pid for p in self._programs if p.poll() is None for pid in tree(p.pid)}
 
+    def memory(self) -> tuple[int, int]:
+        """(VRAM, RAM) its programs hold now."""
+        return self._memory(self.pids())
+
 
 def _left_behind(p: subprocess.Popen) -> list[int]:
     """What is left of the process group of a program that ended. A group's number is not given to a new
@@ -333,12 +239,15 @@ class Suite:
     current: Run | None = None
 
     def __init__(self, orch, tools: list[Tool] | None = None, results: Path | None = None):
-        """`orch`: the Orchestrator (its .config, .notify, and take_card / give_card)."""
+        """`orch`: the Orchestrator (its .config, .notify, .memory_of, and take_card / give_card)."""
         if tools is None:
+            from .bench_drafts import Drafting
             from .bench_formats import ExpertFormats
             from .bench_parallel import ParallelRequests
+            from .bench_quality import Quality
+            from .bench_speed import ContextSpeed, ModelComparison
 
-            tools = [ParallelRequests(), ExpertFormats()]
+            tools = [ModelComparison(), ContextSpeed(), ParallelRequests(), Drafting(), Quality(), ExpertFormats()]
         control.register_defaults()  # the results' files are written in the control API's JSON
         self.orch = orch
         self.tools = {t.id: t for t in tools}
@@ -355,9 +264,14 @@ class Suite:
             raise RpcError(f"There is no benchmark {tool!r}.")
         return self.tools[tool]
 
+    def facts(self, tool: str, model: str) -> dict[str, int]:
+        return self._tool(tool).facts(self.orch.config, model)
+
     def start(self, tool: str, settings: dict) -> None:
         t = self._tool(tool)
-        values = checked(t.settings(self.orch.config), settings)
+        spec = t.settings(self.orch.config)
+        values = checked(spec, settings)
+        said = resolved(spec, values, self.facts(tool, values[MODEL]) if MODEL in values else {})
         with self._lock:
             if (other := Suite.current) is not None:
                 raise RpcError(f"{self.tools[other.state.tool].title} is running; one benchmark at a time.")
@@ -369,8 +283,8 @@ class Suite:
             folder.mkdir(parents=True)
             work = self.results / "work" / tool
             work.mkdir(parents=True, exist_ok=True)
-            state = BenchState(tool, name, values, started, folder=str(folder))
-            run = Suite.current = self._last = Run(self.orch.config, state, folder, work)
+            state = BenchState(tool, name, values, started, folder=str(folder), from_model=said)
+            run = Suite.current = self._last = Run(self.orch.config, state, folder, work, self.orch.memory_of)
         self._thread = background(self._run, t, run, name="benchmark-suite")
 
     def _run(self, tool: Tool, run: Run) -> None:
@@ -442,14 +356,36 @@ class Suite:
         out = []
         for path in sorted((self.results / tool).glob(f"*/{RESULT}"), reverse=True):
             if (s := _read(path)) is not None:
-                out.append(RunInfo(s.run, s.started, s.phase, ", ".join(str(s.settings[k]) for k in main if k in s.settings)))
+                out.append(RunInfo(s.run, s.started, s.phase, ", ".join(str(s.settings[k]) for k in main if k in s.settings),
+                                   s.seconds))
         return out
 
     def result(self, tool: str, run: str) -> BenchState:
-        self._tool(tool)
-        if not re.fullmatch(r"\d{8}-\d{6}", run) or (s := _read(self.results / tool / run / RESULT)) is None:
+        if (s := _read(self._folder(tool, run) / RESULT)) is None:
             raise RpcError(f"There is no result {run!r}.")
         return s
+
+    def delete(self, tool: str, run: str) -> None:
+        """Delete a run that is kept: its folder, with its log."""
+        folder = self._folder(tool, run)
+        with self._lock:
+            if Suite.current is not None and Suite.current.folder == folder:
+                raise RpcError("This run has not ended yet.")
+            # Only what a run made: a folder of ours with a result in it, not what a link leads to.
+            if folder.is_symlink() or not (folder / RESULT).is_file():
+                raise RpcError(f"There is no result {run!r}.")
+            try:
+                shutil.rmtree(folder)
+            except OSError as e:
+                raise RpcError(f"{folder} could not be deleted: {e}") from None
+            if self._last is not None and self._last.folder == folder:
+                self._last = None
+
+    def _folder(self, tool: str, run: str) -> Path:
+        self._tool(tool)
+        if not re.fullmatch(r"\d{8}-\d{6}", run):
+            raise RpcError(f"There is no result {run!r}.")
+        return self.results / tool / run
 
 
 def _name(started: float) -> str:
@@ -468,23 +404,6 @@ def _read(path: Path) -> BenchState | None:
         log.warning("%s cannot be read: %s", path, e)
         return None
     return state if isinstance(state, BenchState) else None
-
-
-def markdown(state: BenchState) -> str:
-    """The results as text to keep or to post."""
-    cell = lambda text: str(text).replace("|", "\\|").replace("\n", " ")  # noqa: E731
-    parts = []
-    for t in state.tables:
-        rows = ["| " + " | ".join(cell(c.name) for c in t.columns) + " |",
-                "|" + "|".join("---" if i == 0 else "---:" for i in range(len(t.columns))) + "|",
-                *("| " + " | ".join(map(cell, row)) + " |" for row in t.rows)]
-        parts.append(f"**{t.title}**\n\n" + "\n".join(rows) + (f"\n\n{t.note}" if t.note else ""))
-    if state.notes:
-        parts.append("\n".join(f"- {n}" for n in state.notes))
-    if state.error:
-        parts.append(f"Failed: {state.error}")
-    parts.append("Settings: " + ", ".join(f"{k} = {v}" for k, v in state.settings.items()))
-    return "\n\n".join(parts) + "\n"
 
 
 def ram_available() -> int:

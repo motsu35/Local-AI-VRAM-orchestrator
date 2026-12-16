@@ -176,7 +176,24 @@ Each figure says where it comes from, and none is guessed (`?`: the tool does no
 
 Choose a benchmark on the left. On the right are its **Settings** (folded away; the defaults are
 fine to start with; hover over one for what it does), **Start benchmark**, and the results, which
-fill in as they are measured. Hover over a column's title for what it means.
+fill in as they are measured. Hover over a column's title for what it means, and click it to sort by
+it. The best figure of each column is bold, and the row that did best overall is green.
+
+| Benchmark | What it tells |
+|---|---|
+| [Model comparison](#model-comparison) | Which of your models is fastest |
+| [Speed by context](#speed-by-context) | How a model slows down as its context fills |
+| [Parallel requests](#parallel-requests) | How many requests at once a model can serve |
+| [Drafting](#drafting-mtp-and-dflash2) | Whether MTP or DFlash2 makes a model faster, and with how many guesses |
+| [Quality check](#quality-check) | Whether a smaller quantisation still answers well |
+| [Weight formats](#weight-formats) | Which quantisation is fastest on your GPU, before you download one |
+
+Every benchmark that runs models starts servers of its own on a port of its own, from copies of your
+configs, with llama.cpp's and PolyStrata's own settings for each model. Your configs and the services'
+servers are not changed.
+
+A setting that the model's file can answer (its trained context, its embedding length) has **From the
+model** next to it: checked, it follows the model you choose; unchecked, type a value.
 
 - A benchmark needs the GPU to itself. It waits in the orchestrator's queue like any tool: other
   models unload after their current request. Until it ends, requests that need a model loaded wait.
@@ -185,11 +202,27 @@ fill in as they are measured. Hover over a column's title for what it means.
   [headless](HEADLESS.md) orchestrator it runs on that machine. **Stop benchmark** ends it and keeps
   what was measured; quitting the orchestrator stops it too.
 - Each run is kept, with its settings and what its programs printed, in
-  `state/benchmarks/<benchmark>/<date>/`. **Results** shows earlier runs, and **Copy as Markdown**
-  copies the tables to post elsewhere. Delete a run's folder to remove it.
+  `state/benchmarks/<benchmark>/<date>/`. **Results** shows earlier runs, **Copy as Markdown** copies
+  the tables to post elsewhere, and **Delete** deletes the run shown, with its folder. Runs of an
+  older version of a benchmark have no best figures marked.
 
 To compare values of one setting of a model instead, see
 [Benchmarking values](PRESETS.md#benchmarking-values).
+
+### Model comparison
+
+Each model answers a short question, then reads a long prompt and answers with it in its context:
+tokens per second for both, the wait for the first word, how long it took to load, and the VRAM and
+RAM it took. **Models of** chooses llama.cpp's, PolyStrata's or all, and **Models** in the settings
+which of those. Every model is loaded with the same context, so that they compare. One that does not
+run gets its reason in the table, and the others go on.
+
+### Speed by context
+
+One model, loaded once, reads longer and longer prompts (**Prompt lengths**, such as
+`2k, 8k, 32k, 128k`): how fast it reads, how long you wait for the first word, and how fast it
+answers at each length. Lengths over **Longest prompt** (the model's trained context, unless you type
+another) are left out.
 
 ### Parallel requests
 
@@ -205,12 +238,40 @@ once** it starts a server of its own, from a copy of the model's profile, and me
 
 strata-poly works on 16 requests at once at most (8 for the other engine); more wait in its queue.
 
+### Drafting (MTP and DFlash2)
+
+A drafter guesses the next tokens, and the model checks them all in one step. This loads the model
+once for each drafter and number of guesses, writes prose and code with it, and shows the speed, how
+it compares to no drafting, and how many guesses were right.
+
+- **MTP** is part of some models. One without it says so in the table.
+- **DFlash2** is a small model beside the main one, made for one model family. llama.cpp takes it as a
+  `.gguf` and strata-poly as a folder or `.safetensors`: give its path under **DFlash2 drafter**.
+  PolyStrata's other engine uses the one its setup downloads.
+- When PolyStrata runs another drafter than the one asked for, the row says why instead of giving
+  that drafter's speed.
+- strata-poly has no setting for the number of guesses, so each drafter runs once.
+
+### Quality check
+
+22 small tasks, always the same, each with one right answer that a program can check: 8 Python
+functions, 7 uses of tools (the right one, with the right arguments, or none), and 7 questions (sums,
+reading code, finding a fact, keeping to a format). It is made to compare the quantisations of a model
+and to notice the one that got too small; it is not a ranking of models. One task is about 5%, so a
+difference of one or two may be chance. **What went wrong** lists the tasks each model failed, and
+`answers.md` in the run's folder has every answer.
+
+The functions are run to check them. They are code a model wrote, so they run in a process of their
+own that can only compute: no files, network, programs or modules but a few such as `math` and `re`,
+and at most 5 seconds and 512 MB. Code that asks for more counts as wrong.
+
 ### Weight formats
 
 How fast each quantisation (IQ1_S … Q8_0) runs a mixture-of-experts model's experts on your GPU, with
 PolyStrata's own kernels and random weights: no model is loaded. A smaller format is not always
-faster, so it helps to choose which to download. Set the model's **hidden size**, **expert
-feed-forward size** and **experts per token** (Model info shows them) to measure its shape.
+faster, so it helps to choose which to download. **Shape of** takes the sizes of one of your models;
+choose **None** to type those of another. **Formats** opens a list to uncheck the ones, or the sizes,
+you would not use.
 
 It is compiled for your card the first time, which takes the CUDA toolkit (`nvcc`), `cmake` and a C++
 compiler; if PolyStrata's setup has not built its engine, its kernels are built too (several minutes).

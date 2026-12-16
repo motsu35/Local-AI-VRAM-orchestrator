@@ -1,0 +1,122 @@
+"""Runs a function a model wrote, and checks what it returns (bench_quality.py).
+
+    python -I -S bench_sandbox.py job.json      {"code": ..., "checks": [[expression, expected], ...]}
+
+It prints one line of JSON: "" when every check holds, else what went wrong. This file is run as a program
+of its own and imports nothing of the orchestrator.
+
+The code comes from a model, so it gets no way to anything but computing: no file, network, process or module
+but a few that only compute (and of those only what they list as theirs), no names or attributes that lead
+from an object to the interpreter, and limits on time, memory and output. What needs more than that fails its
+check, which is the safe way round.
+"""
+
+from __future__ import annotations
+
+import ast
+import builtins
+import importlib
+import json
+import resource
+import sys
+import types
+
+CPU_SECONDS = 5
+MEMORY = 512 * 1024**2
+OUTPUT = 1024**2
+
+# Modules the code may import, and what of them.
+MODULES = {
+    "math": None, "itertools": None, "heapq": None, "bisect": None, "string": ("ascii_letters", "ascii_lowercase",
+    "ascii_uppercase", "digits", "hexdigits", "punctuation", "whitespace"),
+    "collections": ("Counter", "OrderedDict", "defaultdict", "deque", "namedtuple"),
+    "collections.abc": ("Callable", "Hashable", "Iterable", "Iterator", "Mapping", "MutableMapping", "Sequence"),
+    "dataclasses": ("dataclass", "field"),
+    "functools": ("cache", "cmp_to_key", "lru_cache", "reduce"),
+    "re": ("compile", "escape", "findall", "finditer", "fullmatch", "match", "search", "split", "sub", "I", "IGNORECASE", "M",
+           "MULTILINE", "S", "DOTALL", "X", "VERBOSE"),
+    "typing": ("Any", "Callable", "Dict", "Generic", "Iterable", "Iterator", "List", "Optional", "Sequence", "Set", "Tuple",
+               "TypeVar", "Union"),
+    "__future__": ("annotations",),
+}
+BUILTINS = (
+    "abs all any bin bool bytes callable chr complex dict divmod enumerate filter float frozenset hash hex id int "
+    "isinstance issubclass iter len list map max min next object oct ord pow property range repr reversed round set "
+    "slice sorted staticmethod classmethod str sum super tuple zip True False None NotImplemented Ellipsis "
+    "__build_class__").split()
+# Attributes that lead from a generator, a traceback or a class to frames, globals and other classes.
+FORBIDDEN = {"mro", "gi_frame", "gi_code", "gi_yieldfrom", "cr_frame", "cr_code", "cr_await", "ag_frame", "ag_code",
+             "tb_frame", "tb_next", "f_back", "f_builtins", "f_code", "f_globals", "f_locals", "func_globals"}
+
+
+class Refused(Exception):
+    pass
+
+
+def look(tree: ast.AST) -> None:
+    """Refuse code that names what it must not reach."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and (node.attr in FORBIDDEN or node.attr.startswith("__") and node.attr != "__init__"):
+            raise Refused(f"it uses .{node.attr}")
+        # `case object(__class__=x)` reads an attribute too.
+        if isinstance(node, ast.MatchClass) and any(a in FORBIDDEN or a.startswith("__") for a in node.kwd_attrs):
+            raise Refused("it matches a hidden attribute")
+        if isinstance(node, ast.Name) and node.id.startswith("__") and node.id != "__name__":
+            raise Refused(f"it uses {node.id}")
+
+
+def importer(name, _globals=None, _locals=None, _fromlist=(), level=0):
+    if level or name not in MODULES:
+        raise ImportError(f"{name} is not available here")
+    module, only = importlib.import_module(name), MODULES[name]
+    # Never the module itself: it would lead to every module it uses.
+    names = only or [n for n in dir(module) if not n.startswith("_") and not isinstance(getattr(module, n), types.ModuleType)]
+    return types.SimpleNamespace(**{n: getattr(module, n) for n in names})
+
+
+def plain(value):
+    """As JSON has it: a tuple equals the list of the same values."""
+    if isinstance(value, (list, tuple)):
+        return [plain(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): plain(v) for k, v in value.items()}
+    return value
+
+
+def check(code: str, checks: list) -> str:
+    names = {n: getattr(builtins, n) for n in BUILTINS}
+    names |= {n: v for n, v in vars(builtins).items() if isinstance(v, type) and issubclass(v, Exception)}
+    names |= {"__import__": importer, "print": lambda *a, **k: None, "type": lambda value: type(value)}
+    scope = {"__builtins__": names, "__name__": "answer"}
+    try:
+        tree = ast.parse(code)
+        look(tree)
+        exec(compile(tree, "answer", "exec"), scope)  # noqa: S102 - see the top of this file
+    except Refused as e:
+        return f"not run: {e}"
+    except BaseException as e:  # noqa: BLE001 - whatever it does is a failed check
+        return f"{type(e).__name__}: {e}"
+    for expression, expected in checks:
+        try:
+            got = plain(eval(expression, scope))  # noqa: S307 - the benchmark's own expression
+        except BaseException as e:  # noqa: BLE001
+            got = f"raises {type(e).__name__}"
+        if got != expected:
+            return f"{expression} gives {got!r:.80}, not {expected!r:.80}"
+    return ""
+
+
+def limit() -> None:
+    for what, most in ((resource.RLIMIT_CPU, CPU_SECONDS), (resource.RLIMIT_AS, MEMORY), (resource.RLIMIT_FSIZE, OUTPUT),
+                       (resource.RLIMIT_CORE, 0)):
+        resource.setrlimit(what, (most, most))
+
+
+if __name__ == "__main__":
+    with open(sys.argv[1], encoding="utf-8") as f:
+        job = json.load(f)
+    for module in MODULES:  # before the limits; and what they import is loaded without the code's builtins
+        importlib.import_module(module)
+    sys.modules["answer"] = types.ModuleType("answer")  # dataclasses looks up the module of a class
+    limit()
+    print(json.dumps(check(job["code"], job["checks"])))

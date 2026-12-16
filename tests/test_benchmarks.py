@@ -13,54 +13,22 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
+from tests.bench_files import SERVER
 from tests.fakes import fake_view
 from tests.model_files import PolyStrata, model
 from vram_orchestrator import bench_formats as F
 from vram_orchestrator import bench_parallel as B
+from vram_orchestrator import bench_servers as V
 from vram_orchestrator import bench_suite as S
+from vram_orchestrator import bench_types as Y
 from vram_orchestrator import control
 from vram_orchestrator import strata_presets as presets
-from vram_orchestrator.bench_suite import BenchError, Kind, Phase, Setting, Suite, Table, Tool
+from vram_orchestrator.bench_suite import BenchError, Suite, Tool
+from vram_orchestrator.bench_types import Column, Kind, Phase, Setting, Table
 from vram_orchestrator.config import Config
 from vram_orchestrator.control import RpcError
 from vram_orchestrator.gpu import GpuSnapshot
 from vram_orchestrator.scheduler import MiB
-
-# Answers like PolyStrata's server; all requests together have room for ROOM tokens (the window's size does not matter).
-SERVER = """
-import json, pathlib, sys, threading, time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-arg = lambda name, default=None: sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
-cfg = json.loads(pathlib.Path(arg("--config")).read_text())
-here = pathlib.Path(__file__).parent
-with open(here / "started.txt", "a") as f:
-    f.write(json.dumps({"argv": sys.argv[1:], "args": cfg["args"], "log": cfg.get("log")}) + "\\n")
-if (here / "broken").exists():
-    print("not enough VRAM for the model"); sys.exit(1)
-held, lock = [0], threading.Lock()
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *a): pass
-    def do_GET(self):
-        self.send_response(200); self.end_headers(); self.wfile.write(b'{"loaded": true}')
-    def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        prompt = int(len(body["messages"][0]["content"]) / 3.3)
-        say = lambda event: (self.wfile.write(b"data: " + json.dumps(event).encode() + b"\\n\\n"), self.wfile.flush())
-        self.send_response(200); self.end_headers()
-        with lock: held[0] += prompt
-        time.sleep(0.05)
-        if held[0] > ROOM:
-            say({"error": {"message": "not enough VRAM to grow the attention cache; existing rows are preserved"}})
-        else:
-            for i in range(4):
-                say({"choices": [{"delta": {"content": "x"}}]}); time.sleep(0.01)
-            while (here / "hang").exists(): time.sleep(0.05)
-            say({"choices": [{"delta": {}, "finish_reason": "length"}],
-                 "usage": {"prompt_tokens": prompt, "completion_tokens": body["max_tokens"]}})
-        with lock: held[0] -= prompt
-ThreadingHTTPServer(("127.0.0.1", int(arg("--port"))), Handler).serve_forever()
-""".replace("ROOM", "40000")
-
 
 def until(what, seconds: float = 30.0):
     deadline = time.monotonic() + seconds
@@ -93,10 +61,13 @@ class Orch:
     def give_card(self) -> None:
         self.cards -= 1
 
+    def memory_of(self, pids) -> tuple[int, int]:
+        return 3 * 1024**3, 5 * 1024**3
+
 
 @pytest.fixture(autouse=True)
 def nothing_left(monkeypatch):
-    monkeypatch.setattr(B, "SETTLE", 0.0)
+    monkeypatch.setattr(V, "SETTLE", 0.0)
     yield
     if (run := Suite.current) is not None:
         run.stop()
@@ -144,17 +115,17 @@ class Toy(Tool):
 
 def test_settings_are_checked_and_filled_up():
     spec = Toy().settings(None)
-    assert S.checked(spec, {"n": "4", "nonsense": 1}) == {"what": "x", "n": 4, "on": True, "part": 0.5, "text": ""}
+    assert Y.checked(spec, {"n": "4", "nonsense": 1}) == {"what": "x", "n": 4, "on": True, "part": 0.5, "text": ""}
     for bad in ({"n": 10}, {"n": "many"}, {"what": "z"}, {"part": 1.5}, {"part": float("nan")}):
         with pytest.raises(RpcError, match="not possible"):
-            S.checked(spec, bad)
+            Y.checked(spec, bad)
 
 
 def test_a_run_is_shown_kept_and_gives_the_gpu_back(tmp_path):
     def do(run):
         assert suite.orch.cards == 1
         run.say("half", 0.5)
-        run.table(Table("T", [S.Column("A"), S.Column("B")], [["1", "a|b"]]))
+        run.table(Table("T", [Column("A"), Column("B")], [["1", "a|b"]]))
         run.note("a note")
 
     suite = suite_for(Config(), tmp_path, Toy(do))
@@ -173,7 +144,7 @@ def test_a_run_is_shown_kept_and_gives_the_gpu_back(tmp_path):
 
 def test_one_at_a_time_and_a_failure_is_told(tmp_path):
     def do(run):
-        run.table(Table("T", [S.Column("A")], [["1"]]))
+        run.table(Table("T", [Column("A")], [["1"]]))
         while run.settings["n"] == 1:
             run.wait(0.01)
         raise BenchError("no room\nat all")
@@ -236,8 +207,8 @@ def _alive(pid: int) -> bool:
 
 def test_a_tool_that_cannot_run_here_says_why(tmp_path):
     infos = suite_for(Config(), tmp_path).infos()
-    assert [i.id for i in infos] == ["parallel", "formats"]
-    assert all("PolyStrata" in i.problem and not i.settings for i in infos)
+    assert [i.id for i in infos] == ["models", "context", "parallel", "drafts", "quality", "formats"]
+    assert all("service" in i.problem and not i.settings for i in infos)
 
 
 def test_the_gpu_is_the_benchmarks_alone(monkeypatch, tmp_path):
@@ -282,7 +253,7 @@ def test_the_gpu_is_the_benchmarks_alone(monkeypatch, tmp_path):
 def test_parallel_requests_end_to_end(poly, tmp_path):
     before = {p: p.read_bytes() for p in (poly.file, poly.models / "a-pack" / "expert-profile.txt")}
     suite = suite_for(poly.config("a"), tmp_path)
-    info = suite.infos()[0]
+    info = next(i for i in suite.infos() if i.id == "parallel")
     assert info.settings[0].choices == ["a", "b"] and info.settings[0].main
     port = free_port()
     suite.start("parallel", {"model": "a", "levels": "2, 1", "tokens": 64, "first": 8192, "largest": 32768, "port": port})
@@ -334,7 +305,7 @@ def test_a_port_in_use_is_left_alone(poly, tmp_path):
 
 def test_running_out_of_ram_ends_the_step(poly, tmp_path, monkeypatch):
     (poly.root / "serve" / "hang").touch()
-    monkeypatch.setattr(B, "ram_available", lambda: 0)
+    monkeypatch.setattr(V, "ram_available", lambda: 0)
     suite = suite_for(poly.config("a"), tmp_path)
     suite.start("parallel", {"levels": "1", "port": free_port(), "speed": False, "first": 4096})
     state = finish(suite)
@@ -349,7 +320,7 @@ def test_bad_levels(text):
 
 def test_levels_and_prompts():
     assert B.parse_levels("8, 1 2,2") == [1, 2, 8]
-    prompts = B.long_prompts(3, 1000, "some text. " * 500)
+    prompts = V.long_prompts(3, 1000, "some text. " * 500)
     assert len({p[:200] for p in prompts}) == 3 and all(3300 < len(p) < 3500 for p in prompts)
 
 
@@ -357,7 +328,7 @@ def test_the_profiles_copy_has_nothing_that_is_the_users(poly, tmp_path):
     cfg = presets.read(poly.file)
     cfg.update(port=8095, parallel=4, idle_unload_s=60, log="/somewhere/engine.log")
     poly.file.write_text(presets.dumps(cfg))
-    copy = presets.read(B.copy_profile(poly.file, tmp_path, "t", 4096))
+    copy = presets.read(V.copy_profile(poly.file, tmp_path, V.Step("t", 4096)))
     assert not {"port", "parallel", "idle_unload_s"} & set(copy) and copy["log"] == str(tmp_path / "engine-t.log")
     assert (tmp_path / "expert-profile.txt").read_text() == "learned"
 
@@ -408,7 +379,8 @@ def compiler(poly, tmp_path, monkeypatch):
 
 def test_weight_formats_end_to_end(compiler, tmp_path):
     suite = suite_for(compiler.poly.config("a"), tmp_path)
-    suite.start("formats", {"formats": "iq2_xxs, IQ4_XS", "runs": 2})
+    others = [f for fs in F.FORMATS.values() for f in fs if f not in ("IQ2_XXS", "IQ4_XS")]
+    suite.start("formats", {"formats": others, "runs": 2})
     state = finish(suite)
     assert state.phase == Phase.DONE, state.error
     (table,) = state.tables
@@ -433,8 +405,8 @@ def test_weight_formats_says_what_is_missing(compiler, tmp_path, monkeypatch):
     suite = suite_for(compiler.poly.config("a"), tmp_path)
     suite.start("formats", {})
     assert "nvcc not found" in finish(suite).error
-    suite.start("formats", {"formats": "IQ2;rm"})
-    assert "is not a format's name" in finish(suite).error
+    with pytest.raises(RpcError, match="at least one"):
+        suite.start("formats", {"formats": [f for fs in F.FORMATS.values() for f in fs]})
 
 
 def test_the_bench_source_is_shipped_and_prints_what_is_parsed():
@@ -455,7 +427,8 @@ def served(suite: Suite) -> SimpleNamespace:
     suite.orch.benchmarks = suite
     service = control.ControlService(suite.orch, headless=False)
     transport = InProcess(service)
-    names = ("benchmarks", "benchmark_start", "benchmark_stop", "benchmark_state", "benchmark_runs", "benchmark_result")
+    names = ("benchmarks", "benchmark_start", "benchmark_stop", "benchmark_state", "benchmark_runs", "benchmark_result",
+             "benchmark_delete", "benchmark_facts")
     return fake_view(**{n: (lambda *a, n=n: transport.call(n, *a)) for n in names})
 
 
@@ -496,7 +469,7 @@ def test_the_tab_starts_a_benchmark_and_shows_its_results(qapp, tab):
         run.say("Working <hard>", 0.4)
         while not go:
             run.wait(0.01)
-        run.table(Table("Speeds", [S.Column("A", "what <A> is"), S.Column("B")], [["1", "2"], ["3", "4"]], "careful"))
+        run.table(Table("Speeds", [Column("A", "what <A> is"), Column("B")], [["1", "2"], ["3", "4"]], "careful"))
 
     t = tab(Toy(do))
     page = t.page()
@@ -504,13 +477,13 @@ def test_the_tab_starts_a_benchmark_and_shows_its_results(qapp, tab):
     page.settings.header.click()
     assert page.settings.content.isVisible()
     assert page.values() == {"what": "x", "n": 3, "on": True, "part": 0.5, "text": ""}
-    page.fields["n"].widget.setValue(5)
+    page.fields["n"].editor.setValue(5)
     page.start.click()
     spin(qapp, lambda: page.start.text() == "Stop benchmark" and "hard" in page.step.text())
     assert t.suite.state().settings["n"] == 5 and page.bar.isVisible() and "&lt;hard&gt;" in page.step.text()
     go.append(1)
     spin(qapp, lambda: page.tables.count() == 1 and page.start.text() == "Start benchmark")
-    from vram_orchestrator.bench_tab import TableView
+    from vram_orchestrator.bench_results import TableView
 
     (view,) = page.findChildren(TableView)
     assert view.tree.topLevelItemCount() == 2 and "&lt;A&gt;" in view.tree.headerItem().toolTip(0)
@@ -521,7 +494,7 @@ def test_the_tab_starts_a_benchmark_and_shows_its_results(qapp, tab):
 
 def test_the_tab_stops_one_and_shows_earlier_ones(qapp, tab):
     def do(run):
-        run.table(Table("T", [S.Column("n")], [[str(run.settings["n"])]]))
+        run.table(Table("T", [Column("n")], [[str(run.settings["n"])]]))
         while run.settings["n"] == 1:
             run.wait(0.01)
 
@@ -530,11 +503,11 @@ def test_the_tab_stops_one_and_shows_earlier_ones(qapp, tab):
     t.suite.start("toy", {"n": 7, "what": "y"})  # from elsewhere (another client)
     spin(qapp, lambda: page.earlier.count() == 1 and page.tables.count() == 1)
     assert page.values()["n"] == 7 and page.values()["what"] == "y"  # goes on from the last run's settings
-    page.fields["n"].widget.setValue(1)
+    page.fields["n"].editor.setValue(1)
     page.start.click()
     spin(qapp, lambda: page.start.text() == "Stop benchmark" and page.start.isEnabled())
     page.start.click()
-    spin(qapp, lambda: page.earlier.count() == 2 and "Stopped" in page.step.text())
+    spin(qapp, lambda: page.earlier.count() == 2 and "(stopped after" in page.earlier.currentText())
     page.earlier.setCurrentIndex(1)
     spin(qapp, lambda: page._state is not None and page._state.settings["n"] == 7)
     assert page.values()["n"] == 1  # looking does not change the settings
@@ -542,18 +515,104 @@ def test_the_tab_stops_one_and_shows_earlier_ones(qapp, tab):
 
 def test_the_tab_says_why_it_cannot_run(qapp, tab):
     t = tab()
-    assert t.list.count() == 2
-    for row in range(2):
+    assert t.list.count() == 6
+    for row in range(6):
         t.list.setCurrentRow(row)
-        assert not t.page().start.isEnabled() and "PolyStrata" in t.page().info.problem
+        assert not t.page().start.isEnabled() and "service" in t.page().info.problem
 
 
 def test_the_real_tools_draw(qapp, tab, poly):
     t = tab(orch=poly.config("a"))
     page = t.page()
-    assert page.start.isEnabled() and page.values() == S.checked(page.info.settings, {})
+    assert page.start.isEnabled() and page.values() == Y.checked(page.info.settings, {})
     t.list.setCurrentRow(1)
-    assert t.page() is not page and t.page().values() == S.checked(t.page().info.settings, {})
+    assert t.page() is not page and t.page().values() == Y.checked(t.page().info.settings, {})
+
+
+def test_a_number_is_the_models_or_typed(qapp):
+    from vram_orchestrator.bench_fields import field_for
+
+    f = field_for(Setting("largest", "Largest", Kind.INT, None, low=1, high=1_000_000, from_model="context", manual=500))
+    assert f.value() is None and not f.editor.isEnabled()
+    f.model_says(8192)
+    assert f.editor.value() == 8192 and f.value() is None
+    f.auto.setChecked(False)
+    assert f.value() == 500 and f.editor.isEnabled()
+    f.editor.setValue(600)
+    f.model_says(4096)  # another model: what was typed stays
+    assert f.value() == 600
+    f.auto.setChecked(True)
+    assert f.editor.value() == 4096
+    f.model_says(None)  # one that does not say it: a value must be typed
+    assert f.value() == 600 and not f.auto.isEnabled()
+    f.model_says(2048)
+    assert f.value() is None and f.editor.value() == 2048
+
+
+def test_formats_are_picked_in_groups(qapp):
+    from PySide6.QtCore import Qt
+
+    from vram_orchestrator.bench_fields import field_for
+
+    groups = {"1 bit": ["A", "B"], "2 bits": ["C"]}
+    f = field_for(Setting("formats", "Formats", Kind.PICK, [], choices=["A", "B", "C"], groups=groups))
+    assert f.value() == [] and f.editor.text() == "All 3"
+    one, two = f.all.child(0), f.all.child(1)
+    one.setCheckState(0, Qt.Unchecked)  # the group, and so all in it
+    assert f.value() == ["A", "B"] and f.all.checkState(0) == Qt.PartiallyChecked and f.editor.text() == "1 of 3: C"
+    f.items["A"].setCheckState(0, Qt.Checked)
+    assert one.checkState(0) == Qt.PartiallyChecked and f.value() == ["B"]
+    f.set(["C", "gone"])
+    assert f.value() == ["C"] and two.checkState(0) == Qt.Unchecked
+    f.set("IQ2_XXS")  # an older version's
+    assert f.value() == ["C"]
+    f.all.setCheckState(0, Qt.Checked)
+    assert f.value() == []
+
+
+def test_results_are_sorted_by_their_figures(qapp):
+    from PySide6.QtCore import Qt
+
+    from vram_orchestrator.bench_results import TableView
+
+    columns = [Column("Name", text=True), Column("Speed", best="high", main=True)]
+    table = Table("T", columns, [["b", "9"], ["c", "–"], ["A", "1,000"], ["d", "80.5"]])
+    view = TableView(table)
+    names = lambda v: [v.tree.topLevelItem(i).text(0) for i in range(4)]  # noqa: E731
+    assert names(view) == ["b", "c", "A", "d"] and view.order() is None
+    view.tree.sortByColumn(1, Qt.DescendingOrder)
+    assert names(view) == ["A", "d", "b", "c"]
+    view.tree.sortByColumn(1, Qt.AscendingOrder)
+    assert names(view) == ["b", "d", "A", "c"]  # one without a figure is last either way
+    view.tree.sortByColumn(0, Qt.AscendingOrder)
+    assert names(view) == ["A", "b", "c", "d"]
+    again = TableView(table, view.order())  # more results came in
+    assert names(again) == ["A", "b", "c", "d"]
+    best = again.tree.topLevelItem(0)
+    assert best.font(1).bold() and best.background(0).style() != Qt.NoBrush and not again.tree.topLevelItem(1).font(1).bold()
+
+
+def test_the_tab_deletes_a_run(qapp, tab, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    t = tab(Toy(lambda run: run.table(Table("T", [Column("n")], [[str(run.settings["n"])]]))))
+    page = t.page()
+    for n in (1, 2):
+        t.suite.start("toy", {"n": n})
+        finish(t.suite)
+        spin(qapp, lambda n=n: page.earlier.count() == n and page._state is not None and page._state.settings["n"] == n)
+    assert page.step.isHidden() and "(finished after" in page.earlier.currentText()
+    folder = Path(page._state.folder)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.No)
+    page.delete.click()
+    assert folder.exists() and not page.calls.busy("delete")
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    page.delete.click()
+    spin(qapp, lambda: page.earlier.count() == 1 and page._state.settings["n"] == 1)
+    assert not folder.exists()
+    page.delete.click()
+    spin(qapp, lambda: page.earlier.count() == 0 and page.results_row.isHidden())
+    assert page.tables.count() == 0 and page._state is None
 
 
 def test_a_reused_pid_is_never_signalled(monkeypatch):
