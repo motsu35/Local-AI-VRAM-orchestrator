@@ -55,6 +55,7 @@ log = logging.getLogger(__name__)
 RESULTS_DIR = STATE_DIR / "benchmarks"
 SERVICE = "benchmarks"  # its name in the scheduler, beside the services' ids
 RESULT = "result.json"
+WORK = "work"  # beside the tools' results: what they keep for later runs
 LOG_LINES = 400
 STOP_WAIT = 30.0  # s a program gets to end by itself once asked
 
@@ -71,12 +72,15 @@ class Stopped(Exception):
 
 
 class Tool:
-    id: str
-    title: str
-    about: str
+    """A benchmark. What it must have: id, title, about, settings() and run(). discovery.py finds it."""
+
+    id: str  # names its results' folder, so it stays as it is once there are any
+    title: str  # in the list
+    about: str  # what it tells and how long it takes, above its settings
+    order: int = 100  # its place in the list; of equals, by title
 
     def settings(self, config) -> list[Setting]:
-        """What can be set. RpcError: it cannot run here, and why."""
+        """What can be set. RpcError: it cannot run here, and why. Asked for often, so it has to be quick."""
         raise NotImplementedError
 
     def facts(self, config, model: str) -> dict[str, int]:
@@ -84,6 +88,7 @@ class Tool:
         return {}
 
     def run(self, run: Run) -> None:
+        """Measure, and put the results into tables (run.table). BenchError: it cannot go on, and why."""
         raise NotImplementedError
 
     def info(self, config) -> ToolInfo:
@@ -91,6 +96,9 @@ class Tool:
             return ToolInfo(self.id, self.title, self.about, self.settings(config))
         except RpcError as e:
             return ToolInfo(self.id, self.title, self.about, [], str(e))
+        except Exception as e:  # noqa: BLE001 - the others are still to be listed
+            log.exception("Benchmark %s: its settings failed", self.id)
+            return ToolInfo(self.id, self.title, self.about, [], f"Its settings failed: {type(e).__name__}: {e}")
 
 
 # ----- one run ----------------------------------------------------------------------------------------------
@@ -253,14 +261,9 @@ class Suite:
     def __init__(self, orch, tools: list[Tool] | None = None, results: Path | None = None):
         """`orch`: the Orchestrator (its .config, .notify, .memory_of, and take_card / give_card)."""
         if tools is None:
-            from ..context_speed import ContextSpeed
-            from ..drafting import Drafting
-            from ..model_comparison import ModelComparison
-            from ..parallel_requests import ParallelRequests
-            from ..quality import Quality
-            from ..weight_formats import ExpertFormats
+            from .discovery import load_tools
 
-            tools = [ModelComparison(), ContextSpeed(), ParallelRequests(), Drafting(), Quality(), ExpertFormats()]
+            tools = load_tools()
         control.register_defaults()  # the results' files are written in the control API's JSON
         self.orch = orch
         self.tools = {t.id: t for t in tools}
@@ -294,7 +297,7 @@ class Suite:
             while (folder := self.results / tool / (name := _name(started))).exists():
                 started += 1  # two within a second
             folder.mkdir(parents=True)
-            work = self.results / "work" / tool
+            work = self.results / WORK / tool
             work.mkdir(parents=True, exist_ok=True)
             state = BenchState(tool, name, values, started, folder=str(folder), from_model=said,
                                subject=subject(spec, values))

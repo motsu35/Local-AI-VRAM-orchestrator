@@ -51,6 +51,7 @@ class Result:
 
 class Drafting(Tool):
     id = "drafts"
+    order = 40
     title = "Drafting (MTP, DFlash2)"
     about = ("Whether guessing tokens ahead makes a model faster, with which drafter, and how many to guess: no drafting, the "
              "model's own MTP layer and DFlash2, on prose and on code. The model is loaded anew for each.")

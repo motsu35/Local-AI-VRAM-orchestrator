@@ -244,6 +244,7 @@ class Builder:
 
 class ExpertFormats(Tool):
     id = "formats"
+    order = 60
     title = "Weight formats"
     about = ("How fast each quantisation (IQ1_S … Q8_0) runs a mixture-of-experts model's experts on your GPU, with "
              "PolyStrata's own kernels. A smaller one is not always faster: it helps to choose which to download. "

@@ -30,6 +30,7 @@ SANDBOX = Path(__file__).with_name("sandbox.py")
 
 class Quality(Tool):
     id = "quality"
+    order = 50
     title = "Quality check"
     about = (f"Whether a model, or a smaller quantisation of it, still answers well: {len(T.TASKS)} small fixed tasks with one right "
              "answer each: Python functions (run in a sandbox against checks), tool calls, and questions. A few minutes per model.")

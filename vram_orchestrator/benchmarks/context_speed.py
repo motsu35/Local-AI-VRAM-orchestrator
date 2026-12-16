@@ -25,6 +25,7 @@ from .framework.types import Best, Column, Kind, Setting, Table
 
 class ContextSpeed(Tool):
     id = "context"
+    order = 20
     title = "Speed by context"
     about = ("How a model slows down as its context fills: how fast it reads a prompt, how long you wait for the first "
              "word, and how fast it answers, at each length. It tells how long a conversation or how many files one can "

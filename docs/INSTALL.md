@@ -135,4 +135,5 @@ QT_QPA_PLATFORM=offscreen uv run python docs/make_screenshots.py   # re-render t
 ```
 
 The screenshots use made-up demo data, so nothing from your machine ends up in them. To support a
-new tool, see [Adding a tool](../ADDING_A_TOOL.md).
+new tool, see [Adding a tool](../ADDING_A_TOOL.md); to add a benchmark, see
+[the benchmarks' README](../vram_orchestrator/benchmarks/README.md).

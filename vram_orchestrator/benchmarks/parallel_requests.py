@@ -80,6 +80,7 @@ def parse_levels(text: str) -> list[int]:
 
 class ParallelRequests(Tool):
     id = "parallel"
+    order = 30
     title = "Parallel requests"
     about = ("How a PolyStrata model does with several requests at once: the speed of each and of all together, and the "
              "largest context each of them can fill. It tells how many agents or users one model can serve, and where "

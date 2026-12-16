@@ -25,6 +25,7 @@ CHAT = "Explain how a transistor works, and then how a processor is built from t
 
 class ModelComparison(Tool):
     id = "models"
+    order = 10
     title = "Model comparison"
     about = ("Your llama.cpp and PolyStrata models side by side: each reads the same short and long prompt and writes an "
              "answer, with its own settings. A few minutes per model, most of it loading.")

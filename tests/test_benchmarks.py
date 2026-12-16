@@ -38,6 +38,9 @@ from vram_orchestrator.gpu import GpuSnapshot
 from vram_orchestrator.scheduler import MiB
 
 
+BUILT_IN = ["models", "context", "parallel", "drafts", "quality", "formats"]  # as they are listed
+
+
 def until(what, seconds: float = 30.0):
     deadline = time.monotonic() + seconds
     while not (found := what()):
@@ -215,8 +218,9 @@ def _alive(pid: int) -> bool:
 
 def test_a_tool_that_cannot_run_here_says_why(tmp_path):
     infos = suite_for(Config(), tmp_path).infos()
-    assert [i.id for i in infos] == ["models", "context", "parallel", "drafts", "quality", "formats"]
-    assert all("service" in i.problem and not i.settings for i in infos)
+    ours = [i for i in infos if i.id in BUILT_IN]  # (who runs this may have others)
+    assert [i.id for i in ours] == BUILT_IN
+    assert all("service" in i.problem and not i.settings for i in ours)
 
 
 def test_the_gpu_is_the_benchmarks_alone(monkeypatch, tmp_path):
@@ -523,8 +527,7 @@ def test_the_tab_stops_one_and_shows_earlier_ones(qapp, tab):
 
 def test_the_tab_says_why_it_cannot_run(qapp, tab):
     t = tab()
-    assert t.list.count() == 6
-    for row in range(6):
+    for row in range(len(BUILT_IN)):
         t.list.setCurrentRow(row)
         assert not t.page().start.isEnabled() and "service" in t.page().info.problem
 
