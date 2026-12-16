@@ -5,9 +5,9 @@ from __future__ import annotations
 import html
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QLabel, QPushButton, QWidget
+from PySide6.QtWidgets import QPushButton, QWidget
 
-from .form_tools import ERROR_COLOR
+from .form_tools import ERROR_COLOR, rich_label
 from .model_manager import Check, ModelRow
 from .models_tab import ModelManagementTab
 
@@ -36,8 +36,7 @@ class StrataModelsTab(ModelManagementTab):
                                     "pack is replaced only once the new one is complete; its learned expert profile is kept.")
         self.pack_button.clicked.connect(self._pack_clicked)
         self.model_buttons.insertWidget(0, self.pack_button)
-        self.pack_note = QLabel()
-        self.pack_note.setWordWrap(True)
+        self.pack_note = rich_label()
         page.layout().insertWidget(2, self.pack_note)
         return page
 

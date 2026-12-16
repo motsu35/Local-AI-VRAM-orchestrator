@@ -3,7 +3,8 @@
 inspectable(tree) adds to a table:
 - double-click on a cell: a read-only text field over the cell, to move through text that
   does not fit and select it for copying. Escape, Enter, clicking elsewhere or scrolling closes it.
-- right-click on a cell: "Copy value" and "Copy row as JSON" ({column title: text}).
+- right-click on a cell: "Copy value" and "Copy row as JSON" ({column title: text}), after the table's
+  own actions for the row, if it gives any (`actions`).
 
 Tables that refresh on a timer should skip refreshing while inspecting(tree) is true, so the
 cell being read does not change or move under the viewer.
@@ -12,10 +13,15 @@ cell being read does not change or move under the viewer.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QLineEdit, QMenu, QTreeWidget, QTreeWidgetItem
+
+
+# A row's own menu actions: (text, what it does).
+RowActions = Callable[[QTreeWidgetItem], list[tuple[str, Callable[[], None]]]]
 
 
 class CellViewer(QLineEdit):
@@ -40,11 +46,11 @@ class CellViewer(QLineEdit):
             close_cell(self.tree)
 
 
-def inspectable(tree: QTreeWidget) -> QTreeWidget:
+def inspectable(tree: QTreeWidget, actions: RowActions = lambda item: []) -> QTreeWidget:
     tree.setExpandsOnDoubleClick(False)  # double-click opens the cell; the arrow still expands
     tree.itemDoubleClicked.connect(lambda item, col: open_cell(tree, item, col))
     tree.setContextMenuPolicy(Qt.CustomContextMenu)
-    tree.customContextMenuRequested.connect(lambda pos: _menu(tree, pos))
+    tree.customContextMenuRequested.connect(lambda pos: _menu(tree, pos, actions))
     for bar in (tree.verticalScrollBar(), tree.horizontalScrollBar()):
         bar.valueChanged.connect(lambda _v: close_cell(tree))
     tree.header().sectionResized.connect(lambda *_a: close_cell(tree))
@@ -91,12 +97,23 @@ def row_json(tree: QTreeWidget, item: QTreeWidgetItem) -> str:
     return json.dumps(row, ensure_ascii=False, indent=2)
 
 
-def _menu(tree: QTreeWidget, pos) -> None:
+def row_menu(tree: QTreeWidget, item: QTreeWidgetItem, column: int, actions: RowActions) -> QMenu:
+    """The right-click menu of a cell. It keeps what it needs of the row: a table that refreshes may
+    have replaced the row by the time an action is chosen."""
+    menu = QMenu(tree)
+    for text, run in (own := actions(item)):
+        menu.addAction(text, run)
+    if own:
+        menu.addSeparator()
+    value, row = item.text(column), row_json(tree, item)
+    menu.addAction("Copy value", lambda: QGuiApplication.clipboard().setText(value))
+    menu.addAction("Copy row as JSON", lambda: QGuiApplication.clipboard().setText(row))
+    return menu
+
+
+def _menu(tree: QTreeWidget, pos, actions: RowActions) -> None:
     item = tree.itemAt(pos)
     if item is None:
         return
     column = 0 if item.isFirstColumnSpanned() else max(0, tree.columnAt(pos.x()))
-    menu = QMenu(tree)
-    menu.addAction("Copy value", lambda: QGuiApplication.clipboard().setText(item.text(column)))
-    menu.addAction("Copy row as JSON", lambda: QGuiApplication.clipboard().setText(row_json(tree, item)))
-    menu.exec(tree.viewport().mapToGlobal(pos))
+    row_menu(tree, item, column, actions).exec(tree.viewport().mapToGlobal(pos))

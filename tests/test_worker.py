@@ -102,6 +102,7 @@ def fake_remote(config):
 
 
 def test_settings_buttons_only_for_a_remote_worker(qapp, monkeypatch):
+    from PySide6.QtCore import Signal
     from PySide6.QtWidgets import QMessageBox, QWidget
 
     from vram_orchestrator.config import Config
@@ -115,6 +116,8 @@ def test_settings_buttons_only_for_a_remote_worker(qapp, monkeypatch):
     import vram_orchestrator.settings_dialog as sd
 
     class Blank(QWidget):  # only the buttons matter here
+        show_config = Signal(str, str)
+
         def __init__(self, *a, **k):
             super().__init__()
 

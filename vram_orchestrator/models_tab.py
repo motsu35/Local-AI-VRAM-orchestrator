@@ -18,8 +18,10 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QSplitter,
@@ -33,7 +35,7 @@ from PySide6.QtWidgets import (
 from . import status_dots
 from .config import Config, ServiceConfig
 from .config_view import ConfigView
-from .form_tools import ERROR_COLOR, SAVED_COLOR
+from .form_tools import ERROR_COLOR, SAVED_COLOR, rich_label
 from .gui_calls import Calls
 from .model_dialogs import CompareDialog, NewConfigDialog, OrganizeDialog
 from .model_info import size
@@ -44,6 +46,7 @@ ROW = Qt.UserRole  # a list row's ModelRow or ConfigRow
 MODEL = Qt.UserRole + 1  # a config row's ModelRow (None: its model is not in the folder)
 NOTE_MS = 15000
 CHECK_MS = 1000
+SELECT = "Select a model to set it up, or one of its configs to check and tune it. Right click a config for more."
 OTHERS = "Configs without a model in this folder"
 
 
@@ -63,7 +66,9 @@ class ModelManagementTab(QWidget):
         self.view: Overview | None = None
         self._selected: tuple[str, str] = ("", "")  # (model key, config name) to select again after a refresh
         self._version = None  # of the files on disk, as last shown
+        self._wanted = ""  # a config to select once the list is there (find)
         svc = self._service(config)
+        self.service_id = svc.id if svc is not None else ""
 
         self.folder = QLineEdit(svc.models_folder if svc is not None else "")
         self.folder.setToolTip(self.FOLDER_TIP + " ~ and $VARIABLES work. It is kept when you save the settings.")
@@ -93,22 +98,23 @@ class ModelManagementTab(QWidget):
         for col in range(len(self.COLUMNS)):
             self.list.header().setSectionResizeMode(col, QHeaderView.ResizeToContents if col else QHeaderView.Stretch)
         self.list.currentItemChanged.connect(lambda *_: self._select())
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._menu)
 
-        self.hint = QLabel("Select a model to set it up, or one of its configs to check and tune it.")
-        self.hint.setWordWrap(True)
+        self.hint = rich_label(SELECT)
         self.hint.setAlignment(Qt.AlignTop)
         self.model_page = self._model_page()
         self.config_view = ConfigView()
         self.config_view.edit.connect(self._edit_config)
-        self.config_view.copy.connect(lambda: self._new_config(self.current_config()))
         self.config_view.estimate.fix.connect(self._add_fix)
         history = self.config_view.history
         history.compare.connect(self._compare)
         history.restore.connect(self._restore)
         history.delete.connect(lambda vid: self._history_call(self.manager.delete_version, self.current_config(), vid))
         history.clear.connect(self._clear_history)
+        self.disabled_page = self._disabled_page()
         self.pages = QStackedWidget()
-        for page in (self.hint, self.model_page, self.config_view):
+        for page in (self.hint, self.model_page, self.config_view, self.disabled_page):
             self.pages.addWidget(page)
 
         split = QSplitter()
@@ -207,8 +213,12 @@ class ModelManagementTab(QWidget):
         elif not view.models:
             self.hint.setText(f"No models were found in {html.escape(view.folder)}.")
         else:
-            self.hint.setText("Select a model to set it up, or one of its configs to check and tune it.")
+            self.hint.setText(SELECT)
         self._select()
+        if wanted := self._wanted:
+            self._wanted = ""
+            if not self._go_to(wanted):
+                self.say(f"{wanted} has no config here, and no model in this folder goes by that name.", ERROR_COLOR)
 
     def _cell(self, item: QTreeWidgetItem, column: str, check: Check, text: str) -> None:
         col = self.COLUMNS.index(column)
@@ -225,7 +235,8 @@ class ModelManagementTab(QWidget):
         font.setBold(True)
         item.setFont(0, font)
         item.setData(0, ROW, m)
-        self._cell(item, "Config", m.config, str(len(m.configs)) if m.configs else "none")
+        used = sum(not c.disabled for c in m.configs)
+        self._cell(item, "Config", m.config, str(used) if used else "none")
         col = self.COLUMNS.index("Size")
         item.setText(col, size(m.size))
         item.setTextAlignment(col, Qt.AlignRight | Qt.AlignVCenter)
@@ -235,7 +246,10 @@ class ModelManagementTab(QWidget):
         item.setToolTip(0, c.file)
         item.setData(0, ROW, c)
         item.setData(0, MODEL, m)
-        self._cell(item, "Config", c.check, {"ok": "ok", "none": "", "warn": "check"}.get(str(c.check.status), "broken"))
+        if c.disabled:
+            item.setForeground(0, self.palette().placeholderText())
+        text = "disabled" if c.disabled else {"ok": "ok", "warn": "check"}.get(str(c.check.status), "broken")
+        self._cell(item, "Config", c.check, text)
 
     def _rows(self):
         stack = [self.list.topLevelItem(i) for i in range(self.list.topLevelItemCount())]
@@ -262,6 +276,26 @@ class ModelManagementTab(QWidget):
         self._selected = (model, config)
         self._select_again()
 
+    def find(self, name: str) -> None:
+        """Select the config `name`, or the model its tool calls that when it has no config: at once when
+        the list has it, else after looking at the folder again."""
+        if self.calls.busy("overview") or not self._go_to(name):
+            self._wanted = name
+            self.refresh()
+
+    def _go_to(self, name: str) -> bool:
+        def is_it(item: QTreeWidgetItem) -> bool:
+            row = item.data(0, ROW)
+            return isinstance(row, ConfigRow) and row.name == name and not row.disabled
+
+        rows = list(self._rows())
+        found = next((item for item in rows if is_it(item)), None) or next(
+            (item for item in rows if isinstance(row := item.data(0, ROW), ModelRow) and row.tool_name == name), None)
+        if found is not None:
+            self.list.setCurrentItem(found)
+            self.list.scrollToItem(found)
+        return found is not None
+
     def current_model(self) -> ModelRow | None:
         item = self.list.currentItem()
         row = item.data(0, ROW) if item is not None else None
@@ -275,7 +309,13 @@ class ModelManagementTab(QWidget):
     def _select(self) -> None:
         item = self.list.currentItem()
         self._selected = self._names(item) if item is not None else ("", "")
-        if name := self.current_config():
+        row = item.data(0, ROW) if item is not None else None
+        if isinstance(row, ConfigRow) and row.disabled:
+            self.disabled_text.setText(
+                f"<b>{html.escape(row.name)}</b><br><br>This config has been disabled since {row.disabled}. Its tool does "
+                "not see it, and it is not in the Presets tab. Its settings and its history are kept.")
+            self.pages.setCurrentWidget(self.disabled_page)
+        elif name := self.current_config():
             if self.pages.currentWidget() is not self.config_view or self.config_view.property("config") != name:
                 self.config_view.setProperty("config", name)
                 self.config_view.waiting(name)
@@ -286,6 +326,83 @@ class ModelManagementTab(QWidget):
             self.pages.setCurrentWidget(self.model_page)
         else:
             self.pages.setCurrentWidget(self.hint)
+
+    def _disabled_page(self) -> QWidget:
+        page = QWidget()
+        self.disabled_text = rich_label()
+        self.enable_button = QPushButton("Enable config")
+        self.enable_button.clicked.connect(lambda: self._change_config(self.manager.enable_config))
+        row = QHBoxLayout()
+        row.addWidget(self.enable_button)
+        row.addStretch(1)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.disabled_text)
+        layout.addLayout(row)
+        layout.addStretch(1)
+        return page
+
+    # ----- a config's menu ----------------------------------------------------------------------
+
+    def _menu(self, pos) -> None:
+        item = self.list.itemAt(pos)
+        if item is not None and isinstance(item.data(0, ROW), ConfigRow):
+            self.list.setCurrentItem(item)  # the actions are about the selected config
+            self.config_menu().exec(self.list.viewport().mapToGlobal(pos))
+
+    def config_menu(self) -> QMenu:
+        """What can be done with the selected config."""
+        row = self.list.currentItem().data(0, ROW)
+        used = not row.disabled
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+        menu.addAction("Edit config", self._edit_config).setEnabled(used)
+        copy = menu.addAction("Copy config…", lambda: self._new_config(row.name))
+        copy.setEnabled(used and self.current_model() is not None)
+        copy.setToolTip("Make another config for the same model, starting from this one.")
+        menu.addAction("Rename config…", self._rename_config).setEnabled(used)
+        menu.addSeparator()
+        if used:
+            off = menu.addAction("Disable config", lambda: self._change_config(self.manager.disable_config))
+            off.setToolTip("Hide it from its tool and from the Presets tab, until you enable it again.")
+        else:
+            menu.addAction("Enable config", lambda: self._change_config(self.manager.enable_config))
+        menu.addAction("Delete config…", self._delete_config)
+        return menu
+
+    def _change_config(self, call, *args, then: str | None = None) -> None:
+        """Have the manager change the selected config, and select `then` afterwards (None: the same)."""
+        name, model = self.current_config(), self.current_model()
+        if not self._ready():
+            return
+
+        def done(said: str) -> None:
+            self._selected = (model.key if model is not None else "", name if then is None else then)
+            self._changed(said)
+
+        self.calls.start("config", call, name, *args, done=done, failed=self._refused)
+
+    def _rename_config(self) -> None:
+        name = self.current_config()
+        new, ok = QInputDialog.getText(self, "Rename config", f"New name for {name}.\n"
+                                       "Programs that ask for it by its name have to use the new one:", text=name)
+        if ok and new.strip() and new.strip() != name:
+            self._change_config(self.manager.rename_config, new.strip(), then=new.strip())
+
+    def _delete_config(self) -> None:
+        name = self.current_config()
+        self.calls.start("config", self.manager.delete_question, name, done=lambda what: self._ask_delete(name, what),
+                         failed=self._refused)
+
+    def _ask_delete(self, name: str, what: str) -> None:
+        if name != self.current_config():
+            return  # another one was selected meanwhile
+        listed = html.escape(what).replace("\n", "<br>")
+        answer = QMessageBox.question(
+            self, "Delete config", f"Delete <b>{html.escape(name)}</b> and its history? The model's files stay.<br><br>"
+            f"{listed}<br><br>This cannot be undone. To only take it out of use, disable it instead.")
+        if answer == QMessageBox.Yes:
+            self._change_config(self.manager.delete_config, then="")
 
     # ----- a model ------------------------------------------------------------------------------
 
@@ -383,8 +500,7 @@ class ModelManagementTab(QWidget):
         def show(details: ConfigDetails) -> None:
             if name == self.current_config():
                 general = self.orch.config.general if self.orch is not None else Config().general
-                self.config_view.show_details(details, general.track_configs, general.speed_as_seconds,
-                                              self.current_model() is not None)
+                self.config_view.show_details(details, general.track_configs, general.speed_as_seconds)
 
         self.calls.start("details", self.manager.details, name, done=show, failed=self.config_view.failed)
 

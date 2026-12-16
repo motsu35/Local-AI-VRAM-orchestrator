@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import re
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (
     QAbstractButton,
     QComboBox,
+    QLabel,
     QLineEdit,
     QPlainTextEdit,
     QSpinBox,
@@ -24,6 +26,16 @@ def desktop_only(widget: QWidget, why: str = "") -> None:
     """Gray out a setting that means nothing for an orchestrator on another machine."""
     widget.setEnabled(False)
     widget.setToolTip(DESKTOP_ONLY + (f"\n{why}" if why else ""))
+
+
+def rich_label(text: str = "", wrap: bool = True) -> QLabel:
+    """A label for HTML, text that went through html.escape included. Left to itself Qt guesses from the
+    text, and shows one with an escaped character but no tag as it stands ("layer&#x27;s")."""
+    label = QLabel()
+    label.setTextFormat(Qt.RichText)
+    label.setWordWrap(wrap)
+    label.setText(text)
+    return label
 
 
 def spin(lo: int, hi: int, value: int, suffix: str) -> QSpinBox:

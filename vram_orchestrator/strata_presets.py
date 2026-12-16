@@ -162,6 +162,24 @@ def profiles(directory: Path | None) -> dict[str, list[Path]]:
     return out
 
 
+# A profile taken out of use: PolyStrata (like profiles() above) only looks for strata-*.json.
+DISABLED = ".disabled"
+
+
+def disabled(directory: Path | None) -> dict[str, Path]:
+    """model name -> its disabled profile (strata-<model>.json.disabled)."""
+    out: dict[str, Path] = {}
+    for p in sorted(directory.glob(f"strata-*.json{DISABLED}")) if directory is not None else ():
+        if (cfg := read(p)) is not None:
+            out.setdefault(str(cfg.get("model_name") or enabled_path(p).stem.replace("strata-", "", 1)), p)
+    return out
+
+
+def enabled_path(path: Path) -> Path:
+    """What a disabled profile is called in use."""
+    return path.with_name(path.name.removesuffix(DISABLED))
+
+
 def config_profile(svc: ServiceConfig | None) -> Path | None:
     """The profile the PolyStrata service starts with (its --config)."""
     return svc.path_arg("--config") if svc is not None else None
@@ -235,8 +253,10 @@ def installed(path: Path) -> bool:
 
 
 def profile_files(path: Path) -> list[Path]:
-    """A profile and its copies beside it (.bak, .setup-orig, .bak-*, .tmp); its log is kept."""
-    return [path, *sorted(p for p in path.parent.glob(path.name + ".*") if p.is_file())]
+    """A profile (in use or disabled) and its copies beside it (.bak, .setup-orig, .bak-*, .tmp); its
+    log is kept."""
+    copies = path.parent.glob(enabled_path(path).name + ".*")
+    return [path, *sorted(p for p in copies if p.is_file() and p != path and not p.name.endswith(DISABLED))]
 
 
 def remove_profile(path: Path, applied_path: Path = APPLIED_PATH) -> list[Path]:
@@ -247,10 +267,19 @@ def remove_profile(path: Path, applied_path: Path = APPLIED_PATH) -> list[Path]:
         p.unlink(missing_ok=True)
         removed.append(p)
         log.info("Strata profile removed: %s", p)
-    applied = _load_applied(applied_path)
-    if applied.pop(str(path), None) is not None:
-        applied_path.write_text(json.dumps(applied, indent=1, sort_keys=True))
+    move_applied(enabled_path(path), None, applied_path)
     return removed
+
+
+def move_applied(path: Path, to: Path | None, applied_path: Path = APPLIED_PATH) -> None:
+    """The record of which settings of a profile came from the defaults goes with its file (None: it is
+    deleted)."""
+    applied = _load_applied(applied_path)
+    if (record := applied.pop(str(path), None)) is None:
+        return
+    if to is not None:
+        applied[str(to)] = record
+    applied_path.write_text(json.dumps(applied, indent=1, sort_keys=True))
 
 
 # ----- reading and writing one setting --------------------------------------------------

@@ -48,6 +48,7 @@ from .watch import Changed
 log = logging.getLogger(__name__)
 
 INSTALLED = Qt.UserRole + 1
+PREVIEW = "Preview full config"
 SAVED_MS = 3000  # how long the confirmation replaces the hint under the editors
 BENCH_DONE_MS = 15000  # how long a benchmark's outcome (or a note on saving) stays in the hint
 DISK_CHECK_MS = 1000
@@ -58,7 +59,9 @@ def _editor() -> CompletingEdit:
 
 
 class PresetsTab(QWidget):
+    TOOL: str  # whose presets these are, as its users call it
     shown = Signal()  # show_model(): bring this tab to the front
+    manage = Signal(str)  # show this model's config in the management view
 
     PLACEHOLDER = "No overrides: this model uses the defaults."
     HINT = ""
@@ -91,6 +94,11 @@ class PresetsTab(QWidget):
 
     def _render(self, key: str, value: str) -> str:
         return f"{key} = {value}"
+
+    def _interpret(self, own: str) -> P.Interpreted:
+        """What a model with the settings `own` gets from the defaults."""
+        opts = self._options(own)
+        return P.Interpreted({k: v for k, v in self._options(self.doc.defaults).items() if k not in opts}, [])
 
     def _preview_extra(self, name: str, shown: set[str]) -> list[str]:
         """More gray lines for the preview, after the inherited defaults."""
@@ -164,10 +172,15 @@ class PresetsTab(QWidget):
         self.override.textChanged.connect(self._override_edited)
         self.override.menu_hook = self._editor_menu
         self.bench = self.benchmark.button
-        self.preview = QPushButton("Preview override")
+        self.find = QPushButton("Find in management view")
+        self.find.setToolTip("Show this config in model management: its model, performance check and history.")
+        self.find.setEnabled(False)
+        self.find.clicked.connect(lambda: self.manage.emit(self._model))
+        self.preview = QPushButton(PREVIEW)
         self.preview.setToolTip(
-            "Show the defaults this model inherits, in gray, below its own settings (read-only; select and "
-            "copy as usual). Click again to edit; picking another model or tab also turns it off."
+            f"Preview the full config interpreted by {self.TOOL} with the defaults + any overwritten values. Useful if "
+            "the engine has multiple keywords for the same setting, and you are unsure why a config is not behaving as "
+            "expected."
         )
         self.preview.setCheckable(True)
         self.preview.setEnabled(False)
@@ -187,6 +200,7 @@ class PresetsTab(QWidget):
         prow.addStretch(1)
         prow.addWidget(self.remove)
         prow.addWidget(self.bench)
+        prow.addWidget(self.find)
         prow.addWidget(self.preview)
         rl.addLayout(prow)
 
@@ -298,6 +312,7 @@ class PresetsTab(QWidget):
             self._edit(None)
             self.override.setEnabled(False)
             self.preview.setEnabled(False)
+            self.find.setEnabled(False)
             self.remove.setVisible(False)
             self.override_label.setText("Select a model to override its settings.")
             self.benchmark.update()
@@ -308,6 +323,7 @@ class PresetsTab(QWidget):
         self.override_label.setText(self.OVERRIDE_LABEL.format(name=name))
         self.override.setEnabled(True)
         self.preview.setEnabled(True)
+        self.find.setEnabled(True)
         self._edit(name)
         self.override.set_entries(self._completions(name))
         self.override.set_describer(self._override_info)  # judge its keys as this model's
@@ -369,7 +385,8 @@ class PresetsTab(QWidget):
             return
         own = self.doc.section(self._model)
         own_opts = self._options(own)
-        inherited = {k: v for k, v in self._options(self.doc.defaults).items() if k not in own_opts}
+        interpreted = self._interpret(own)
+        inherited = interpreted.inherited
         extra = self._preview_extra(self._model, set(own_opts) | set(inherited))
         self._editing = None  # the gray text below is not an edit
         self._previewing = True
@@ -386,6 +403,8 @@ class PresetsTab(QWidget):
             cursor.insertText(own.rstrip("\n") + "\n", normal)
         cursor.insertText("; inherited from defaults:\n" if inherited else "; (no defaults inherited)\n", italic)
         cursor.insertText("\n".join(self._render(k, v) for k, v in inherited.items()), gray)
+        if interpreted.notes:
+            extra = ["; set, but not used:", *(f"; {note}" for note in interpreted.notes), *extra]
         for i, line in enumerate(extra):
             fmt = italic if line.startswith(";") else gray
             cursor.insertText(("\n" if inherited or i else "") + line, fmt)
@@ -406,7 +425,7 @@ class PresetsTab(QWidget):
         self.override.moveCursor(QTextCursor.End)
         self.preview.blockSignals(True)
         self.preview.setChecked(False)
-        self.preview.setText("Preview override")
+        self.preview.setText(PREVIEW)
         self.preview.blockSignals(False)
 
     def hideEvent(self, event) -> None:
@@ -594,9 +613,16 @@ class LlamaPresetsTab(PresetsTab):
         "a loaded model whose settings changed is unloaded."
     )
 
+    TOOL = "llama.cpp"
     KIND = PresetsKind.LLAMA
     WATCH = Changed.LLAMA
     _judge = staticmethod(judge_llama)
+
+    def _interpret(self, own: str) -> P.Interpreted:
+        """As llama-server reads them: its --help says which names stand for one option (without it,
+        the names known here)."""
+        names = self.store.key_data(None).get("keys") or {}
+        return P.interpret(self.doc.defaults, own, lambda key: names[key].name if key in names else long_name(key))
 
     def _key_in(self, model: str, key: str) -> str:
         """llama-server has several names for most settings (ctx-size, c)."""

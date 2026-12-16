@@ -23,6 +23,12 @@ class PresetsPage(QTabWidget):
         self.addTab(self.presets, "Presets")
         self.addTab(self.models, self.models.TITLE)
         self.presets.shown.connect(lambda: self.setCurrentWidget(self.presets))
+        self.presets.manage.connect(self.show_config)
+
+    def show_config(self, name: str) -> None:
+        """Show a config (or the model its tool calls `name`) in model management."""
+        self.setCurrentWidget(self.models)
+        self.models.find(name)
 
     # ----- for the Settings dialog
 
@@ -31,6 +37,10 @@ class PresetsPage(QTabWidget):
 
     def save(self) -> bool:
         return self.presets.save()
+
+    def serves(self, sid: str) -> bool:
+        """The page is about the service `sid`."""
+        return self.models.service_id == sid
 
     def settings_into(self, config: Config) -> None:
         self.models.settings_into(config)

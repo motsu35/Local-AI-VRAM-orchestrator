@@ -26,9 +26,10 @@ def long_name(key: str) -> str:
 
 
 def normal(options: dict[str, str]) -> dict[str, str]:
-    """The options by their long names; `no-x = on` reads as `x = off`, as llama-server takes it."""
+    """One section's options by their long names, as llama-server takes them: `no-x = on` reads as
+    `x = off`, and of two names for one option the one that sorts last counts."""
     out = {}
-    for key, value in options.items():
+    for key, value in sorted(options.items()):
         key = long_name(key)
         if key.startswith("no-"):
             key, value = key[3:], "on" if value.strip().lower() in _OFF else "off"
@@ -37,10 +38,10 @@ def normal(options: dict[str, str]) -> dict[str, str]:
 
 
 def estimate(options: dict[str, str], files: ModelFiles, meta: dict, machine: Machine, margin: int) -> Estimate:
-    """`options`: the model's settings with the defaults it inherits. `margin`: the VRAM the orchestrator
-    keeps free."""
+    """`options`: the model's settings with the defaults it inherits, by their long names (normal).
+    `margin`: the VRAM the orchestrator keeps free."""
     est = Estimate()
-    opts = normal(options)
+    opts = options
     on = lambda key, default: opts.get(key, default).strip().lower() not in _OFF  # noqa: E731
     w = Weights.of(files)
     arch = str(meta.get("general.architecture", ""))

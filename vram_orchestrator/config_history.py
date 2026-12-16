@@ -184,6 +184,11 @@ class ConfigHistory:
                     cleared += 1
         return cleared
 
+    def forget(self, kind: str, name: str) -> None:
+        """The config is gone: so is its history."""
+        with self._lock:
+            self._store(kind, name, [])
+
     def rename(self, kind: str, old: str, new: str) -> None:
         with self._lock:
             kept = self._load(kind, old)

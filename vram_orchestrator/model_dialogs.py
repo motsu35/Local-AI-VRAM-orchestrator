@@ -6,7 +6,7 @@ from __future__ import annotations
 import html
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRect, Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFormLayout,
     QHeaderView,
-    QLabel,
+    QLayout,
     QLineEdit,
     QRadioButton,
     QTreeWidget,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from . import status_dots
 from .config_history import Change
+from .form_tools import rich_label
 from .model_manager import NewConfigOptions
 from .organize import ModelPlan, OrganizePlan
 from .strata_presets import SWITCH
@@ -40,12 +41,6 @@ def _tree(columns: list[str], parent: QDialog) -> QTreeWidget:
     for i in range(len(columns)):
         tree.header().setSectionResizeMode(i, QHeaderView.Interactive)
     return tree
-
-
-def _wrapped(text: str) -> QLabel:
-    label = QLabel(text)
-    label.setWordWrap(True)
-    return label
 
 
 # ----- organizing -------------------------------------------------------------------------------------
@@ -69,8 +64,8 @@ class OrganizeDialog(QDialog):
             head = (f"This would put <b>{folder}</b> in order: each model goes to {html.escape(layout_text)}. "
                     f"{plan.in_place} others are there already.<br><br>Nothing has been moved yet. Files are only renamed, "
                     "never copied, overwritten or deleted, and if anything fails all of it is undone.")
-        layout.addWidget(_wrapped(head))
-        self.affected = _wrapped(
+        layout.addWidget(rich_label(head))
+        self.affected = rich_label(
             f"<b>{len(configs)} config{'s' if len(configs) != 1 else ''} will be updated</b> with the new paths: "
             f"{html.escape(', '.join(sorted(configs, key=str.lower)))}." if configs else "No config names any of these files, so none has to change.")
         self.affected.setVisible(bool(movable))
@@ -84,7 +79,7 @@ class OrganizeDialog(QDialog):
         self.tree.itemChanged.connect(lambda *_: self._count())
         layout.addWidget(self.tree, 1)
         if plan.notes:
-            layout.addWidget(_wrapped("<br>".join(f"• {html.escape(n)}" for n in plan.notes)))
+            layout.addWidget(rich_label("<br>".join(f"• {html.escape(n)}" for n in plan.notes)))
         self.buttons = QDialogButtonBox(QDialogButtonBox.Cancel if plan.models else QDialogButtonBox.Close)
         self.go = self.buttons.addButton("Move", QDialogButtonBox.AcceptRole)
         self.go.setVisible(bool(plan.models))
@@ -144,7 +139,7 @@ class NewConfigDialog(QDialog):
         super().__init__(parent)
         self.options = options
         self.setWindowTitle("New config")
-        self.resize(560, 0)
+        self.resize(640, 0)
         self._typed = False  # the user gave it a name of their own
 
         self.from_template = QRadioButton("From a template")
@@ -155,7 +150,8 @@ class NewConfigDialog(QDialog):
         self.template = QComboBox()
         for t in options.templates:
             self.template.addItem(t.title, t)
-        self.about = _wrapped("")
+        self.about = rich_label("")
+        self.about.setAlignment(Qt.AlignTop)
         self.config = QComboBox()
         self.config.addItems(options.configs)
         self.name = QLineEdit()
@@ -173,7 +169,9 @@ class NewConfigDialog(QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
-        layout.addWidget(_wrapped(f"A config for <b>{html.escape(model)}</b>. A model can have several: say, a short context with more "
+        layout.setSizeConstraint(QLayout.SetNoConstraint)  # _fit() does it, for the width there is
+        self.setMinimumWidth(480)
+        layout.addWidget(rich_label(f"A config for <b>{html.escape(model)}</b>. A model can have several: say, a short context with more "
                                   "experts in VRAM, and a long one with fewer."))
         layout.addLayout(form)
         layout.addStretch(1)
@@ -190,6 +188,27 @@ class NewConfigDialog(QDialog):
         self.name.textEdited.connect(self._name_typed)
         self._changed()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.layout().activate()  # the widths are final now
+        self._fit()
+        self.resize(self.width(), self.minimumHeight())
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        """Room for the longest description, whichever is chosen: a dialog does not make room for text
+        that wraps by itself."""
+        texts = [self.options.problem] if self.options.problem else [t.text for t in self.options.templates]
+        metrics, width = self.about.fontMetrics(), max(100, self.about.width())
+        lines = [metrics.boundingRect(QRect(0, 0, width, 10_000), Qt.TextWordWrap, t).height() for t in texts]
+        self.about.setFixedHeight(max(lines, default=0) + metrics.descent())
+        self.setMinimumHeight(0)
+        self.layout().activate()  # measured anew, not with the height the label needed before
+        self.setMinimumHeight(self.layout().totalHeightForWidth(self.width()))
+
     def _name_typed(self) -> None:
         self._typed = True
         self._update()
@@ -199,7 +218,7 @@ class NewConfigDialog(QDialog):
         self.template.setEnabled(not copy and bool(self.options.templates))
         self.config.setEnabled(copy)
         t = self.template.currentData()
-        self.about.setText(self.options.problem or (t.text if t is not None else ""))
+        self.about.setText(html.escape(self.options.problem or (t.text if t is not None else "")))
         if not self._typed:
             self.name.setText(self.options.copy_name if copy or t is None else t.name)
         self._update()
@@ -225,7 +244,7 @@ class CompareDialog(QDialog):
         self.resize(860, 420)
         layout = QVBoxLayout(self)
         n, title = len(differences), html.escape(name)
-        layout.addWidget(_wrapped(f"{n} setting{'s' if n != 1 else ''} of <b>{title}</b> differ{'s' if n == 1 else ''} from "
+        layout.addWidget(rich_label(f"{n} setting{'s' if n != 1 else ''} of <b>{title}</b> differ{'s' if n == 1 else ''} from "
                                   f"the version of {when}." if n else
                                   f"<b>{title}</b> is as it was on {when}."))
         self.table = _tree(["Setting", f"Version of {when}", "Now"], self)

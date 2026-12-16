@@ -1,6 +1,15 @@
 """llama-server model presets (--models-preset INI) and the models it can serve (--models-dir).
 
 The file is kept as text: each section's body is edited as-is, so comments survive.
+
+A config the user disabled is a block of comments, which llama-server passes over:
+
+    ; ----- BEGIN DISABLED CONFIG BLOCK ----- (<name>, disabled 2026-12-16)
+    ; ctx-size = 65536
+    ; ; a comment of its own
+    ; ----- END DISABLED CONFIG BLOCK -----
+
+Presets keeps these apart from the sections (Presets.disabled) and writes them at the end of the file.
 """
 
 from __future__ import annotations
@@ -19,18 +28,58 @@ _SECTION = re.compile(r"^\s*\[(.+)\]\s*$")
 _DRAFT_PREFIXES = ("mtp-", "dspark-", "dflash-")
 
 
+_BEGIN = re.compile(r"^\s*;\s*-+ BEGIN DISABLED CONFIG BLOCK -+ \((.+), disabled ([\d-]+)\)\s*$")
+_END = re.compile(r"^\s*;\s*-+ END DISABLED CONFIG BLOCK -+\s*$")
+
+
+@dataclass
+class Disabled:
+    """A section taken out of use."""
+
+    body: str
+    since: str  # yyyy-mm-dd
+
+
+def _take_disabled(lines: list[str]) -> tuple[list[str], dict[str, Disabled]]:
+    """The lines without the disabled blocks, and the blocks. One that is not whole (no end, or a line
+    in it that is not a comment) is left where it is: those lines are somebody's, not ours."""
+    rest: list[str] = []
+    blocks: dict[str, Disabled] = {}
+    i = 0
+    while i < len(lines):
+        if m := _BEGIN.match(lines[i]):
+            end = next((j for j in range(i + 1, len(lines)) if not lines[j].lstrip().startswith(";")
+                        or _END.match(lines[j]) or _BEGIN.match(lines[j])), None)
+            if end is not None and _END.match(lines[end]) and m[1] not in blocks:
+                body = [ln.lstrip()[1:].removeprefix(" ") for ln in lines[i + 1 : end]]
+                blocks[m[1]] = Disabled("\n".join(body), m[2])
+                i = end + 1
+                continue
+        rest.append(lines[i])
+        i += 1
+    return rest, blocks
+
+
+def _disabled_text(name: str, d: Disabled) -> str:
+    body = [f"; {line}".rstrip() for line in d.body.splitlines()]
+    return "\n".join([f"; ----- BEGIN DISABLED CONFIG BLOCK ----- ({name}, disabled {d.since})", *body,
+                      "; ----- END DISABLED CONFIG BLOCK -----"])
+
+
 @dataclass
 class Presets:
     header: str = "version = 1\n"
     # Section name -> body text (the lines after "[name]", comments included).
     sections: dict[str, str] = field(default_factory=dict)
+    disabled: dict[str, Disabled] = field(default_factory=dict)  # by the name of the section each was
 
     @classmethod
     def parse(cls, text: str) -> Presets:
         header: list[str] = []
         sections: dict[str, list[str]] = {}
         current = header
-        for line in text.splitlines():
+        lines, disabled = _take_disabled(text.splitlines())
+        for line in lines:
             if m := _SECTION.match(line):
                 current = sections.setdefault(m.group(1).strip(), [])
             else:
@@ -38,6 +87,7 @@ class Presets:
         return cls(
             header="\n".join(header).strip("\n") + "\n",
             sections={name: "\n".join(lines).strip("\n") for name, lines in sections.items()},
+            disabled=disabled,
         )
 
     @classmethod
@@ -54,6 +104,7 @@ class Presets:
             if name != DEFAULTS and not body.strip():
                 continue
             parts.append(f"[{name}]\n{body.strip(chr(10))}".rstrip())
+        parts += [_disabled_text(name, d) for name, d in self.disabled.items()]
         return "\n\n".join(p for p in parts if p) + "\n"
 
     def save(self, path: Path) -> None:
@@ -77,6 +128,40 @@ def inherited(defaults: str, override: str) -> dict[str, str]:
     """Default options a model gets because its override does not set them."""
     own = options(override)
     return {k: v for k, v in options(defaults).items() if k not in own}
+
+
+@dataclass
+class Interpreted:
+    """What a model runs with beyond its own section, as llama-server reads the file."""
+
+    inherited: dict[str, str]  # the defaults that apply
+    notes: list[str]  # the settings that do nothing, and why
+
+
+def interpret(defaults: str, override: str, canonical: Callable[[str], str]) -> Interpreted:
+    """Several names can stand for one option (c, ctx-size); `canonical(key)` is the same for all of them.
+    A model's own value replaces the default under any name. Within one section llama-server takes the
+    name that sorts last, whatever the order of the lines (common/preset.cpp reads them into a map)."""
+    notes = []
+
+    def read(body: str, whose: str) -> dict[str, tuple[str, str]]:
+        """option -> (the name it is taken from, its value)"""
+        out: dict[str, tuple[str, str]] = {}
+        for key, value in sorted(options(body).items()):
+            if (other := out.get(canonical(key))) is not None:
+                notes.append(f"{other[0]} = {other[1]}  ({whose}: {key} = {value} sets the same option, and wins)")
+            out[canonical(key)] = (key, value)
+        return out
+
+    own, shared = read(override, "this model"), read(defaults, "defaults")
+    inherited = {}
+    for option, (key, value) in shared.items():
+        if option not in own:
+            inherited[key] = value
+        elif own[option][0] != key:
+            notes.append(f"{key} = {value}  (defaults: this model's {own[option][0]} sets the same option)")
+    order = list(options(defaults))
+    return Interpreted(dict(sorted(inherited.items(), key=lambda kv: order.index(kv[0]))), notes)
 
 
 def preset_path(svc: ServiceConfig | None) -> Path:

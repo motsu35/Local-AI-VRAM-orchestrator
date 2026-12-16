@@ -9,7 +9,7 @@ import shiboken6
 from tests.fakes import fake_view, view_stores
 from tests.model_files import CARD, GiB, PolyStrata, llama_config, model
 from vram_orchestrator import model_dialogs
-from vram_orchestrator.config import Config, GlobalConfig
+from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig
 from vram_orchestrator.config_history import ConfigHistory, ConfigTracker
 from vram_orchestrator.form_tools import TokenSpin
 from vram_orchestrator.model_manager import ModelManager
@@ -109,6 +109,33 @@ def test_unsaved_edits_are_asked_about_before_a_change(opened, poly, qapp, monke
     assert "not saved" in asked[0] and not plans and page.has_changes()
 
 
+def labels(widget) -> list[str]:
+    """What the labels that show their text as it is written say."""
+    from PySide6.QtGui import Qt
+    from PySide6.QtWidgets import QLabel
+
+    return [w.text() for w in widget.findChildren(QLabel)
+            if w.textFormat() != Qt.RichText and not Qt.mightBeRichText(w.text())]
+
+
+def test_escaped_text_never_shows_as_it_is_written(opened, tmp_path, qapp):
+    """A model too large for the card: its findings have apostrophes, which reach the label escaped."""
+    from PySide6.QtWidgets import QLabel
+
+    ini = tmp_path / "p.ini"
+    model(tmp_path / "m" / "big.gguf", "llama", dense=20 * GiB)
+    ini.write_text("version = 1\n\n[big]\nctx-size = 4096\n")
+    page = opened(LlamaPage, llama_config(tmp_path / "m", ini))
+    page.models.find("big")
+    settle(page.models, qapp)
+    assert any("layer&#x27;s" in f.text() for f in page.findChildren(QLabel))  # there is something to get wrong
+    assert not [t for t in labels(page) if "&#x27;" in t]
+    page.models.config_view.failed("it's <gone>")
+    page.models.hint.setText("it&#x27;s gone")
+    page.presets.info.clear("it's gone")
+    assert not [t for t in labels(page) if "&#x27;" in t or "&lt;" in t]
+
+
 def test_a_fix_goes_to_the_editor_to_be_saved_there(opened, poly, qapp):
     page = opened(StrataPage, poly.config("m"))
     tab = page.models
@@ -184,6 +211,13 @@ def test_a_new_config_is_made_and_selected(opened, poly, qapp, monkeypatch):
         dialog.name.textEdited.emit("quick")
         dialog.template.setCurrentIndex(0)
         assert dialog.chosen() == ("quick", "balanced", "")
+        dialog.show()
+        for i in range(dialog.template.count()):  # the whole description shows, whichever is chosen
+            dialog.template.setCurrentIndex(i)
+            qapp.processEvents()
+            assert dialog.about.height() >= dialog.about.heightForWidth(dialog.about.width())
+            assert dialog.about.geometry().bottom() < dialog.from_config.geometry().top()
+        dialog.template.setCurrentIndex(0)
         return 1
 
     answer(monkeypatch, model_dialogs.NewConfigDialog, fill)
@@ -191,6 +225,110 @@ def test_a_new_config_is_made_and_selected(opened, poly, qapp, monkeypatch):
     settle(tab, qapp)
     assert tab.current_config() == "quick" and (poly.root / "strata-quick.json").exists()
     assert "quick" in page.presets.doc.models()  # the editor has it too
+
+
+def menu_of(tab) -> dict:
+    return {a.text(): a for a in tab.config_menu().actions() if not a.isSeparator()}
+
+
+def test_a_config_s_menu(opened, poly, qapp, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+
+    poly.profile("other", poly.models / "m-Q8_0.gguf", poly.root.parent / "packs" / "m")
+    page = opened(StrataPage, poly.config("other"))
+    tab = page.models
+    tab.find("m")
+    settle(tab, qapp)
+    assert list(menu_of(tab)) == ["Edit config", "Copy config…", "Rename config…", "Disable config", "Delete config…"]
+
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: (" better ", True))
+    menu_of(tab)["Rename config…"].trigger()
+    settle(tab, qapp)
+    assert tab.current_config() == "better" and page.presets.doc.models() == {"better", "other"}
+
+    menu_of(tab)["Disable config"].trigger()
+    settle(tab, qapp)
+    assert tab.current_config() == "better" and tab.pages.currentWidget() is tab.disabled_page
+    assert page.presets.doc.models() == {"other"}  # hidden in the editor
+    assert ["better", "disabled", "", ""] in listed(tab)
+    menu = menu_of(tab)
+    assert [t for t, a in menu.items() if a.isEnabled()] == ["Enable config", "Delete config…"]
+    tab.enable_button.click()
+    settle(tab, qapp)
+    assert page.presets.doc.models() == {"better", "other"} and tab.pages.currentWidget() is tab.config_view
+
+    asked, reply = [], [QMessageBox.No]
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or reply[0])
+    menu_of(tab)["Delete config…"].trigger()
+    settle(tab, qapp)
+    assert "strata-better.json" in asked[0] and "better" in page.presets.doc.models()
+    reply[0] = QMessageBox.Yes
+    menu_of(tab)["Delete config…"].trigger()
+    settle(tab, qapp)
+    assert page.presets.doc.models() == {"other"} and tab.current_config() == ""
+
+
+def test_from_the_editor_to_the_management_view(opened, tmp_path, qapp):
+    ini = tmp_path / "p.ini"
+    a = model(tmp_path / "m" / "a.gguf", "llama")
+    model(tmp_path / "m" / "b.gguf", "llama")
+    ini.write_text(f"version = 1\n\n[a-long]\nmodel = {a}\nctx-size = 8192\n")
+    page = opened(LlamaPage, llama_config(tmp_path / "m", ini))
+    assert not page.presets.find.isEnabled() and page.presets.preview.text() == "Preview full config"
+    assert "interpreted by llama.cpp" in page.presets.preview.toolTip()
+
+    def find(name):
+        page.presets.show_model(name)
+        page.presets.find.click()
+        settle(page.models, qapp)
+        assert page.currentWidget() is page.models
+
+    find("a-long")
+    assert page.models.current_config() == "a-long"
+    find("b")  # no config of its own: the model
+    assert page.models.current_config() == "" and page.models.current_model().tool_name == "b"
+    page.models.find("gone")
+    settle(page.models, qapp)
+    assert "gone has no config here" in page.models.note.text()
+
+
+def test_a_request_leads_to_its_config(qapp, tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+
+    from vram_orchestrator.settings_dialog import SettingsDialog
+    from vram_orchestrator.table_tools import row_menu
+
+    monkeypatch.setattr(ModelManager, "machine", lambda self: CARD)
+    ini = tmp_path / "p.ini"
+    model(tmp_path / "m" / "a.gguf", "llama")
+    ini.write_text("version = 1\n\n[a]\nctx-size = 8192\n")
+    cfg = llama_config(tmp_path / "m", ini)
+    cfg.services.append(ServiceConfig("comfy", "ComfyUI", "comfyui", "true", url="http://127.0.0.1:1"))
+    calls = [{"finished": i, "service": s, "name": s, "model": m, "rate": 1.0, "unit": "tok", "count": 1, "seconds": 1.0}
+             for i, (s, m) in enumerate([("llama", "a"), ("comfy", "sdxl")])]
+    running = {"id": "llama", "name": "llama.cpp", "kind": "llamacpp", "running": True, "loaded": True,
+               "detail": {"loaded": ["a"]}}
+    view = fake_view(config=cfg, service_configs=lambda: cfg.services, status=lambda: {"services": [running], "queue": []},
+                     perf=SimpleNamespace(calls=lambda: calls, context=lambda sid: (1, 2), current_model=lambda sid: "a"))
+    d = SettingsDialog(cfg, view)
+    try:
+        requests = next(d.tabs.widget(i) for i in range(d.tabs.count()) if d.tabs.tabText(i) == "Performance").requests
+        requests.refresh()
+        menus = [row_menu(t, t.topLevelItem(i), 0, requests.actions_for)
+                 for t, i in ((requests.now, 0), (requests.history, 0), (requests.history, 1))]
+        texts = [[a.text() for a in m.actions() if not a.isSeparator()] for m in menus]
+        assert texts[0] == texts[1] == ["Show config in model management", "Copy value", "Copy row as JSON"]
+        assert texts[2] == ["Copy value", "Copy row as JSON"]  # an image model has no config here
+        requests.refresh()  # the rows are new ones by now
+        d.show()
+        menus[1].actions()[0].trigger()
+        settle(d.llama_page.models, qapp)
+        assert d.tabs.currentWidget() is d.llama_page and d.llama_page.currentWidget() is d.llama_page.models
+        assert d.llama_page.models.current_config() == "a"
+        assert requests.history.topLevelItem(0).data(0, Qt.UserRole) == ("llama", "a")
+    finally:
+        d.reject()
+        shiboken6.delete(d)
 
 
 def test_a_pack_is_built_from_the_model_s_page(opened, poly, qapp):

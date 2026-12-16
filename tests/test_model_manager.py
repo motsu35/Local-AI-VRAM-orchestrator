@@ -283,3 +283,131 @@ def test_llama_estimate_of_a_dense_model_that_is_too_large(tmp_path):
     est = manager(llama_config(models, ini), "llama").details("d").estimate
     bad = next(f for f in est.findings if f.level == "bad")
     assert "of its 40 layers would fit" in bad.text and bad.fix.startswith("n-gpu-layers = ")
+
+
+# ----- renaming, deleting, disabling -------------------------------------------------------------------------
+
+
+@pytest.fixture
+def strata_two(poly):
+    """Two profiles for one model; PolyStrata starts with "start"."""
+    weights = model(poly.models / "m" / "Q8_0" / "m-Q8_0.gguf", experts=GiB)
+    pack = poly.pack(poly.models / "m" / "strata" / "packs" / "Q8_0")
+    poly.profile("start", weights, pack)
+    poly.profile("other", weights, pack)
+    return poly, manager(poly.config("start")), str(weights)
+
+
+def test_a_disabled_profile_is_out_of_polystrata_s_sight_and_comes_back(strata_two):
+    poly, m, weights = strata_two
+    before = (poly.root / "strata-other.json").read_text()
+    m.disable_config("other")
+    assert [p.name for p in poly.root.glob("strata-*.json")] == ["strata-start.json"]  # all it looks for
+    (row,) = m.overview("").models
+    assert [(c.name, bool(c.disabled)) for c in row.configs] == [("start", False), ("other", True)]
+    with pytest.raises(StoreError, match="called other already"):  # its name is kept for it
+        m.new_config("", weights, "other", "balanced", "")
+    with pytest.raises(StoreError, match="starts with"):
+        m.disable_config("start")
+    m.enable_config("other")
+    assert (poly.root / "strata-other.json").read_text() == before
+
+
+def test_organizing_updates_a_disabled_profile_too(poly):
+    weights = model(poly.models / "m-Q8_0.gguf", experts=GiB)
+    poly.profile("m", weights, poly.root / "pack")
+    poly.profile("off", weights, poly.root / "pack")
+    m = manager(poly.config("m"))
+    m.disable_config("off")
+    plan = m.organize_plan(str(poly.models))
+    assert set(plan.models[0].configs) == {"m", "off (disabled)"}
+    m.organize(str(poly.models), plan.token, [plan.models[0].key])
+    m.enable_config("off")
+    assert all(c.check.status == "bad" for c in m.overview(str(poly.models)).models[0].configs)  # only the pack is missing
+    assert str(poly.models / "m" / "Q8_0") in (poly.root / "strata-off.json").read_text()
+
+
+def test_renaming_a_profile_takes_its_file_and_copies_along(strata_two):
+    poly, m, _weights = strata_two
+    (poly.root / "strata-other.json.setup-orig").write_text("orig")
+    m.rename_config("other", "better")
+    assert json.loads((poly.root / "strata-better.json").read_text())["model_name"] == "better"
+    assert (poly.root / "strata-better.json.setup-orig").read_text() == "orig"
+    assert not list(poly.root.glob("strata-other*"))
+    said = m.rename_config("start", "begin")  # the service's command names this file
+    assert "still strata-start.json" in said and {c.name for c in m.overview("").models[0].configs} == {"begin", "better"}
+    with pytest.raises(StoreError, match="called Begin already"):
+        m.rename_config("better", "Begin")
+    m.delete_config("better")
+    assert not list(poly.root.glob("strata-better*"))
+    with pytest.raises(StoreError, match="starts with"):
+        m.delete_config("begin")
+
+
+def test_a_loaded_config_is_left_alone(strata_two, monkeypatch):
+    from vram_orchestrator.strata_manager import StrataManager
+
+    _poly, m, _weights = strata_two
+    monkeypatch.setattr(StrataManager, "_loaded", lambda self: {"other"})
+    for call in (m.disable_config, m.delete_config, lambda n: m.rename_config(n, "x")):
+        with pytest.raises(StoreError, match="other is loaded now"):
+            call("other")
+
+
+@pytest.fixture
+def llama_two(tmp_path):
+    models, ini = tmp_path / "m", tmp_path / "p.ini"
+    a = model(models / "a" / "file.gguf", "llama")
+    mmproj(models / "a" / "mmproj.gguf")
+    model(models / "b.gguf", "llama")
+    ini.write_text(f"version = 1\n\n[*]\ntop-k = 1\n\n[a]\n; note\nctx-size = 1\n\n[a-long]\nmodel = {a}\nctx-size = 2\n")
+    return view_stores(SimpleNamespace(config=llama_config(models, ini), adapters={}, procs={})), ini, a
+
+
+def test_disabling_a_llama_config_survives_saves_from_the_editor(llama_two):
+    stores, ini, _a = llama_two
+    m, store = stores.manager("llama"), stores("llama")
+    assert "a-long" in store.installed()  # named by its file, with the router off
+    m.disable_config("a-long")
+    data = store.load()
+    assert set(data["sections"]) == {"*", "a"} and "a-long" not in store.installed()
+    store.write(data["header"], {**data["sections"], "a": "ctx-size = 9"})
+    store.remove("b")
+    assert "BEGIN DISABLED CONFIG BLOCK ----- (a-long, disabled 20" in ini.read_text()
+    m.enable_config("a-long")
+    sections = P.Presets.load(ini).sections
+    assert P.options(sections["a-long"])["ctx-size"] == "2" and sections["a"] == "ctx-size = 9"
+    assert "still offers the model as a" in m.disable_config("a")
+    m.delete_config("a")
+    assert "DISABLED" not in ini.read_text()
+
+
+def test_renaming_a_llama_config_keeps_its_model(llama_two):
+    """The router found it by the section's name; after the rename the section has to say."""
+    stores, ini, a = llama_two
+    m = stores.manager("llama")
+    m.rename_config("a", "a-short")
+    section = P.Presets.load(ini).sections["a-short"]
+    assert section == f"model = {a}\nmmproj = {a.parent / 'mmproj.gguf'}\n; note\nctx-size = 1"
+    assert {c.name for c in m.overview("").models[0].configs} == {"a-short", "a-long"}
+    with pytest.raises(StoreError, match="is what llama-server calls b.gguf"):
+        m.rename_config("a-long", "b")
+
+
+def test_a_rename_keeps_the_history_and_is_no_change_of_its_own(strata_two):
+    poly, _m, _weights = strata_two
+    stores = view_stores(SimpleNamespace(config=poly.config("start"), adapters={}, procs={}))
+    stores.server_stores()["strata"].orch.tracker.sync()
+    path = poly.root / "strata-other.json"
+    path.write_text(path.read_text().replace("32768", "65536"))
+    m = stores.manager("strata")
+    stores.server_stores()["strata"].orch.tracker.sync()
+    m.rename_config("other", "better")
+    versions = m.details("better").versions
+    assert len(versions) == 2 and versions[0].current
+    m.restore("better", versions[1].id)
+    cfg = json.loads((poly.root / "strata-better.json").read_text())
+    assert cfg["model_name"] == "better" and "32768" in cfg["args"]
+    m.delete_config("better")
+    with pytest.raises(StoreError):
+        m.details("better")

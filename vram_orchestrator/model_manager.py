@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -53,6 +54,7 @@ class ConfigRow:
     name: str
     check: Check
     file: str = ""  # its own file, or the one it is a section of
+    disabled: str = ""  # since when it has been out of use (yyyy-mm-dd); "": it is in use
 
 
 @dataclass
@@ -68,6 +70,7 @@ class ModelRow:
     pack: Check | None = None  # Strata's pack (None: the tool has none)
     problem: str = ""  # why its files cannot load as they are
     loaded: bool = False
+    tool_name: str = ""  # what its tool calls it when no config does (llama-server: its file's or folder's name)
 
 
 @dataclass
@@ -132,9 +135,11 @@ class ModelManager:
     REMOTE = {
         "overview": 60.0, "details": 30.0, "organize_plan": 60.0, "organize": 120.0, "new_config_options": 30.0,
         "new_config": 30.0, "compare": CALL_TIMEOUT, "restore": 30.0, "delete_version": CALL_TIMEOUT,
-        "clear_history": CALL_TIMEOUT,
+        "clear_history": CALL_TIMEOUT, "rename_config": 30.0, "delete_question": CALL_TIMEOUT, "delete_config": 30.0,
+        "disable_config": 30.0, "enable_config": 30.0,
     }
-    CHANGES = frozenset({"organize", "new_config", "restore"})  # ... and those that change configs (control.py)
+    CHANGES = frozenset({"organize", "new_config", "restore", "rename_config", "delete_config", "disable_config",
+                         "enable_config"})  # ... and those that change configs (control.py)
 
     def __init__(self, store: Store, history: ConfigHistory):
         self.store = store
@@ -152,8 +157,16 @@ class ModelManager:
         raise NotImplementedError
 
     def weights_of(self) -> dict[str, list[Path]]:
-        """Each config -> the weights files it loads."""
+        """Each config in use -> the weights files it loads."""
         raise NotImplementedError
+
+    def disabled(self) -> dict[str, tuple[str, list[Path]]]:
+        """Each config out of use -> (since when, the weights files it would load)."""
+        raise NotImplementedError
+
+    def tool_name(self, model: FoundModel) -> str:
+        """ModelRow.tool_name"""
+        return ""
 
     def config_row(self, name: str) -> ConfigRow:
         """The config, and whether it can work."""
@@ -179,6 +192,30 @@ class ModelManager:
 
     def make_config(self, model: FoundModel, name: str, template: str, source: str) -> None:
         """Write a new config from a template, or else from the config `source`."""
+        raise NotImplementedError
+
+    # Each of these changes the tool's files, has the running tool follow, and returns what else there is
+    # to say. The config exists, and is not loaded.
+
+    def rename(self, name: str, new: str) -> str:
+        raise NotImplementedError
+
+    def renamed(self, text: str, name: str, new: str) -> str:
+        """A version's text under the config's new name."""
+        return text
+
+    def delete(self, name: str) -> str:
+        """Delete a config, in use or disabled."""
+        raise NotImplementedError
+
+    def what_goes(self, name: str) -> str:
+        """What deleting a config deletes."""
+        raise NotImplementedError
+
+    def disable(self, name: str) -> str:
+        raise NotImplementedError
+
+    def enable(self, name: str) -> str:
         raise NotImplementedError
 
     def put_back(self, name: str, version: Version) -> str:
@@ -229,12 +266,16 @@ class ModelManager:
         except StoreError as e:
             return Overview(str(self._folder(folder) or ""), problem=str(e))
         weights, loaded = self.weights_of(), self._loaded()
+        unused = self.disabled()
+        off = {name: files for name, (_since, files) in unused.items()}
         out, used = Overview(str(found.base)), set()
         for m in found.models:
-            names = self._configs_of(m, weights)
-            used |= set(names)
+            names, resting = self._configs_of(m, weights), self._configs_of(m, off)
+            used |= {*names, *resting}
             rows = [self.config_row(n) for n in names]
-            if not rows:
+            if not rows and resting:
+                check = Check(Status.WARN, "its configs are all disabled")
+            elif not rows:
                 check = self.no_config(m)
             elif bad := [r for r in rows if r.check.status in (Status.WARN, Status.BAD)]:
                 check = Check(Status.WARN, f"{len(bad)} of {len(rows)} configs need a look: {bad[0].check.text}"
@@ -243,10 +284,17 @@ class ModelManager:
                 check = Check(Status.OK, "1 config" if len(rows) == 1 else f"{len(rows)} configs")
             relative = m.path.parent.relative_to(found.base)
             out.models.append(ModelRow(str(m.path), m.name, m.quant, m.arch, m.size,
-                                       "" if relative == Path(".") else str(relative), check, rows,
-                                       self.pack_check(m, names), m.problem, bool(loaded & set(names))))
+                                       "" if relative == Path(".") else str(relative), check,
+                                       rows + [self._disabled_row(n, unused[n][0]) for n in resting],
+                                       self.pack_check(m, names + resting), m.problem, bool(loaded & set(names)),
+                                       self.tool_name(m)))
         out.others = [self.config_row(n) for n in weights if n not in used]
+        out.others += [self._disabled_row(n, since) for n, (since, _files) in unused.items() if n not in used]
         return out
+
+    @staticmethod
+    def _disabled_row(name: str, since: str) -> ConfigRow:
+        return ConfigRow(name, Check(Status.NONE, f"disabled since {since}: its tool does not see it"), disabled=since)
 
     # ----- putting the folder in order -----------------------------------------------------------------
 
@@ -294,7 +342,7 @@ class ModelManager:
         try:
             for old, new in renames.items():
                 self.history.rename(self.KIND, old, new)
-            for name in self.weights_of():
+            for name in (*self.weights_of(), *self.disabled()):
                 self.history.rewrite(self.KIND, name, lambda text: self.rewritten(text, paths),
                                      lambda value: paths.new(value) or value)
         except OSError as e:
@@ -338,9 +386,18 @@ class ModelManager:
 
     # ----- new configs --------------------------------------------------------------------------------
 
+    def _taken(self) -> set[str]:
+        """The names configs have, in lower case. A disabled one keeps its name, to be enabled again."""
+        return {n.lower() for n in (*self.weights_of(), *self.disabled())}
+
+    def check_name(self, name: str, model: Path | None) -> None:
+        """Refuse a name a config for the weights at `model` cannot have."""
+        if not name or any(c in name for c in "[]/\\\n\r") or name == "*" or BENCH_TAG in name:
+            raise StoreError("Give the config a name, without [ ] / or \\.")
+
     def free_name(self, wanted: str) -> str:
         """`wanted`, or with a number when a config has that name."""
-        taken = {n.lower() for n in self.weights_of()}
+        taken = self._taken()
         name, n = wanted, 2
         while name.lower() in taken:
             name, n = f"{wanted}-{n}", n + 1
@@ -363,13 +420,76 @@ class ModelManager:
         """Make a config called `name` for the model at `key`, from the template `template` or else from
         the config `source`. Returns what to tell the user."""
         self.store.load()
-        name = name.strip()
-        if not name or any(c in name for c in "[]/\\\n\r") or name == "*" or BENCH_TAG in name:
-            raise StoreError("Give the config a name, without [ ] / or \\.")
-        if name.lower() in {n.lower() for n in self.weights_of()}:
+        name, model = name.strip(), self._model(folder, key)
+        self.check_name(name, model.path)
+        if name.lower() in self._taken():
             raise StoreError(f"There is a config called {name} already.")
-        self.make_config(self._model(folder, key), name, template, source)
+        self.make_config(model, name, template, source)
         return f"{name} was created."
+
+    # ----- renaming, deleting, disabling -----------------------------------------------------------------
+
+    def _change(self, name: str, change: Callable[[], str], done: str) -> str:
+        """Make one of these changes to a config, unless something is using it. Returns what to tell."""
+        self.store.load()
+        if name not in self.weights_of() and name not in self.disabled():
+            raise StoreError(f"There is no config {name} any more. Refresh the list.")
+        if name in self._loaded():
+            raise StoreError(f"{name} is loaded now. Unload it first (tray menu).")
+        if why := self.occupied():
+            raise StoreError(f"{why}; try again once it has finished.")
+        with self.history.hold():  # nothing is noted between the change and what it means for the history
+            try:
+                extra = change()
+            except OSError as e:
+                raise StoreError(f"The config could not be changed:\n{e}") from None
+        return " ".join(x for x in (done, extra) if x)
+
+    def rename_config(self, name: str, new: str) -> str:
+        new = new.strip()
+
+        def change() -> str:
+            self._known(name)
+            self.check_name(new, next(iter(self.weights_of()[name]), None))
+            if new.lower() in self._taken() - {name.lower()} or new == name:
+                raise StoreError(f"There is a config called {new} already.")
+            extra = self.rename(name, new)
+            self.history.forget(self.KIND, new)  # of a config of that name that is gone
+            self.history.rename(self.KIND, name, new)
+            self.history.rewrite(self.KIND, new, lambda text: self.renamed(text, name, new),
+                                 lambda value: new if value == name else value)
+            return extra
+
+        return self._change(name, change, f"{name} is called {new} now. Requests have to name it so.")
+
+    def delete_question(self, name: str) -> str:
+        self.store.load()
+        return self.what_goes(name)
+
+    def delete_config(self, name: str) -> str:
+        def change() -> str:
+            extra = self.delete(name)
+            self.history.forget(self.KIND, name)
+            return extra
+
+        return self._change(name, change, f"{name} was deleted.")
+
+    def disable_config(self, name: str) -> str:
+        def change() -> str:
+            self._known(name)
+            if name in self.disabled():
+                raise StoreError(f"There is a disabled config called {name} already. Enable or delete that one first.")
+            return self.disable(name)
+
+        return self._change(name, change, f"{name} is disabled.")
+
+    def enable_config(self, name: str) -> str:
+        def change() -> str:
+            if name.lower() in {n.lower() for n in self.weights_of()}:
+                raise StoreError(f"There is a config called {name} in use already. Rename that one first.")
+            return self.enable(name)
+
+        return self._change(name, change, f"{name} is in use again.")
 
     # ----- a config's history ---------------------------------------------------------------------------
 

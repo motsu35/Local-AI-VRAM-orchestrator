@@ -22,8 +22,8 @@ llama.cpp:
 - Keys are llama-server's options without the dashes (`ctx-size = 65536`). Every name its preset
   loader takes counts as valid: long and short option names, negations (`no-…`), `LLAMA_ARG_*`
   names and the preset-only keys (`load-on-startup`, `stop-timeout`, `dedup-cache-models`).
-- Models are found in `--models-dir` by file name only (nothing is opened), plus what the running
-  router can load from disk: a section that names its file with `model = …`, and cached downloads.
+- Models are found in `--models-dir` by file name only (nothing is opened), plus the sections that
+  name a file that exists with `model = …`, and the cached downloads of a running router.
   The router lists every preset section, even one whose file was deleted; such a section shows as
   "(not installed)".
 - Saving makes a running llama-server re-read the file (`GET /models?reload=1`); a loaded model

@@ -24,6 +24,7 @@ from .background import background
 from .config import ServiceConfig, ServiceKind
 from .config_history import Snapshot
 from .control import CALL_TIMEOUT, RpcError
+from .estimate_llama import normal
 
 log = logging.getLogger(__name__)
 
@@ -166,10 +167,12 @@ class LlamaStore(Store):
         return self.orch.adapters.get(self.svc.id)
 
     def installed(self) -> list[str]:
-        """Models in --models-dir, plus what the running router can load from disk (models a
-        preset section points at with model = ..., and cached downloads). Not every name the
-        router lists: it lists each preset section, even one whose model file was deleted."""
+        """Models in --models-dir, the sections that name a file that exists (model = ...), and what
+        the running router can load from disk (cached downloads). Not every name the router lists: it
+        lists each preset section, even one whose model file was deleted."""
         installed = set(P.model_names(P.models_dir(self.svc)))
+        installed |= {name for name, body in P.Presets.load(self.path).sections.items()
+                      if name != P.DEFAULTS and (path := self.file_in(body)) is not None and path.is_file()}
         adapter = self._adapter()
         try:
             if adapter is not None and hasattr(adapter, "models_on_disk"):
@@ -177,6 +180,14 @@ class LlamaStore(Store):
         except Exception:  # noqa: BLE001 - the list from disk is enough
             log.debug("llama.cpp model list unavailable", exc_info=True)
         return sorted(n for n in installed if not n.endswith(B.BENCH_TAG))
+
+    def file_in(self, body: str) -> Path | None:
+        """The model file a section names itself (model = ..., m = ...); None: the router finds it by the
+        section's name."""
+        value = normal(P.options(body)).get("model")
+        if not value:
+            return None
+        return self.svc.resolve_path(value) if self.svc is not None else Path(os.path.expanduser(value))
 
     def model_files(self, name: str, own: str) -> list[str]:
         """The model as its preset names it (model / m), else as --models-dir holds it, else as the
@@ -198,7 +209,8 @@ class LlamaStore(Store):
     def write(self, header: str, sections: dict[str, str]) -> str | None:
         try:
             with B.PRESETS_LOCK:
-                P.Presets(header, dict(sections)).save(self.path)
+                disabled = P.Presets.load(self.path).disabled  # the editors do not show them
+                P.Presets(header, dict(sections), disabled).save(self.path)
         except OSError as e:
             raise StoreError(f"Could not write {self.path}:\n{e}") from None
         self.reload()
@@ -213,7 +225,7 @@ class LlamaStore(Store):
                     raise StoreError(f"Could not write {self.path}:\n{e}") from None
                 self.reload()
         on_disk.sections.setdefault(P.DEFAULTS, "")
-        return on_disk.dumps()
+        return P.Presets(on_disk.header, on_disk.sections).dumps()  # as the editors know it
 
     def remove_question(self, name: str) -> str:
         return f"Remove the settings for <b>{html.escape(name)}</b> from<br>{html.escape(str(self.path))}?"
@@ -295,6 +307,10 @@ class StrataStore(Store):
         """model name -> its profile files, as of the last load()."""
         return self._profiles
 
+    def disabled(self) -> dict[str, Path]:
+        """The profiles taken out of use: model name -> file."""
+        return S.disabled(self.directory)
+
     def snapshots(self) -> dict[str, Snapshot]:
         out = {}
         for name, paths in self._profiles.items():
@@ -363,14 +379,22 @@ class StrataStore(Store):
         self.orch.restart_when_idle(self.svc.id, f"the settings of {current['id']} changed")
         return f"PolyStrata restarts (once idle) to use the new settings of {current['id']}."
 
-    def remove(self, name: str) -> str | None:
-        paths = self._profiles.get(name, [])
+    def starts_with(self, path: Path) -> bool:
+        """PolyStrata's service names this profile in its command (--config)."""
         start = S.config_profile(self.svc)
-        if start is not None and any(p.resolve() == start.resolve() for p in paths):
+        return start is not None and path.resolve() == start.resolve()
+
+    def not_the_start(self, paths: list[Path]) -> None:
+        """Refuse to take away the profile PolyStrata starts with."""
+        if start := next((p for p in paths if self.starts_with(p)), None):
             raise StoreError(
                 f"{start.name} is the profile PolyStrata starts with (--config in the PolyStrata service).\n"
                 "Point the service at another profile first."
             )
+
+    def remove(self, name: str) -> str | None:
+        paths = self._profiles.get(name, [])
+        self.not_the_start(paths)
         try:
             for path in paths:
                 S.remove_profile(path)

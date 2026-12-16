@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from .estimate_strata import RAM_KEPT_FREE, estimate, is_poly, last_load
 from .memory_report import read_files, strata_log
 from .model_folder import STRATA_EXTRAS, Found, FoundModel, is_quant
 from .model_manager import Check, ConfigRow, ModelManager, Status, Template
-from .organize import PathMap, StrataLayout
+from .organize import PathMap, StrataLayout, Undo
 from .presets import DEFAULTS, map_values
 from .presets_store import PresetsKind, StoreError
 from .strata_packs import PackError, PackJob
@@ -32,6 +33,11 @@ log = logging.getLogger(__name__)
 _WRITTEN_BY_ENGINE = {"--expert-profile-save"}
 
 
+def _put_back(undo: Undo) -> None:
+    for problem in undo.back():
+        log.error("Not put back: %s", problem)
+
+
 class StrataManager(ModelManager):
     KIND = PresetsKind.STRATA
     LAYOUT = StrataLayout()
@@ -41,10 +47,12 @@ class StrataManager(ModelManager):
     # ----- the profiles -------------------------------------------------------------------------
 
     def _path(self, name: str) -> Path:
-        paths = self.store.profiles.get(name)
-        if not paths:
+        """The profile's file, in use or disabled."""
+        if paths := self.store.profiles.get(name):
+            return paths[0]
+        if (path := self.store.disabled().get(name)) is None:
             raise StoreError(f"There is no profile {name} any more. Refresh the list.")
-        return paths[0]
+        return path
 
     def _read(self, name: str) -> dict:
         cfg = S.read(self._path(name))
@@ -53,8 +61,16 @@ class StrataManager(ModelManager):
         return cfg
 
     def weights_of(self) -> dict[str, list[Path]]:
-        return {name: [f for p in paths for f in S.model_files(p) if f.suffix in (".gguf", ".strata")]
-                for name, paths in self.store.profiles.items()}
+        return {name: [f for p in paths for f in self._weights(p)] for name, paths in self.store.profiles.items()}
+
+    @staticmethod
+    def _weights(path: Path) -> list[Path]:
+        return [f for f in S.model_files(path) if f.suffix in (".gguf", ".strata")]
+
+    def disabled(self) -> dict[str, tuple[str, list[Path]]]:
+        # Taking a profile out of use renames its file, which is the last change to its inode.
+        return {name: (time.strftime("%Y-%m-%d", time.localtime(path.stat().st_ctime)), self._weights(path))
+                for name, path in self.store.disabled().items()}
 
     def default_folder(self) -> Path | None:
         """The folder most of the profiles' models are in. It is searched, so it is only taken to be above a
@@ -113,7 +129,9 @@ class StrataManager(ModelManager):
     # ----- organize.Configs ----------------------------------------------------------------------
 
     def _profiles(self):
-        for name, paths in self.store.profiles.items():
+        """Every profile, the disabled ones too: they are to work once they are enabled again."""
+        disabled = {f"{name} (disabled)": [path] for name, path in self.store.disabled().items()}
+        for name, paths in (*self.store.profiles.items(), *disabled.items()):
             for path in paths:
                 if (cfg := S.read(path)) is not None:
                     yield name, path, cfg, Path(os.path.expanduser(str(cfg.get("cwd") or path.parent)))
@@ -176,8 +194,13 @@ class StrataManager(ModelManager):
             return None
         return Path(os.path.normpath(Path(str(cfg.get("cwd") or self._path(name).parent)) / os.path.expanduser(pack)))
 
+    def _all_configs_of(self, model: FoundModel) -> list[str]:
+        """The model's configs, those in use first."""
+        return self._configs_of(model, self.weights_of()) + self._configs_of(
+            model, {name: files for name, (_since, files) in self.disabled().items()})
+
     def pack_of(self, model: FoundModel) -> Path | None:
-        configs = self._configs_of(model, self.weights_of())
+        configs = self._all_configs_of(model)
         pack = next((p for n in configs if (p := self._configured_pack(n)) is not None), None)
         return pack if pack is not None and pack.is_dir() else None
 
@@ -217,7 +240,7 @@ class StrataManager(ModelManager):
             raise StoreError("A model in Strata's own format gets its tokenizer from PolyStrata's setup.")
         if model.problem:
             raise StoreError(f"{model.name}: {model.problem}.")
-        configs = self._configs_of(model, self.weights_of())
+        configs = self._all_configs_of(model)
         if self._loaded() & set(configs):
             raise StoreError(f"{model.name} is loaded, so its pack is in use. Unload it first (tray menu).")
         pack = self._pack_folder(model, configs)
@@ -293,7 +316,7 @@ class StrataManager(ModelManager):
 
     def _target(self, model: FoundModel) -> Target:
         head = (model.home or model.path.parent) / STRATA_EXTRAS / "rt"
-        configs = self._configs_of(model, self.weights_of())
+        configs = self._all_configs_of(model)
         return Target(model.path, model.arch, self._native(model), self._pack_folder(model, configs),
                       model.vision[0] if model.vision else None, model.drafts[0] if model.drafts else None,
                       head if (head / "dense.bin").is_file() else None)
@@ -325,8 +348,6 @@ class StrataManager(ModelManager):
         folder = self.store.directory
         if folder is None:
             raise StoreError("The PolyStrata service does not say where its profiles are (--config in its command).")
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", name):
-            raise StoreError("A profile's name is also its file's: use letters, digits, '.', '_', '+' and '-'.")
         path = folder / f"strata-{name}.json"
         if path.exists():
             raise StoreError(f"{path} exists already.")
@@ -350,9 +371,86 @@ class StrataManager(ModelManager):
             raise StoreError(str(e)) from None
         try:
             S.write(path, cfg)
-            S.apply(S.load(self.store.path).sections[DEFAULTS], folder)  # what it does not set itself
+            self._apply_defaults()
         except OSError as e:
             raise StoreError(f"The profile could not be written:\n{e}") from None
+
+    def _apply_defaults(self) -> None:
+        """The defaults go into the profiles that do not set them, as when PolyStrata starts."""
+        S.apply(S.load(self.store.path).sections[DEFAULTS], self.store.directory)
+
+    # ----- renaming, deleting, disabling ---------------------------------------------------------------
+
+    def check_name(self, name: str, model: Path | None) -> None:
+        super().check_name(name, model)
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", name):
+            raise StoreError("A profile's name is also its file's: use letters, digits, '.', '_', '+' and '-'.")
+
+    def rename(self, name: str, new: str) -> str:
+        """The profile's name, and its file's with the copies beside it. The one the service starts with
+        keeps its file: the service's command names it."""
+        path, cfg = self._path(name), self._read(name)
+        starts = self.store.starts_with(path)
+        target = path if starts else path.with_name(f"strata-{new}.json")
+        if str(cfg.get("display_name") or "").lower() == name.lower():
+            cfg["display_name"] = new
+        cfg["model_name"] = new
+        undo = Undo()
+        try:
+            if target != path:
+                for p in S.profile_files(path):
+                    undo.rename(p, p.with_name(p.name.replace(path.name, target.name, 1)))
+                log_file = path.with_suffix(".log")
+                if cfg.get("log") == str(log_file):
+                    cfg["log"] = str(target.with_suffix(".log"))
+                    if log_file.is_file():
+                        undo.rename(log_file, target.with_suffix(".log"))
+            S.write(target, cfg)
+        except OSError:
+            _put_back(undo)
+            raise
+        if target != path:
+            S.move_applied(path, target)
+        note = self.store.apply_to_running([path.name, target.name])
+        kept = f"Its file is still {path.name}, which the PolyStrata service starts with." if starts else ""
+        return " ".join(x for x in (kept, note) if x)
+
+    def renamed(self, text: str, name: str, new: str) -> str:
+        cfg = json.loads(text)
+        for key in ("model_name", "display_name"):
+            if str(cfg.get(key) or "").lower() == name.lower():
+                cfg[key] = new
+        return S.dumps(cfg)
+
+    def what_goes(self, name: str) -> str:
+        paths = self.store.profiles.get(name) or [self._path(name)]
+        return "\n".join(str(p) for path in paths for p in S.profile_files(path))
+
+    def delete(self, name: str) -> str:
+        if name not in self.store.profiles:
+            S.remove_profile(self._path(name))
+            return ""
+        files = [p.name for p in self.store.profiles[name]]
+        self.store.remove(name)
+        return self.store.apply_to_running(files) or ""
+
+    def disable(self, name: str) -> str:
+        paths = self.store.profiles[name]
+        self.store.not_the_start(paths)
+        undo = Undo()
+        try:
+            for p in paths:
+                undo.rename(p, p.with_name(p.name + S.DISABLED))
+        except OSError:
+            _put_back(undo)
+            raise
+        return self.store.apply_to_running([p.name for p in paths]) or ""
+
+    def enable(self, name: str) -> str:
+        path = self._path(name)
+        Undo().rename(path, S.enabled_path(path))
+        self._apply_defaults()
+        return ""
 
     def put_back(self, name: str, version: Version) -> str:
         try:

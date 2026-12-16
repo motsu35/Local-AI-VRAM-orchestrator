@@ -21,7 +21,33 @@ Each model has its configs indented under it. The dots say (hover for the detail
 | ! amber | one of its configs needs a look; for llama.cpp also: no config of its own, it runs on the defaults | |
 | ✕ red | Strata: no profile points at it, so PolyStrata does not offer it. llama.cpp: the router does not find it | there is no pack, or it is not complete |
 
-Configs whose model is not in the folder are listed at the end.
+Configs whose model is not in the folder are listed at the end, and disabled ones are gray.
+
+**Find in management view** in the Presets tab, and **Show config in model management** in the
+right-click menu of a request under **Performance → Requests** (running or finished), lead here.
+
+### A config's menu
+
+Right click a config:
+
+| Action | What it does |
+|---|---|
+| Edit config | Opens it in the Presets tab |
+| Copy config… | Another config for the same model, starting from this one |
+| Rename config… | Its name in its tool; requests have to use the new one. For Strata the profile's file is renamed too, except the one the PolyStrata service starts with. A llama.cpp section that had its model's name gets a `model = …` line, so it still finds it. The history comes along |
+| Disable config | Takes it out of use without losing anything: its tool and the Presets tab do not see it until you enable it again. A Strata profile's file becomes `strata-<name>.json.disabled`; a llama.cpp section becomes a block of comments at the end of the presets file. Its paths still follow when the folder is organized |
+| Delete config… | Deletes it and its history; the model's files stay |
+
+A loaded config has to be unloaded first. llama-server lists every model in its folder, so one whose
+config is disabled, renamed or deleted is still offered, on the defaults.
+
+```ini
+; ----- BEGIN DISABLED CONFIG BLOCK ----- (Qwen3-30B-A3B-Q4_K_M, disabled 2026-12-16)
+; ctx-size = 65536
+; ; a comment of its own
+; temp = 0.7
+; ----- END DISABLED CONFIG BLOCK -----
+```
 
 ## Organize model folder
 
@@ -55,7 +81,7 @@ and the expert profile the engine learned is kept.
 ## New configs
 
 A model can have several configs, such as a short context with more experts in VRAM and a long one
-with fewer. **New config…** (or **Copy config…** on a config) makes one:
+with fewer. **New config…** (or **Copy config…** in a config's menu) makes one:
 
 - **From a template**, sized to your card, RAM and cores, with only the flags the engine has.
 - **As a copy** of any config, of this model or another: the settings stay, and every path that

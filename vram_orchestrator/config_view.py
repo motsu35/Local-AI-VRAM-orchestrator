@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from . import status_dots
 from .estimate import Estimate
+from .form_tools import rich_label
 from .model_dialogs import change_text
 from .model_manager import ConfigDetails, VersionRow
 from .perf import TOK, format_speed
@@ -50,9 +51,7 @@ class EstimateView(QScrollArea):
 
     def show_text(self, text: str) -> None:
         body = QWidget()
-        label = QLabel(html.escape(text))
-        label.setWordWrap(True)
-        QVBoxLayout(body).addWidget(label, 0, Qt.AlignTop)
+        QVBoxLayout(body).addWidget(rich_label(html.escape(text)), 0, Qt.AlignTop)
         self._put(body)
 
     def _put(self, body: QWidget) -> None:
@@ -70,7 +69,7 @@ class EstimateView(QScrollArea):
         for row, f in enumerate(est.figures):
             note = f' <span style="color:{self.palette().placeholderText().color().name()}">({html.escape(f.note)})</span>' \
                 if f.note else ""
-            grid.addWidget(QLabel(html.escape(f.label)), row, 0, Qt.AlignTop)
+            grid.addWidget(QLabel(f.label), row, 0, Qt.AlignTop)
             grid.addWidget(self._text(f"<b>{html.escape(f.value)}</b>{note}"), row, 1)
         column.addLayout(grid)
         grid = QGridLayout()
@@ -96,8 +95,7 @@ class EstimateView(QScrollArea):
 
     @staticmethod
     def _text(text: str) -> QLabel:
-        label = QLabel(text)
-        label.setWordWrap(True)
+        label = rich_label(text)
         label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         return label
 
@@ -202,7 +200,6 @@ class HistoryView(QWidget):
 
 class ConfigView(QWidget):
     edit = Signal()  # open it in the Presets tab
-    copy = Signal()  # a new config from it
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -211,12 +208,8 @@ class ConfigView(QWidget):
         self.edit_button = QPushButton("Edit config")
         self.edit_button.setToolTip("Open this config in the Presets tab.")
         self.edit_button.clicked.connect(self.edit)
-        self.copy_button = QPushButton("Copy config…")
-        self.copy_button.setToolTip("Make another config for the same model, starting from this one.")
-        self.copy_button.clicked.connect(self.copy)
         top = QHBoxLayout()
         top.addWidget(self.title, 1)
-        top.addWidget(self.copy_button)
         top.addWidget(self.edit_button)
 
         self.estimate = EstimateView()
@@ -245,8 +238,7 @@ class ConfigView(QWidget):
     def failed(self, error: str) -> None:
         self.estimate.show_text(error)
 
-    def show_details(self, details: ConfigDetails, tracked: bool, per_unit: bool, has_model: bool) -> None:
+    def show_details(self, details: ConfigDetails, tracked: bool, per_unit: bool) -> None:
         self.title.setToolTip(details.config.file)
-        self.copy_button.setEnabled(has_model)
         self.estimate.show_estimate(details.estimate)
         self.history.show_versions(details.versions, tracked, per_unit)

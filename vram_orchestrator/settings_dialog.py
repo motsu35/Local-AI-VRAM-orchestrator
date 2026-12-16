@@ -69,7 +69,9 @@ class SettingsDialog(QDialog):
         tabs.currentChanged.connect(self._tab_shown)
         if orch is not None:
             tabs.addTab(GpuProcessesTab(orch), "GPU processes")
-            tabs.addTab(PerformanceTab(orch, self.general.speed_seconds.isChecked), "Performance")
+            performance = PerformanceTab(orch, self.general.speed_seconds.isChecked)
+            performance.show_config.connect(self.show_config)
+            tabs.addTab(performance, "Performance")
             self.logs_tab = LogsTab(orch)
             tabs.addTab(self.logs_tab, "Logs")
         self.tabs = tabs
@@ -159,6 +161,13 @@ class SettingsDialog(QDialog):
         self.tabs.setCurrentWidget(self.logs_tab)
         if sid:
             self.logs_tab.select_source(sid)
+
+    def show_config(self, sid: str, model: str) -> None:
+        """Open model management on the config of `model`, which the service `sid` ran."""
+        name = next((n for n in PRESETS_LABELS if (p := getattr(self, n)) is not None and p.serves(sid)), None)
+        if name is not None:
+            self.tabs.setCurrentWidget(getattr(self, name))
+            getattr(self, name).show_config(model)  # a page that was out of date has been filled again
 
     def _benchmarking(self) -> list:
         return [t for t in (self.llama_page, self.strata_page) if t is not None and t.benchmark_running()]

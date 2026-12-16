@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import logging
 import os
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import gguf
@@ -13,7 +15,7 @@ from . import presets as P
 from .benchmark import PRESETS_LOCK
 from .config_history import Version
 from .estimate import Estimate, Finding, Level, Machine, Weights, trained_context, whole
-from .estimate_llama import estimate, normal
+from .estimate_llama import estimate, long_name, normal
 from .gguf import MiB
 from .memory_report import read_files
 from .model_folder import FoundModel
@@ -34,6 +36,14 @@ TEMPLATES = (
 )
 
 
+def _file_lines(files: list[Path]) -> list[str]:
+    """The lines that name a model's files: its weights first, then a vision projector and a draft."""
+    out = {"model": files[0]}
+    for p in files[1:]:
+        out.setdefault("mmproj" if "mmproj" in p.name else "model-draft", p)
+    return [f"{k} = {p}" for k, p in out.items()]
+
+
 class LlamaManager(ModelManager):
     KIND = PresetsKind.LLAMA
     LAYOUT = LlamaLayout()
@@ -44,6 +54,12 @@ class LlamaManager(ModelManager):
     def _sections(self) -> dict[str, str]:
         return {n: b for n, b in self._presets().sections.items() if n != P.DEFAULTS}
 
+    def disabled(self) -> dict[str, tuple[str, list[Path]]]:
+        return {name: (d.since, self._weights(name, d.body)) for name, d in self._presets().disabled.items()}
+
+    def tool_name(self, model: FoundModel) -> str:
+        return self._router_name(model)
+
     def _named(self, value: str) -> Path:
         return self.svc.resolve_path(value) if self.svc is not None else Path(os.path.expanduser(value))
 
@@ -53,9 +69,7 @@ class LlamaManager(ModelManager):
 
     def _weights(self, name: str, body: str) -> list[Path]:
         """The file a section loads: the one it names, else the one the router finds by its name."""
-        if given := normal(P.options(body)).get("model"):
-            return [self._named(given)]
-        found = self._router_file(name)
+        found = self.store.file_in(body) or self._router_file(name)
         return [found] if found is not None else []
 
     def weights_of(self) -> dict[str, list[Path]]:
@@ -98,17 +112,25 @@ class LlamaManager(ModelManager):
             _new, changed = P.map_values(body, self._new_path(paths))
             if changed:
                 out["defaults ([*])" if name == P.DEFAULTS else name] = changed
+        for name, d in self._presets().disabled.items():
+            _new, changed = P.map_values(d.body, self._new_path(paths))
+            if changed:
+                out[f"{name} (disabled)"] = changed
         return out
 
     def rewrite(self, paths: PathMap, renames: dict[str, str]) -> None:
         with PRESETS_LOCK:
             presets = self._presets()
-            new = {}
+            sections, disabled = {}, {}
             for name, body in presets.sections.items():
                 target = renames.get(name, name)
-                new[target if target not in presets.sections else name] = P.map_values(body, self._new_path(paths))[0]
-            if new != presets.sections:
-                P.Presets(presets.header, new).save(self.store.path)
+                sections[target if target not in presets.sections else name] = P.map_values(body, self._new_path(paths))[0]
+            for name, d in presets.disabled.items():
+                target = renames.get(name, name)
+                disabled[target if target not in presets.disabled else name] = P.Disabled(
+                    P.map_values(d.body, self._new_path(paths))[0], d.since)
+            if (sections, disabled) != (presets.sections, presets.disabled):
+                P.Presets(presets.header, sections, disabled).save(self.store.path)
 
     def files(self) -> list[Path]:
         return [self.store.path]
@@ -119,9 +141,9 @@ class LlamaManager(ModelManager):
     # ----- estimates ------------------------------------------------------------------------------------
 
     def _effective(self, name: str) -> dict[str, str]:
-        presets = self._presets()
-        body = presets.sections.get(name, "")
-        return {**P.inherited(presets.sections.get(P.DEFAULTS, ""), body), **P.options(body)}
+        """Its options by their long names, the defaults it inherits included."""
+        sections = self._presets().sections
+        return {**normal(P.options(sections.get(P.DEFAULTS, ""))), **normal(P.options(sections.get(name, "")))}
 
     def _margin(self) -> int:
         return self.orch.config.general.safety_margin_mb * MiB if self.orch is not None else 0
@@ -180,20 +202,69 @@ class LlamaManager(ModelManager):
             lines = [ln for ln in self._sections()[source].splitlines()
                      if P.line_key(ln) is None or next(iter(normal({P.line_key(ln): ""}))) not in FILE_KEYS]
         if self._router_name(model) != name:  # the router finds no model by this name: say which it is
-            files = [("model", model.path)] + [("mmproj", p) for p in model.vision[:1]]
-            files += [("model-draft", p) for p in model.drafts[:1]]
-            lines = [f"{k} = {p}" for k, p in files] + lines
+            lines = _file_lines([model.path, *model.vision[:1], *model.drafts[:1]]) + lines
         self._write(name, "\n".join(lines))
 
     def _write(self, name: str, body: str) -> None:
+        with self._changing() as presets:
+            presets.sections[name] = body
+
+    @contextmanager
+    def _changing(self):
+        """The presets as they are on disk, to change: they are saved at the end, and llama-server reads them."""
         try:
             with PRESETS_LOCK:
                 presets = self._presets()
-                presets.sections[name] = body
+                yield presets
                 presets.save(self.store.path)
         except OSError as e:
             raise StoreError(f"Could not write {self.store.path}:\n{e}") from None
         self.store.reload()
+
+    # ----- renaming, deleting, disabling -----------------------------------------------------------------
+
+    def check_name(self, name: str, model: Path | None) -> None:
+        """A section named as a model in --models-dir is that model's: not a name for another's config."""
+        super().check_name(name, model)
+        own = self._router_file(name)
+        if own is not None and own != model:
+            raise StoreError(f"{name} is what llama-server calls {own.name}; a config for another model cannot have that "
+                             "name.")
+
+    def rename(self, name: str, new: str) -> str:
+        with self._changing() as presets:
+            body = presets.sections[name]
+            if self.store.file_in(body) is None and (files := P.model_files(P.models_dir(self.svc), name)):
+                # The router found the model by the section's name, which it is losing: say which it is.
+                body = "\n".join([*_file_lines(files), body])
+            presets.sections = {new if n == name else n: body if n == name else b for n, b in presets.sections.items()}
+        return self._still_listed(name)
+
+    def _still_listed(self, name: str) -> str:
+        """llama-server lists every model in its folder, with or without a config."""
+        if self._router_file(name) is None:
+            return ""
+        return f"llama-server still offers the model as {name}, on the defaults: it lists everything in its models folder."
+
+    def what_goes(self, name: str) -> str:
+        return f"[{name}] in {self.store.path}"
+
+    def delete(self, name: str) -> str:
+        with self._changing() as presets:
+            if presets.sections.pop(name, None) is None:
+                presets.disabled.pop(name, None)
+                return ""
+        return self._still_listed(name)
+
+    def disable(self, name: str) -> str:
+        with self._changing() as presets:
+            presets.disabled[name] = P.Disabled(presets.sections.pop(name), time.strftime("%Y-%m-%d"))
+        return self._still_listed(name)
+
+    def enable(self, name: str) -> str:
+        with self._changing() as presets:
+            presets.sections[name] = presets.disabled.pop(name).body
+        return ""
 
     def _from_template(self, model: FoundModel, template: str) -> dict[str, str]:
         if template not in {t[0] for t in TEMPLATES}:
@@ -224,8 +295,9 @@ class LlamaManager(ModelManager):
         """The section as it was. A default it inherited then and that has changed since goes in as a
         setting of its own, so that the model runs as it did."""
         defaults = P.options(self._presets().sections.get(P.DEFAULTS, ""))
-        own = P.options(version.text)
-        changed = [f"{k} = {v}" for k, v in version.settings.items() if k not in own and defaults.get(k) != v]
+        own, set_here = P.options(version.text), {long_name(k) for k in P.options(version.text)}
+        changed = [f"{k} = {v}" for k, v in version.settings.items()
+                   if k not in own and long_name(k) not in set_here and defaults.get(k) != v]
         self._write(name, "\n".join(x for x in (version.text.rstrip("\n"), *changed) if x))
         newer = [k for k in defaults if k not in version.settings]
         return f"Defaults set since then still apply: {', '.join(newer)}." if newer else ""

@@ -164,3 +164,67 @@ def test_save_says_every_model_was_saved_then_shows_the_hint_again(tmp_path, qap
     assert tab._hint_timer.isActive() and tab._hint_timer.interval() == SAVED_MS == 3000
     tab._hint_timer.timeout.emit()
     assert tab.hint.text() == tab.HINT
+
+
+# ----- disabled configs, and what a config comes to ------------------------------------------------------
+
+
+def test_a_disabled_config_is_a_block_of_comments_that_comes_back_as_it_was():
+    from vram_orchestrator.presets import Disabled, Presets
+
+    body = "temperature = 1.0\n;Disable mtp (a comment of its own)\n\nmtp = false"
+    p = Presets(sections={"*": "a = 1", "kept": "b = 2"}, disabled={"qwen4 (x), disabled y": Disabled(body, "2026-12-16")})
+    text = p.dumps()
+    assert text.endswith("""[kept]
+b = 2
+
+; ----- BEGIN DISABLED CONFIG BLOCK ----- (qwen4 (x), disabled y, disabled 2026-12-16)
+; temperature = 1.0
+; ;Disable mtp (a comment of its own)
+;
+; mtp = false
+; ----- END DISABLED CONFIG BLOCK -----
+""")
+    again = Presets.parse(text)
+    assert again == p and again.dumps() == text
+
+
+def test_a_block_in_the_middle_belongs_to_no_section_and_a_broken_one_is_left_alone():
+    from vram_orchestrator.presets import Presets
+
+    begin, end = "; ----- BEGIN DISABLED CONFIG BLOCK ----- (x, disabled 2026-12-16)", "; ----- END DISABLED CONFIG BLOCK -----"
+    p = Presets.parse(f"version = 1\n[a]\nk = 1\n{begin}\n; z = 1\n{end}\n[b]\nk = 2\n")
+    assert p.sections == {"a": "k = 1", "b": "k = 2"} and p.disabled["x"].body == "z = 1"
+    for broken in (f"[a]\n{begin}\n; z = 1\n[b]\nk = 2", f"[a]\n{begin}\nlive = 1\n{end}\n[b]\nk = 2"):
+        p = Presets.parse(broken)
+        assert not p.disabled and begin in p.sections["a"] and p.sections["b"] == "k = 2"
+
+
+def test_the_full_config_is_read_as_llama_server_reads_it():
+    from vram_orchestrator.estimate_llama import long_name
+    from vram_orchestrator.presets import interpret
+
+    got = interpret("c = 4096\ntop-k = 20\nctk = q8_0", "ctx-size = 8192\nngl = 5\nn-gpu-layers = 9", long_name)
+    assert got.inherited == {"top-k": "20", "ctk": "q8_0"}
+    assert got.notes == ["n-gpu-layers = 9  (this model: ngl = 5 sets the same option, and wins)",  # it sorts last
+                         "c = 4096  (defaults: this model's ctx-size sets the same option)"]
+
+
+def test_the_preview_says_which_settings_do_nothing(tmp_path, qapp):
+    import shiboken6
+
+    from vram_orchestrator.presets_tab import LlamaPresetsTab
+
+    ini = tmp_path / "p.ini"
+    ini.write_text("version = 1\n\n[*]\nc = 4096\ntop-k = 20\n\n[m]\nctx-size = 8192\n")
+    tab = LlamaPresetsTab(Config(services=[ServiceConfig("l", "l", "llamacpp", f"llama-server --models-preset {ini}")]))
+    try:
+        tab.models.setCurrentRow(0)
+        tab.preview.click()
+        text = tab.override.toPlainText()
+        assert "top-k = 20" in text and "\nc = 4096" not in text
+        assert "; set, but not used:\n; c = 4096  (defaults: this model's ctx-size sets the same option)" in text
+        tab.preview.click()
+        assert tab.override.toPlainText() == "ctx-size = 8192" and not tab.has_changes()
+    finally:
+        shiboken6.delete(tab)

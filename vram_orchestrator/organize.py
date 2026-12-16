@@ -273,7 +273,7 @@ def plan(found: Found, layout: Layout, configs: Configs, busy: dict[str, str],
 # ----- doing it -------------------------------------------------------------------------------------------
 
 
-class _Undo:
+class Undo:
     """What was done so far, to take back in reverse."""
 
     def __init__(self):
@@ -292,7 +292,7 @@ class _Undo:
             raise FileExistsError(f"{dst} exists already")
         os.rename(src, dst)
         self.renamed.append((src, dst))
-        log.info("Organize: %s -> %s", src, dst)
+        log.info("Moved %s -> %s", src, dst)
 
     def back(self) -> list[str]:
         """Undo everything; returns what could not be."""
@@ -308,7 +308,7 @@ class _Undo:
                 if os.path.lexists(src):
                     raise FileExistsError("something else is there now")
                 os.rename(dst, src)
-                log.info("Organize: undone, %s -> %s", dst, src)
+                log.info("Moved back %s -> %s", dst, src)
             except OSError as e:
                 left.append(f"{dst} could not go back to {src} ({e})")
         for folder in reversed(self.folders):
@@ -327,7 +327,7 @@ def carry_out(chosen: list[ModelPlan], base: Path, configs: Configs) -> None:
         raise OrganizeError(f"{blocked.name} cannot move: {blocked.problem}")
     paths = PathMap(moves)  # before anything moves: it reads links on the way
     renames = {old: new for m in chosen for old, new in m.renames.items()}
-    undo = _Undo()
+    undo = Undo()
     try:
         undo.contents = {p: p.read_bytes() for p in configs.files() if p.is_file()}
         for mv in moves:

@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import gguf
+from .form_tools import rich_label
 
 log = logging.getLogger(__name__)
 
@@ -188,8 +189,7 @@ class ModelInfoView(QWidget):
         # another machine.
         self.reader = lambda path: gguf.header(str(path))
 
-        self.message = QLabel()
-        self.message.setWordWrap(True)
+        self.message = rich_label()
         self.message.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.file = QComboBox()
         self.file.currentIndexChanged.connect(self._show_file)
