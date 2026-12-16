@@ -217,6 +217,7 @@ def test_models_are_managed_over_the_socket(server, tmp_path):
     models, ini = tmp_path / "m", tmp_path / "p.ini"
     model(models / "a-Q4_0.gguf", "llama")
     ini.write_text("version = 1\n\n[a-Q4_0]\nctx-size = 4096\n")
+    server[0].tracker.history.folder = tmp_path / "history"
     transport = SocketTransport(server[2])
     ro = OrchestratorClient(transport, transport.call("hello"), "me@vm")
     ro.apply_config(llama_config(models, ini))

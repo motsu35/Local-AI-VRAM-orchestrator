@@ -150,6 +150,16 @@ def test_putting_back_a_llama_config_restores_what_it_ran_with(llama):
     assert [c.key for c in llama.manager.compare("a-Q4_0", 1)] == ["min-p"]
 
 
+def test_putting_back_keeps_what_it_replaces_even_while_changes_are_not_tracked(llama):
+    llama.cfg.general.track_configs = False
+    llama.ini.write_text(llama.ini.read_text().replace("4096", "8192"))
+    (row,) = llama.manager.details("a-Q4_0").versions
+    assert not row.current  # the config has moved on since that version
+    llama.manager.restore("a-Q4_0", 1)
+    assert [v.settings["ctx-size"] for v in llama.history.versions("llama", "a-Q4_0")] == ["8192", "4096"]
+    assert "ctx-size = 4096" in llama.ini.read_text()
+
+
 def test_putting_back_a_strata_profile(tmp_path):
     poly = PolyStrata(tmp_path)
     weights = model(poly.models / "m" / "Q8_0" / "m-Q8_0.gguf", experts=2**20)
@@ -190,3 +200,35 @@ def test_settings_from_before_the_feature_load_with_the_defaults():
     g = Config().general
     assert (g.track_configs, g.track_configs_max, g.track_performance, g.track_performance_min_context) == (
         True, 50, True, 10_000)
+
+
+def test_a_running_orchestrator_notes_outside_edits_and_finished_requests(tmp_path, monkeypatch):
+    """The whole chain: inotify, the tracker, and the tool's own output through the performance monitor."""
+    import time
+
+    from vram_orchestrator import processes
+    from vram_orchestrator.orchestrator import Orchestrator
+
+    monkeypatch.setattr(processes, "LOG_DIR", tmp_path / "logs")
+    models, ini = tmp_path / "models", tmp_path / "p.ini"
+    model(models / "a-Q4_0.gguf", "llama")
+    ini.write_text("version = 1\n\n[a-Q4_0]\nctx-size = 4096\n")
+    cfg = llama_config(models, ini)
+    cfg.general.api_port = 0
+    o = Orchestrator(cfg, headless=True)
+    o.tracker.history.folder = tmp_path / "history"
+    o.start()
+    try:
+        versions = lambda: o.tracker.history.versions("llama", "a-Q4_0")  # noqa: E731
+        assert len(versions()) == 1
+        ini.write_text(ini.read_text().replace("4096", "8192"))  # by hand
+        deadline = time.monotonic() + 10
+        while len(versions()) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert versions()[0].settings == {"ctx-size": "8192"}
+        o.perf.observe("llama", True, "a-Q4_0", ctx=20_000)
+        o.perf.feed("llama", "print_timing: eval time = 1.0 ms / 100 tokens ( 1 ms per token, 50.0 tokens per second)")
+        o.perf.feed("llama", "print_timing: total time = 1.0 ms / 1 tokens")
+        assert (versions()[0].requests, versions()[0].speed) == (1, 50.0)
+    finally:
+        o.shutdown()

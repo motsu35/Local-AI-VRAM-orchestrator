@@ -57,7 +57,7 @@ def is_quant(name: str) -> bool:
 
 
 def without_quant(stem: str) -> str:
-    """A model's name from its file's: "Dark-Oddity-12B-v1.0-Q4_K_M" -> "Dark-Oddity-12B-v1.0"."""
+    """A model's name from its file's: "Some-Model-12B-v1.0-Q4_K_M" -> "Some-Model-12B-v1.0"."""
     found = list(_QUANT_IN.finditer(stem))
     if not found:
         return stem

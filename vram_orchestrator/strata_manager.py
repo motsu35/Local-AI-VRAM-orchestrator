@@ -205,6 +205,11 @@ class StrataManager(ModelManager):
                              "the --config path in the PolyStrata service's command.")
         return root
 
+    def occupied(self) -> str:
+        if PackJob.current is not None and not PackJob.current.finished:
+            return f"The pack of {PackJob.current.name} is being built"
+        return super().occupied()
+
     def pack_start(self, folder: str, key: str) -> None:
         self.store.load()
         model = self._model(folder, key)

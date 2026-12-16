@@ -25,8 +25,8 @@ def poly(tmp_path):
 
 
 @pytest.mark.parametrize("name, quant, rest", [
-    ("Dark-Oddity-12B-v1.0-Q4_K_M", "Q4_K_M", "Dark-Oddity-12B-v1.0"),
-    ("Harbinger-24B.i1-IQ3_XS", "IQ3_XS", "Harbinger-24B"),
+    ("Some-Model-12B-v1.0-Q4_K_M", "Q4_K_M", "Some-Model-12B-v1.0"),
+    ("Other-24B.i1-IQ3_XS", "IQ3_XS", "Other-24B"),
     ("qwen1_5-0_5b-chat-q8_0", "Q8_0", "qwen1_5-0_5b-chat"),
     ("Flash-Next-UD-IQ4_XS", "UD-IQ4_XS", "Flash-Next"),
     ("Hy4-Flash-SQ-64", "SQ-64", "Hy4-Flash"),

@@ -138,6 +138,8 @@ def test_stopping_a_build_ends_its_tool(poly):
         time.sleep(0.02)
     with pytest.raises(StoreError, match="is being built"):
         m.pack_start(str(poly.models), str(weights))
+    with pytest.raises(StoreError, match="is being built; organize the folder once it has finished"):
+        m.organize(str(poly.models), "", [])
     started = time.monotonic()
     m.pack_stop()
     while not m.pack_state()["finished"]:

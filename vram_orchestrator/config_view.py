@@ -150,14 +150,14 @@ class HistoryView(QWidget):
     def show_versions(self, versions: list[VersionRow], tracked: bool, per_unit: bool) -> None:
         keep = self.selected()
         self.tree.clear()
-        for i, v in enumerate(versions):
+        for v in versions:
             text = "first version noted" if v.first else ", ".join(change_text(c) for c in v.changes)
             item = QTreeWidgetItem([when(v.saved), text, format_speed(v.speed, TOK, per_unit) or "–", str(v.requests or "–")])
             item.setData(0, Qt.UserRole, v)
             item.setToolTip(1, text if v.first else "\n".join(change_text(c) for c in v.changes))
             for col in (2, 3):
                 item.setTextAlignment(col, RIGHT)
-            if i == 0:  # the config as it is
+            if v.current:
                 font = item.font(0)
                 font.setBold(True)
                 for col in range(len(self.COLUMNS)):
@@ -174,12 +174,12 @@ class HistoryView(QWidget):
         item = self.tree.currentItem()
         return item.data(0, Qt.UserRole) if item is not None else None
 
-    def _is_now(self, v: VersionRow) -> bool:
+    def _newest(self, v: VersionRow) -> bool:
         return self.tree.topLevelItem(0).data(0, Qt.UserRole).id == v.id
 
     def _update(self) -> None:
         v = self.selected()
-        self.restore_button.setEnabled(v is not None and not self._is_now(v))
+        self.restore_button.setEnabled(v is not None and not v.current)
         self.clear_button.setEnabled(self.tree.topLevelItemCount() > 0)
 
     @staticmethod
@@ -188,11 +188,10 @@ class HistoryView(QWidget):
 
     def menu_for(self, v: VersionRow) -> QMenu:
         menu = QMenu(self)
-        now = self._is_now(v)
-        menu.addAction("Compare with current config…", lambda: self._emit(self.compare, v)).setEnabled(not now)
-        menu.addAction("Restore this version", lambda: self._emit(self.restore, v)).setEnabled(not now)
+        menu.addAction("Compare with current config…", lambda: self._emit(self.compare, v)).setEnabled(not v.current)
+        menu.addAction("Restore this version", lambda: self._emit(self.restore, v)).setEnabled(not v.current)
         menu.addSeparator()
-        menu.addAction("Delete from history", lambda: self.delete.emit(v.id)).setEnabled(not now)
+        menu.addAction("Delete from history", lambda: self.delete.emit(v.id)).setEnabled(not self._newest(v))
         return menu
 
     def _menu(self, pos) -> None:

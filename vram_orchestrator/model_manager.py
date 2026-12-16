@@ -24,8 +24,8 @@ import psutil
 
 from . import model_folder, organize
 from .benchmark import BENCH_TAG, Job
-from .config import ServiceConfig, expand
-from .config_history import Change, ConfigHistory, Version, changes
+from .config import GlobalConfig, ServiceConfig, expand
+from .config_history import Change, ConfigHistory, Snapshot, Version, changes
 from .control import CALL_TIMEOUT
 from .estimate import Estimate, Machine
 from .model_folder import Found, FoundModel
@@ -86,6 +86,7 @@ class VersionRow:
     saved: float
     changes: list[Change]  # from the version before it (the first one: none)
     first: bool
+    current: bool  # the config is like this now
     speed: float | None  # tokens/s, averaged over its requests
     requests: int
 
@@ -113,13 +114,14 @@ class NewConfigOptions:
     problem: str = ""  # why no template fits this model
 
 
-def version_rows(versions: list[Version]) -> list[VersionRow]:
-    """`versions` newest first, each with what it changed."""
+def version_rows(versions: list[Version], now: dict[str, str]) -> list[VersionRow]:
+    """`versions` newest first, each with what it changed. `now`: the config's settings, which are the
+    newest version's unless it changed while changes were not tracked."""
     out = []
     for i, v in enumerate(versions):
         before = versions[i + 1] if i + 1 < len(versions) else None
         out.append(VersionRow(v.id, v.saved, changes(before.settings, v.settings) if before else [], before is None,
-                              v.speed, v.requests))
+                              i == 0 and v.settings == now, v.speed, v.requests))
     return out
 
 
@@ -257,10 +259,14 @@ class ModelManager:
                 if loaded & set(self._configs_of(m, weights))}
         return organize.plan(found, self.LAYOUT, self, busy, self.pack_of)
 
+    def occupied(self) -> str:
+        """What works with the models' files or configs now, so that they must stay ("": nothing)."""
+        return "A benchmark is running" if Job.active else ""
+
     def organize(self, folder: str, token: str, keys: list[str]) -> str:
         """Carry out the plan the user confirmed (`token`) for the models `keys`. Returns what was done."""
-        if Job.active:
-            raise StoreError("A benchmark is running; organize the folder once it has finished.")
+        if why := self.occupied():
+            raise StoreError(f"{why}; organize the folder once it has finished.")
         plan = self.organize_plan(folder)
         if plan.token != token:
             raise StoreError("The folder or the configs changed since the plan was made. Nothing was moved; look at the "
@@ -312,7 +318,7 @@ class ModelManager:
         self.store.load()
         self._known(name)
         return ConfigDetails(self.config_row(name), self.estimate(name, self.machine()),
-                             version_rows(self.history.versions(self.KIND, name)))
+                             version_rows(self.history.versions(self.KIND, name), self._now(name).settings))
 
     def machine(self) -> Machine:
         """This machine. What the orchestrator's services use counts as free: it has them unload when
@@ -367,6 +373,12 @@ class ModelManager:
 
     # ----- a config's history ---------------------------------------------------------------------------
 
+    def _now(self, name: str) -> Snapshot:
+        snapshot = self.store.snapshots().get(name)
+        if snapshot is None:
+            raise StoreError(f"The config {name} cannot be read.")
+        return snapshot
+
     def _version(self, name: str, vid: int) -> Version:
         version = self.history.version(self.KIND, name, vid)
         if version is None:
@@ -377,19 +389,26 @@ class ModelManager:
         """What is different in the config now, from the version `vid`."""
         self.store.load()
         self._known(name)
-        return changes(self._version(name, vid).settings, self.store.snapshots()[name].settings)
+        return changes(self._version(name, vid).settings, self._now(name).settings)
 
     def restore(self, name: str, vid: int) -> str:
         """Put an older version back: it becomes the config's newest one, the others stay."""
         self.store.load()
         self._known(name)
-        version = self._version(name, vid)
+        version, now = self._version(name, vid), self._now(name)
+        # What it replaces is kept, also while changes are not tracked.
+        self.history.sync(self.KIND, lambda: {name: now}, self._kept())
         try:
             extra = self.put_back(name, version)
         except OSError as e:
             raise StoreError(f"The config could not be written:\n{e}") from None
         note = self.apply_to_running([name])
         return " ".join(x for x in ("The version was put back.", extra, note) if x)
+
+    def _kept(self) -> int:
+        """How many versions of a config are kept."""
+        general = self.orch.config.general if self.orch is not None else GlobalConfig()
+        return general.track_configs_max
 
     def delete_version(self, name: str, vid: int) -> None:
         self.history.delete(self.KIND, name, vid)

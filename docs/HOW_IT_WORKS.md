@@ -79,7 +79,7 @@ API, so a desktop and a [headless](HEADLESS.md) orchestrator are shown by the sa
   on its own clock.
 
 The GUI polls a `snapshot` four times a second (status, new timeline samples, processes, profiler,
-GPU counters) and calls the rest: service actions, config, presets stores, logs, GGUF headers,
+GPU counters) and calls the rest: service actions, config, presets stores, model managers, logs, GGUF headers,
 benchmarks. Only the calls marked as such in `control.py` can be made. Values are JSON; dataclasses
 travel by name from a fixed list (`control.register`), never pickled. The orchestrator also says
 which features it has (compositor switching, GPU counters, Nsight, worker restart), and the GUI
@@ -89,13 +89,14 @@ greys out the rest: a headless one has no desktop.
 
 The orchestrator watches (with inotify) `config.toml`, each llama.cpp service's presets file and
 `--models-dir` (and the model folders in it), and each PolyStrata service's profiles, its
-`strata-presets.ini` and the folders its models are in. About a second after something there
+`strata-presets.ini`, its models folder and the folders its models are in. About a second after something there
 changes:
 
 - `config.toml`: its settings apply, unless they are what already runs (a save from Settings). A file
   that cannot be read leaves the running settings in place and says so.
 - llama.cpp's presets or models: a running llama-server re-reads them (`GET /models?reload=1`), so a
   new model can be requested at once.
+- A changed model config is a new version in its [history](MODELS.md#config-history).
 - The presets tabs show the change: they reload if nothing is being edited, and otherwise keep the
   edits and say that saving would overwrite what changed.
 
@@ -117,7 +118,7 @@ Both are in the Logs tab: see [Logs](LOGS.md).
 | `config.example.toml` | The example setup, for the folder layout in the README (paths use `${VRAM_ORCH_ROOT}` / `${VRAM_ORCH_APP}`) |
 | `llama-presets.ini` | llama-server model presets, copied from `llama-presets.example.ini` on first start; edit in Settings → llama.cpp presets (not in git) |
 | `strata-presets.ini` | Defaults for PolyStrata's profiles, copied from `strata-presets.example.ini` on first start; edit in Settings → Strata presets (not in git) |
-| `state/` | Logs, raw console output, measured model sizes, profiler captures, copies of a remote orchestrator's logs; readable only by you (not in git) |
+| `state/` | Logs, raw console output, measured model sizes, the model configs' [history](MODELS.md#config-history), profiler captures, copies of a remote orchestrator's logs; readable only by you (not in git) |
 | `plugins/` | Tool plugins, the PolyStrata launcher, the Open WebUI filter, `install_plugins.sh` (and its answers, `.install.conf`, not in git) |
 | `vram_orchestrator/` | The app: scheduler, GPU monitor, process manager, adapters, APIs, GUI, uninstaller |
 | `helpers/` | The GPU counter helper (the only code that runs as root) and its install script (see [Profiling](PROFILING.md#gpu-counters)); the headless systemd unit and its install script (see [Headless](HEADLESS.md)) |

@@ -14,7 +14,6 @@ again after changing the UI.
 
 from __future__ import annotations
 
-import json
 import math
 import os
 import random
@@ -30,6 +29,8 @@ TRAY_ONLY = "--tray" in sys.argv
 os.environ["QT_SCALE_FACTOR"] = "1" if TRAY_ONLY else "0.75"  # before the QApplication exists
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+demo = Path(tempfile.mkdtemp(prefix="vram-orch-demo-"))
+os.environ.update(VRAM_ORCH_STATE=str(demo / "state"), VRAM_ORCH_CONFIG=str(demo / "config.toml"))  # not this checkout's
 
 from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: E402
@@ -41,8 +42,12 @@ from vram_orchestrator import cuda_profiler as cp  # noqa: E402
 from vram_orchestrator import gpu_counters as gc  # noqa: E402
 from vram_orchestrator import gpu_tab  # noqa: E402
 from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig  # noqa: E402
+from vram_orchestrator.config_history import ConfigHistory, ConfigTracker, Snapshot  # noqa: E402
 from vram_orchestrator.gpu import GpuSnapshot  # noqa: E402
+from vram_orchestrator.model_manager import ModelManager  # noqa: E402
 from vram_orchestrator.timeline import Limits, Sample, ServiceSample  # noqa: E402
+
+from tests.model_files import CARD, PolyStrata, model  # noqa: E402
 
 OUT = ROOT / "docs" / "images"
 GB = 1024**3
@@ -54,7 +59,6 @@ time.monotonic = lambda: NOW  # a still clock: the views show round times and th
 
 # ----- demo config and files -------------------------------------------------------------
 
-demo = Path(tempfile.mkdtemp(prefix="vram-orch-demo-"))
 models = demo / "models"
 models.mkdir()
 for name in ("Qwen3-30B-A3B-Q4_K_M", "gemma-3-12b-it-Q6_K", "Mistral-Small-3.2-24B-IQ4_XS", "Llama-3.1-8B-Instruct-Q8_0"):
@@ -83,16 +87,27 @@ temp = 1.0
 top-k = 64
 """
 )
-strata = demo / "polystrata"
-strata.mkdir()
-for name, ctx in (("qwen3.8-flash-next-iq3_s", 131072), ("glm-5.3-flash-iq3_m", 32768)):
-    (strata / f"strata-{name}.json").write_text(json.dumps({
-        "exe": str(strata / "engine" / "strata"),
-        "args": ["--pack", str(strata / "packs" / name), "--max-context", str(ctx), "--kv", "int8",
-                 "--expert-cache", "auto", "--spec", "4"],
-        "model_name": name, "sampling": {"temperature": 0.6, "top_p": 0.95}, "port": 8090,
-    }, indent=1))
-    (strata / "packs" / name).mkdir(parents=True)
+poly = PolyStrata(demo / "strata")
+strata = poly.root
+
+
+def strata_model(folder: str, quant: str, arch: str, experts: float, dense: float, layers: int = 40, pack: bool = True):
+    weights = model(poly.models / folder / quant / f"{folder}-{quant}.gguf", arch, layers, int(experts * GB),
+                    int(dense * GB), 262144, **{f"{arch}.attention.head_count_kv": 1, f"{arch}.full_attention_interval": 4})
+    where = poly.models / folder / "strata" / "packs" / quant
+    return weights, (poly.pack(where, native=True) if pack else where)
+
+
+FLASH, FLASH_PACK = strata_model("Qwen3.8-Flash-Next", "IQ3_S", "qwen4exp", 40, 3.4, 48)
+poly.profile("qwen3.8-flash-next-iq3_s", FLASH, FLASH_PACK, native=True, args=(
+    "--max-context", "131072", "--kv", "int8", "--kv-resident", "32768", "--expert-cache", "auto", "--spec", "4"))
+QWEN4, QWEN4_PACK = strata_model("Qwen4-35B-A3B", "UD-IQ4_XS", "qwen35moe", 16.8, 2.0)
+poly.profile("qwen4-35b-a3b-ud-iq4_xs", QWEN4, QWEN4_PACK, args=("--max-context", "131072", "--kv", "q8_0", "--vram-pool"))
+poly.profile("qwen4-35b-a3b-short", QWEN4, QWEN4_PACK, args=("--max-context", "16384", "--kv", "q8_0", "--vram-pool"))
+GLM, GLM_PACK = strata_model("GLM-5.3-Flash", "IQ3_M", "glm5next", 60, 5.1, 46)
+poly.profile("glm-5.3-flash-iq3_m", GLM, GLM_PACK, vision=poly.models / "GLM-5.3-Flash" / "mmproj-BF16.gguf",
+             args=("--max-context", "32768"))
+strata_model("Flint-40B-A2.5B", "Q4_K_M", "flint", 20, 1.8, pack=False)
 
 SERVICES = [
     ServiceConfig("comfyui", "ComfyUI", "comfyui", "python main.py --listen 127.0.0.1 --port 8188", "~/ai/ComfyUI",
@@ -338,7 +353,7 @@ SNAPSHOT = GpuSnapshot(12 * GB, int(0.4 * GB),
                               1610: "graphics", 2044: "graphics"})
 
 # The orchestrator as the GUI sees it (client.View), from the tests' stand-in so it offers all of it.
-from tests.fakes import fake_profiler, fake_view  # noqa: E402
+from tests.fakes import fake_profiler, fake_view, view_stores  # noqa: E402
 from vram_orchestrator.client import ProcView  # noqa: E402
 
 def _expand_for_docs(items):
@@ -400,8 +415,35 @@ def _demo_memory(sid):
                             "from disk yet."])]
 
 
+BACKEND = SimpleNamespace(config=CONFIG, adapters={}, procs={})
+BACKEND.tracker = ConfigTracker(BACKEND, ConfigHistory(demo / "history"))
+ModelManager.machine = lambda self: CARD
+
+
+def make_history() -> None:
+    """The Qwen4 profile's last weeks: each change, and how fast the requests ran with it."""
+    from datetime import datetime
+
+    from vram_orchestrator.presets_store import StrataStore
+
+    now = StrataStore(CONFIG).snapshots()["qwen4-35b-a3b-ud-iq4_xs"]
+    day = lambda d, h, m: datetime(2026, 12, d, h, m).timestamp()  # noqa: E731
+    without = lambda *keys: {k: v for k, v in now.settings.items() if k not in keys}  # noqa: E731
+    past = [(day(2, 20, 14), {**without("--kv", "--vram-pool"), "--max-context": "65536"}, 61, 38),
+            (day(5, 18, 40), without("--kv", "--vram-pool"), 57, 22),
+            (day(9, 21, 5), without("--vram-pool"), 74, 41),
+            (day(11, 19, 32), now.settings, 96, 63)]
+    for when, settings, speed, requests in past:
+        snapshot = Snapshot(now.text, settings)
+        BACKEND.tracker.history.sync("strata", lambda s=snapshot: {"qwen4-35b-a3b-ud-iq4_xs": s}, 50, when)
+        for _ in range(requests):
+            BACKEND.tracker.history.record("strata", "qwen4-35b-a3b-ud-iq4_xs", when + 60, 900, 900 / speed)
+
+
+make_history()
 ORCH = fake_view(
     config=CONFIG,
+    store=view_stores(BACKEND),
     expand_texts=_expand_for_docs,
     memory_report=_demo_memory,
     status=status,
@@ -609,7 +651,7 @@ def shoot_settings() -> None:
         settle()
 
     show("General")
-    dlg.resize(1100, 700)
+    dlg.resize(1100, 800)
     save(dlg, "settings_general.png")
     show("Services")
     dlg.resize(1100, 860)  # room for the help area under the form
@@ -622,7 +664,7 @@ def shoot_settings() -> None:
         if label.text().startswith("File: "):
             label.setText("File: " + Path(label.text()[6:]).name)  # no paths from this machine
     show("llama.cpp presets")
-    pt = dlg.presets_tab
+    pt = dlg.llama_page.presets
     items = [pt.models.item(i) for i in range(pt.models.count())]
     target = next((it for it in items if "Qwen3-30B" in it.text()), None)
     if target is not None:
@@ -630,10 +672,24 @@ def shoot_settings() -> None:
     dlg.resize(1100, 650)
     save(dlg, "presets_llama.png")
     show("Strata presets")
-    st = dlg.strata_tab
-    if st is not None and st.models.count() > 1:
-        st.models.setCurrentRow(1)
+    page = dlg.strata_page
+    page.presets.models.setCurrentRow(1)
     save(dlg, "presets_strata.png")
+
+    page.setCurrentWidget(page.models)
+    tab = page.models
+
+    def loaded() -> None:
+        while tab.calls.busy():
+            app.processEvents()
+        settle()
+
+    loaded()
+    tab.folder.setPlaceholderText("~/ai/strata-models (from your configs)")  # no paths from this machine
+    tab.select(str(QWEN4), "qwen4-35b-a3b-ud-iq4_xs")
+    loaded()
+    dlg.resize(1250, 760)
+    save(dlg, "models_strata.png")
     dlg.resize(1100, 500)
     show("GPU processes")
     save(dlg, "gpu_processes.png")

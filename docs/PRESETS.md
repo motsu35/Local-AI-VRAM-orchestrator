@@ -4,7 +4,9 @@
 
 **Settings → llama.cpp presets** edits llama-server's `--models-preset` file, and **Settings →
 Strata presets** PolyStrata's `strata-*.json` profiles. Both work the same way; what differs is in
-[llama.cpp](LLAMA_CPP.md#presets) and [PolyStrata](POLYSTRATA.md#presets).
+[llama.cpp](LLAMA_CPP.md#presets) and [PolyStrata](POLYSTRATA.md#presets). Beside the editor, each has
+[model management](MODELS.md): the models you have, new configs, a performance check and the configs'
+history.
 
 ## Defaults and each model's own settings
 

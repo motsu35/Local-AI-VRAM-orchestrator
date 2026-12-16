@@ -4,7 +4,8 @@ llama.cpp runs in router mode (`--models-dir <folder> --models-max 1`). Open Web
 stays `http://<host>:8081/v1`, and its model dropdown lists every model in the folder.
 
 - Each `.gguf` directly in the models folder is one model, and **each subfolder counts as exactly
-  one model** (plus an optional `mmproj`).
+  one model** (plus an optional `mmproj`). [Model management](MODELS.md) shows which models the router
+  does not see, and can put the folder in order.
 - Keep the context size fixed in `llama-presets.ini` so the memory estimate stays accurate. After a
   model's first load, its measured size replaces the estimate (`state/llama_measured.json`).
 - Loads are gated for clients of the [VRAM gate proxy](SERVICES.md#vram-gate-proxy) (any client,

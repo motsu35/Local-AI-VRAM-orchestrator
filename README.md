@@ -38,6 +38,19 @@ the built-in benchmark runs each one, warmed up like a real request, and keeps t
 More in [Model settings](docs/PRESETS.md), with the specifics for [llama.cpp](docs/LLAMA_CPP.md)
 and [PolyStrata](docs/POLYSTRATA.md).
 
+### Your models, and how their configs do
+
+![Strata model management](docs/images/models_strata.png)
+
+See which models have a config (and, for Strata, a pack), and make what is missing: packs at a click,
+configs from a template sized to your hardware or copied from another model. A performance check says
+what a config will do on your card ("every 10,000 tokens push out ~70 experts", "the experts of 3 more
+layers fit on the GPU") and puts the fix in the editor for you. Every change to a config is kept with
+the average speed it ran at, so you can see what helped and go back. One button puts a messy models
+folder in order and updates the configs that point into it.
+
+More in [Model management](docs/MODELS.md).
+
 ### Model info
 
 Every model has a **Model info** card that reads its GGUF header: trained context length, chat
@@ -142,6 +155,7 @@ More in [Installing](docs/INSTALL.md).
 | [How it works](docs/HOW_IT_WORKS.md) | The queue, VRAM accounting, plugins, the APIs, files |
 | [Services and settings](docs/SERVICES.md) | The tray menu, the Services and General tabs, starting on demand |
 | [Model settings](docs/PRESETS.md) | The presets editors, setting checks, benchmarking, Model info |
+| [Model management](docs/MODELS.md) | The models you have, organizing their folder, Strata packs, new configs, the performance check, config history |
 | [llama.cpp](docs/LLAMA_CPP.md) | Router mode, gating through Open WebUI, its presets |
 | [PolyStrata](docs/POLYSTRATA.md) | The launcher, the Open WebUI filter, its profiles |
 | [GPU memory](docs/GPU.md) | The GPU process viewer, compositing GPU switching |

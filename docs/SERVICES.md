@@ -67,7 +67,9 @@ speed as seconds per step, full console logs, the **VRAM safety margin** (kept f
 request), **Stop line-skipping after** and **Wait this long for follow-up requests before a model
 switch** (see [the queue](HOW_IT_WORKS.md#the-queue)), when to warn
 about a service that does not stop, the plugin API's port, the GPU, and the
-[log viewer](LOGS.md#show-log). Below the line, **Tray icon** picks how this orchestrator looks in
+[log viewer](LOGS.md#show-log). Below the first line, **Track config changes** keeps the
+[versions of your model configs](MODELS.md#config-history) and how fast each ran. Below the second,
+**Tray icon** picks how this orchestrator looks in
 the tray: a chip (the default), a cloud, a server, a monitor or a ring, each filling up as the GPU's
 memory does. Running a local and a [remote](HEADLESS.md) orchestrator, give each its own.
 
