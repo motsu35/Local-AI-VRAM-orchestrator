@@ -76,7 +76,6 @@ def register(*classes: type) -> None:
 
 def register_defaults() -> None:
     from . import (
-        bench_types,
         benchmark,
         completion,
         config_history,
@@ -94,6 +93,7 @@ def register_defaults() -> None:
         timeline,
         updater,
     )
+    from .benchmarks.framework import types as bench_types
     from .config import Config, GlobalConfig, ServiceConfig
     from .events import Event
 
@@ -697,7 +697,7 @@ class ControlService:
 
         return network_map.build(self.orch)
 
-    # --- benchmarks (bench_suite.py)
+    # --- benchmarks (benchmarks/framework/suite.py)
 
     @api()
     def benchmarks(self) -> list:

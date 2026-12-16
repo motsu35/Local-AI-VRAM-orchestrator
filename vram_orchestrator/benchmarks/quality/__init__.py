@@ -1,5 +1,5 @@
-"""Benchmark: whether models still answer well. A fixed set of small tasks (bench_tasks.py) that a program can
-check: Python functions, which are run against checks (bench_sandbox.py); tool calls with the right tool and
+"""Benchmark: whether models still answer well. A fixed set of small tasks (tasks.py) that a program can
+check: Python functions, which are run against checks (sandbox.py); tool calls with the right tool and
 arguments; and questions with one right answer. It is meant to compare the quantisations of a model, and to
 find the one that got too small, not to rank models like a real evaluation.
 """
@@ -11,15 +11,21 @@ import os
 import sys
 from pathlib import Path
 
-from . import bench_tasks as T
-from .bench_client import Answer, why
-from .bench_servers import Server, Step, chosen_models, models_setting, port_setting
-from .bench_speed import figure, warm_up
-from .bench_suite import BenchError, Run, Tool
-from .bench_tasks import Area, Task
-from .bench_types import Best, Column, Kind, Setting, Table
+from ..framework.client import Answer, why
+from ..framework.measure import figure, warm_up
+from ..framework.servers import (
+    Server,
+    Step,
+    chosen_models,
+    models_setting,
+    port_setting,
+)
+from ..framework.suite import BenchError, Run, Tool
+from ..framework.types import Best, Column, Kind, Setting, Table
+from . import tasks as T
+from .tasks import Area, Task
 
-SANDBOX = Path(__file__).with_name("bench_sandbox.py")
+SANDBOX = Path(__file__).with_name("sandbox.py")
 
 
 class Quality(Tool):
@@ -106,7 +112,7 @@ class Quality(Tool):
 
 
 def run_code(run: Run, code: str, checks: list) -> str:
-    """Run code a model wrote against checks, in a process that can only compute (bench_sandbox.py)."""
+    """Run code a model wrote against checks, in a process that can only compute (sandbox.py)."""
     job, said = run.folder / "job.json", run.folder / "job.log"
     job.write_text(json.dumps({"code": code, "checks": checks}), encoding="utf-8")
     try:

@@ -1,4 +1,4 @@
-"""The fields of a benchmark's settings form: one class per bench_types.Kind, a tree for a choice in groups,
+"""The fields of a benchmark's settings form: one class per types.Kind, a tree for a choice in groups,
 and those for a number the model's file can say (ModelNumber). field_for() makes the right one; each has value(), set() and changed."""
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .bench_types import Kind, Setting, picked, short_name
+from .benchmarks.framework.types import Kind, Setting, picked, short_name
 from .tree_combo import TreeCombo
 
 

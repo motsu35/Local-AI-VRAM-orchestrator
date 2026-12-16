@@ -12,8 +12,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from .bench_client import why
-from .bench_servers import (
+from .framework.client import why
+from .framework.measure import figure, parse_lengths, warm_up
+from .framework.servers import (
     Draft,
     Drafter,
     Engine,
@@ -24,9 +25,8 @@ from .bench_servers import (
     models,
     port_setting,
 )
-from .bench_speed import figure, parse_lengths, warm_up
-from .bench_suite import BenchError, Run, Tool
-from .bench_types import Best, Column, Kind, Setting, Table
+from .framework.suite import BenchError, Run, Tool
+from .framework.types import Best, Column, Kind, Setting, Table
 
 PROSE = ("Write a long, vivid short story about a cartographer who discovers that her maps change the land they show. "
          "Give it dialogue, setbacks and an ending.")

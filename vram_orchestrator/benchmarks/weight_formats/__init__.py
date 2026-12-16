@@ -3,7 +3,7 @@ GPU, measured with PolyStrata's own kernels (strata::kernels::native_mmvq_ids, a
 calls it for experts in VRAM). A smaller format is not always a faster one, so it helps to choose which
 quantisation of a model to download. No model is loaded.
 
-helpers/expert_fmt_bench.cu does the measuring. It is compiled for the card against PolyStrata's kernel
+expert_fmt_bench.cu does the measuring. It is compiled for the card against PolyStrata's kernel
 library (its setup's build when there is one, else built here from the checkout's sources) and ggml's CPU
 library, which makes the test weights. What is built stays in state/benchmarks/work/formats for the next
 run; the checkout is only read.
@@ -18,20 +18,19 @@ import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .bench_servers import StrataSource, by_engine, facts_of, models
-from .bench_suite import BenchError, Run, Tool
-from .bench_types import Best, Column, Kind, Setting, Table
-from .config import APP_DIR
-from .control import RpcError
+from ...control import RpcError
+from ..framework.servers import StrataSource, by_engine, facts_of, models
+from ..framework.suite import BenchError, Run, Tool
+from ..framework.types import Best, Column, Kind, Setting, Table
 
-SOURCE = APP_DIR / "helpers" / "expert_fmt_bench.cu"
+SOURCE = Path(__file__).with_name("expert_fmt_bench.cu")
 # The static libraries it may need, in link order; one a build does not have is left out.
 LIBRARIES = ("libstrata_kernels.a", "libstrata_pf_fp4.a", "libstrata_core.a", "libstrata_quant.a")
 TARGETS = ("strata_kernels", "strata_pf_fp4", "strata_core", "strata_quant")
 # Where PolyStrata's setup builds its engine, in the checkout.
 BUILDS = ("terminal/build-poly", "build-poly", "terminal/build", "build", "engine/build-poly", "engine/build")
 WARP = "STRATA_SLOTS_WARP"
-# Every format the bench knows (helpers/expert_fmt_bench.cu), by the bits a weight takes, roughly.
+# Every format the bench knows (expert_fmt_bench.cu), by the bits a weight takes, roughly.
 FORMATS = {
     "1 bit": ["IQ1_S", "IQ1_M"],
     "2 bits": ["IQ2_XXS", "IQ2_XS", "IQ2_S", "Q2_0", "Q2_K"],

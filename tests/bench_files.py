@@ -1,7 +1,7 @@
 """Stand-ins for the benchmarks' tests: a server that answers as PolyStrata's and llama.cpp's do, and right
 answers to the tasks of the quality check."""
 
-from vram_orchestrator import bench_tasks as T
+from vram_orchestrator.benchmarks.quality import tasks as T
 
 # All requests together have room for ROOM tokens, whatever window was asked for. Files beside it change what it does:
 # "broken" (it does not start), "hang" (it never finishes), "answers.json" ({the user's message: {"text", "calls"}}).

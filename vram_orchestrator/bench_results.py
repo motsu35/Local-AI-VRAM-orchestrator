@@ -1,5 +1,5 @@
 """A benchmark's result table: as high as its rows, sorted by a click on a column's title, the best figures
-marked (bench_types.best_rows)."""
+marked (types.best_rows)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
-from .bench_types import Table, best_rows, number
+from .benchmarks.framework.types import Table, best_rows, number
 from .form_tools import rich_label
 from .table_tools import inspectable
 

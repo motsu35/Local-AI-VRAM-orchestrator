@@ -1,6 +1,6 @@
-"""Runs a function a model wrote, and checks what it returns (bench_quality.py).
+"""Runs a function a model wrote, and checks what it returns (__init__.py).
 
-    python -I -S bench_sandbox.py job.json      {"code": ..., "checks": [[expression, expected], ...]}
+    python -I -S sandbox.py job.json      {"code": ..., "checks": [[expression, expected], ...]}
 
 It prints one line of JSON: "" when every check holds, else what went wrong. This file is run as a program
 of its own and imports nothing of the orchestrator.

@@ -1,6 +1,6 @@
 """Performance → Benchmarks: benchmarks that run by themselves and fill tables.
 
-A Tool says what it can be set to (bench_types.Setting) and measures in run(), which gets a Run to work with:
+A Tool says what it can be set to (types.Setting) and measures in run(), which gets a Run to work with:
 it says where it is, fills Tables as results come in, and starts its programs. The Suite runs one at a
 time, on a thread in the orchestrator, and keeps each run in state/benchmarks/<tool>/<when>/: its tables
 (result.json), its settings and what its programs printed. The GUI draws whatever the tools declare
@@ -29,9 +29,14 @@ from pathlib import Path
 
 import psutil
 
-from . import control
-from .background import background
-from .bench_types import (
+from ... import control
+from ...background import background
+from ...benchmark import Job
+from ...config import STATE_DIR
+from ...control import RpcError
+from ...events import EventLevel
+from ...processes import tree
+from .types import (
     MODEL,
     BenchState,
     Phase,
@@ -44,11 +49,6 @@ from .bench_types import (
     resolved,
     subject,
 )
-from .benchmark import Job
-from .config import STATE_DIR
-from .control import RpcError
-from .events import EventLevel
-from .processes import tree
 
 log = logging.getLogger(__name__)
 
@@ -253,11 +253,12 @@ class Suite:
     def __init__(self, orch, tools: list[Tool] | None = None, results: Path | None = None):
         """`orch`: the Orchestrator (its .config, .notify, .memory_of, and take_card / give_card)."""
         if tools is None:
-            from .bench_drafts import Drafting
-            from .bench_formats import ExpertFormats
-            from .bench_parallel import ParallelRequests
-            from .bench_quality import Quality
-            from .bench_speed import ContextSpeed, ModelComparison
+            from ..context_speed import ContextSpeed
+            from ..drafting import Drafting
+            from ..model_comparison import ModelComparison
+            from ..parallel_requests import ParallelRequests
+            from ..quality import Quality
+            from ..weight_formats import ExpertFormats
 
             tools = [ModelComparison(), ContextSpeed(), ParallelRequests(), Drafting(), Quality(), ExpertFormats()]
         control.register_defaults()  # the results' files are written in the control API's JSON

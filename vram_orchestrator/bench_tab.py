@@ -2,7 +2,7 @@
 the Start button and its results, as they come in or of an earlier run.
 
 Nothing here knows a particular benchmark: the form and the tables are drawn from what each declares
-(bench_types.Setting, Table), and the runs are the orchestrator's.
+(types.Setting, Table), and the runs are the orchestrator's.
 """
 
 from __future__ import annotations
@@ -32,7 +32,15 @@ from PySide6.QtWidgets import (
 
 from .bench_fields import ModelNumber, field_for
 from .bench_results import Order, TableView
-from .bench_types import MODEL, BenchState, Kind, Phase, RunInfo, ToolInfo, markdown
+from .benchmarks.framework.types import (
+    MODEL,
+    BenchState,
+    Kind,
+    Phase,
+    RunInfo,
+    ToolInfo,
+    markdown,
+)
 from .form_tools import ERROR_COLOR, keep_wheel_for_scrolling, rich_label
 from .gui_calls import Calls
 from .perf import format_duration

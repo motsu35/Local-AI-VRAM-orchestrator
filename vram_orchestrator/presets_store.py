@@ -17,10 +17,11 @@ from enum import StrEnum
 from pathlib import Path
 
 from . import benchmark as B
-from . import bench_suite, completion
+from . import completion
 from . import presets as P
 from . import strata_presets as S
 from .background import background
+from .benchmarks.framework import suite as bench_suite
 from .config import ServiceConfig, ServiceKind
 from .config_history import Snapshot
 from .control import CALL_TIMEOUT, RpcError

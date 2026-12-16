@@ -23,18 +23,18 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from . import gguf, polystrata_install
-from . import presets as P
-from . import strata_presets as S
-from .background import background
-from .bench_client import Answer, ask
-from .bench_suite import BenchError, Run, ram_available
-from .bench_types import Kind, Setting
-from .config import APP_DIR, ServiceConfig, ServiceKind, arg_value
-from .control import RpcError
-from .estimate_llama import effective, long_name
-from .estimate_strata import is_poly
-from .presets_store import LlamaStore
+from ... import gguf, polystrata_install
+from ... import presets as P
+from ... import strata_presets as S
+from ...background import background
+from ...config import APP_DIR, ServiceConfig, ServiceKind, arg_value
+from ...control import RpcError
+from ...estimate_llama import effective, long_name
+from ...estimate_strata import is_poly
+from ...presets_store import LlamaStore
+from .client import Answer, ask
+from .suite import BenchError, Run, ram_available
+from .types import Kind, Setting
 
 START_TIMEOUT = 600.0
 SETTLE = 2.0  # s: the card's memory comes back a moment after the engine is gone

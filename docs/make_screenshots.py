@@ -527,9 +527,11 @@ counters.auto = True
 ORCH.gpu_counters = counters
 
 # Benchmarks: the real tools' settings, and a made-up result
-from vram_orchestrator import bench_suite, bench_types, polystrata_install  # noqa: E402
+from vram_orchestrator import polystrata_install  # noqa: E402
 from vram_orchestrator import strata_presets as _sp  # noqa: E402
-from vram_orchestrator.bench_speed import ModelComparison  # noqa: E402
+from vram_orchestrator.benchmarks.framework import suite as bench_suite  # noqa: E402
+from vram_orchestrator.benchmarks.framework import types as bench_types  # noqa: E402
+from vram_orchestrator.benchmarks.model_comparison import ModelComparison  # noqa: E402
 
 _PROFILES = _sp.profiles_dir(next(s for s in CONFIG.services if s.kind == "polystrata"))
 polystrata_install.find = lambda svc: polystrata_install.Install(_PROFILES, "python3", _PROFILES)  # no checkout in the demo

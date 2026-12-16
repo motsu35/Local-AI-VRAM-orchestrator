@@ -8,9 +8,10 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from . import bench_suite, compositor, processes
+from . import compositor, processes
 from .adapters import Adapter, AdapterError, PollResult, RouterAdapter, make_adapter
 from .background import background
+from .benchmarks.framework import suite as bench_suite
 from .config import Config, ServiceConfig, ServiceKind, expand
 from .config_history import ConfigTracker
 from .cuda_profiler import CudaProfiler
@@ -383,7 +384,7 @@ class Orchestrator:
                        on_error=lambda e, a=action: self.notify(EventLevel.ERROR, f"{a.service}: {e}"))
         self._compositor_tick(flagged_running, now)
 
-    # ----- the GPU for a benchmark (bench_suite.py) ----------------------------------------
+    # ----- the GPU for a benchmark (benchmarks/framework/suite.py) ----------------------------------------
 
     def _observe_benchmark(self, snap, now: float) -> None:
         run = bench_suite.Suite.current

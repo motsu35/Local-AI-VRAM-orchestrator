@@ -1,4 +1,4 @@
-"""The questions of the quality check (bench_quality.py): a fixed set, so that models and their quantisations
+"""The questions of the quality check (__init__.py): a fixed set, so that models and their quantisations
 compare. Each has one right answer that a program can check. Changing a task makes older results incomparable:
 count VERSION up.
 """

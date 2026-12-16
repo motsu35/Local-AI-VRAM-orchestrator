@@ -24,8 +24,8 @@ from pathlib import Path
 import psutil
 
 from . import model_folder, organize
-from .bench_suite import in_hand
 from .benchmark import BENCH_TAG
+from .benchmarks.framework.suite import in_hand
 from .config import GlobalConfig, ServiceConfig, expand
 from .config_history import Change, ConfigHistory, Snapshot, Version, changes
 from .control import CALL_TIMEOUT

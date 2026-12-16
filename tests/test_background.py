@@ -27,7 +27,7 @@ def test_runs_named_and_reports_a_failure(caplog):
 
 def test_no_module_starts_a_thread_of_its_own():
     found = []
-    for path in sorted(PACKAGE.glob("*.py")):
+    for path in sorted(PACKAGE.rglob("*.py")):
         if path.name == "background.py":
             continue
         for node in ast.walk(ast.parse(path.read_text())):

@@ -33,7 +33,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from .background import background
-from .bench_suite import in_hand
+from .benchmarks.framework.suite import in_hand
 from .config import APP_DIR, DEFAULT_UPDATE_URL
 from .control import RpcError
 from .events import EventLevel
@@ -194,11 +194,13 @@ def load_everything() -> None:
     version's, in a process of the old one."""
     import vram_orchestrator
 
-    for info in pkgutil.iter_modules(vram_orchestrator.__path__):
+    # (What cannot be imported, such as a GUI module without Qt, is left out.)
+    skipped = lambda name: log.debug("Not loaded: %s", name)  # noqa: E731
+    for info in pkgutil.walk_packages(vram_orchestrator.__path__, "vram_orchestrator.", onerror=skipped):
         try:
-            importlib.import_module(f"vram_orchestrator.{info.name}")
-        except ImportError:  # a GUI module, without Qt
-            log.debug("Not loaded: %s", info.name)
+            importlib.import_module(info.name)
+        except Exception:  # noqa: BLE001 - a benchmark of the user's own may do anything
+            skipped(info.name)
 
 
 # ----- when, and what is in the way ------------------------------------------------------------------------

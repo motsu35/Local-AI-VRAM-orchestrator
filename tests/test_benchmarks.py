@@ -17,19 +17,26 @@ from PySide6.QtWidgets import QCheckBox
 from tests.bench_files import SERVER
 from tests.fakes import fake_view
 from tests.model_files import PolyStrata, model
-from vram_orchestrator import bench_formats as F
-from vram_orchestrator import bench_parallel as B
-from vram_orchestrator import bench_servers as V
-from vram_orchestrator import bench_suite as S
-from vram_orchestrator import bench_types as Y
 from vram_orchestrator import control
 from vram_orchestrator import strata_presets as presets
-from vram_orchestrator.bench_suite import BenchError, Suite, Tool
-from vram_orchestrator.bench_types import Column, Kind, Phase, Setting, Table
+from vram_orchestrator.benchmarks import parallel_requests as B
+from vram_orchestrator.benchmarks import weight_formats as F
+from vram_orchestrator.benchmarks.framework import servers as V
+from vram_orchestrator.benchmarks.framework import suite as S
+from vram_orchestrator.benchmarks.framework import types as Y
+from vram_orchestrator.benchmarks.framework.suite import BenchError, Suite, Tool
+from vram_orchestrator.benchmarks.framework.types import (
+    Column,
+    Kind,
+    Phase,
+    Setting,
+    Table,
+)
 from vram_orchestrator.config import Config
 from vram_orchestrator.control import RpcError
 from vram_orchestrator.gpu import GpuSnapshot
 from vram_orchestrator.scheduler import MiB
+
 
 def until(what, seconds: float = 30.0):
     deadline = time.monotonic() + seconds

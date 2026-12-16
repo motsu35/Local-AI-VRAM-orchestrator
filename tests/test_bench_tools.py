@@ -10,15 +10,26 @@ import pytest
 
 from tests.bench_files import SERVER, right_answer, right_answers
 from tests.model_files import PolyStrata, model
-from tests.test_benchmarks import finish, free_port, nothing_left, suite_for  # noqa: F401 (the fixture is autouse)
-from vram_orchestrator import bench_servers as V
-from vram_orchestrator import bench_tasks as T
-from vram_orchestrator import bench_types as Y
+from tests.test_benchmarks import (  # noqa: F401 (the fixture is autouse)
+    finish,
+    free_port,
+    nothing_left,
+    suite_for,
+)
 from vram_orchestrator import strata_presets as presets
-from vram_orchestrator.bench_client import Answer
-from vram_orchestrator.bench_quality import run_code
-from vram_orchestrator.bench_suite import BenchError, Run
-from vram_orchestrator.bench_types import BenchState, Column, Phase, Setting, Table
+from vram_orchestrator.benchmarks.framework import servers as V
+from vram_orchestrator.benchmarks.framework import types as Y
+from vram_orchestrator.benchmarks.framework.client import Answer
+from vram_orchestrator.benchmarks.framework.suite import BenchError, Run
+from vram_orchestrator.benchmarks.framework.types import (
+    BenchState,
+    Column,
+    Phase,
+    Setting,
+    Table,
+)
+from vram_orchestrator.benchmarks.quality import run_code
+from vram_orchestrator.benchmarks.quality import tasks as T
 from vram_orchestrator.config import Config, ServiceConfig
 from vram_orchestrator.control import RpcError
 
@@ -344,7 +355,7 @@ def test_weight_formats_lists_moe_models_and_takes_their_shape(both, tmp_path):
     assert Y.resolved(info.settings, typed, {}) == {} and Y.resolved(info.settings, typed, {"hidden": 2048}) == {"hidden": 2048}
     import re
 
-    from vram_orchestrator.bench_formats import SOURCE
+    from vram_orchestrator.benchmarks.weight_formats import SOURCE
 
     known = re.findall(r'\{\d+, "(\w+)"\}', SOURCE.read_text())
     assert sorted(known) == sorted(spec["formats"].choices) and sum(spec["formats"].groups.values(), []) == spec["formats"].choices

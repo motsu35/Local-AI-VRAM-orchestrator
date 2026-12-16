@@ -20,8 +20,9 @@ import random
 import re
 import statistics
 
-from .bench_client import Answer, why
-from .bench_servers import (
+from ..perf import format_tokens
+from .framework.client import Answer, why
+from .framework.servers import (
     Server,
     Step,
     StrataSource,
@@ -29,9 +30,8 @@ from .bench_servers import (
     long_text,
     port_setting,
 )
-from .bench_suite import BenchError, Run, Tool
-from .bench_types import Best, Column, Kind, Setting, Table
-from .perf import format_tokens
+from .framework.suite import BenchError, Run, Tool
+from .framework.types import Best, Column, Kind, Setting, Table
 
 WARMUP_TOKENS = 128
 CONTEXT_REPLY = 32

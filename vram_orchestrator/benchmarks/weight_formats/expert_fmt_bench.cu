@@ -2,7 +2,7 @@
 // PolyStrata's own decode kernel (strata::kernels::native_mmvq_ids, called the way strata-poly's Engine::moe_card
 // calls it for experts held in VRAM: gate and up as one call of 2*FF rows, then down).
 //
-// Built and run by vram_orchestrator/bench_formats.py (Performance -> Benchmarks); it can also be run by hand:
+// Built and run by __init__.py beside it (Performance -> Benchmarks); it can also be run by hand:
 //
 //     expert_fmt_bench [--hidden 2048] [--ff 512] [--experts 8] [--formats IQ4_XS,Q4_K,...]
 //                      [--pool 0] [--vram-frac 0.6] [--rounds 15]
@@ -16,7 +16,7 @@
 // Before timing, every format's output is compared with a float64 product of ggml's dequantized weights; the
 // remaining difference is the q8_1 rounding of the activations (about 0.5-1.5%).  Over 5% is reported as MISMATCH.
 //
-// Output, one record per line (parsed by bench_formats.py):
+// Output, one record per line (parsed by __init__.py):
 //     INFO,<key>,<value>                 device and settings
 //     WARN,<text>
 //     SKIP,<format>,<reason>             a format this engine build or shape cannot run

@@ -1,4 +1,4 @@
-"""What a benchmark (bench_suite.Tool) declares and shows: its settings, its tables, its runs. Plain data,
+"""What a benchmark (suite.Tool) declares and shows: its settings, its tables, its runs. Plain data,
 which the control API carries, the GUI draws (bench_tab.py), and state/benchmarks keeps. A field added here
 needs a plain default: the results of older versions do not have it."""
 
@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from .control import RpcError
+from ...control import RpcError
 
 MODEL = "model"  # the key of the setting that names the model, where a tool has one
 
