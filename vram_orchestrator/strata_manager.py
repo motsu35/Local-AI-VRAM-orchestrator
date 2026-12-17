@@ -11,11 +11,11 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from . import completion, strata_packs, strata_templates
+from . import completion, polystrata_install, strata_packs, strata_templates
 from . import strata_presets as S
 from .config import arg_value
 from .config_history import Version
-from .control import CALL_TIMEOUT
+from .control import CALL_TIMEOUT, RpcError
 from .estimate import Estimate, Finding, GiB, Level, Machine, Weights, gb, whole
 from .estimate_strata import RAM_KEPT_FREE, estimate, is_poly, last_load
 from .memory_report import read_files, strata_log
@@ -214,22 +214,11 @@ class StrataManager(ModelManager):
             return Check(Status.OK, f"complete: {pack}")
         return Check(Status.BAD, f"{why} ({pack})")
 
-    def _python(self, root: Path) -> str:
-        """PolyStrata's own Python (its tools need its packages): the one its service runs with."""
-        argv = self.svc.argv() if self.svc is not None else []
-        if argv and re.fullmatch(r"python[\d.]*", Path(argv[0]).name):
-            return argv[0]
-        own = root / ".venv" / "bin" / "python"
-        if not own.is_file():
-            raise StoreError(f"PolyStrata's Python was not found ({own}).")
-        return str(own)
-
-    def _root(self) -> Path:
-        root = completion.polystrata_root(self.store.directory)
-        if root is None or not (root / "tools" / "strata_tokenizer.py").is_file():
-            raise StoreError("PolyStrata's own tools were not found beside its profiles, and they build the packs. Check "
-                             "the --config path in the PolyStrata service's command.")
-        return root
+    def _install(self) -> polystrata_install.Install:
+        try:
+            return polystrata_install.find(self.svc)
+        except RpcError as e:
+            raise StoreError(str(e)) from None
 
     def occupied(self) -> str:
         if PackJob.current is not None and not PackJob.current.finished:
@@ -247,11 +236,11 @@ class StrataManager(ModelManager):
         if self._loaded() & set(configs):
             raise StoreError(f"{model.name} is loaded, so its pack is in use. Unload it first (tray menu).")
         pack = self._pack_folder(model, configs)
-        root = self._root()
+        install = self._install()
         others = [m for m in self._scan(folder).models if m.path != model.path and self.pack_of(m) == pack]
         if others:
             raise StoreError(f"{pack} is the pack of {others[0].name} too; give one of them a pack of its own first.")
-        job = PackJob(key, model.name, model.path, pack, self._native(model), self._python(root), root)
+        job = PackJob(key, model.name, model.path, pack, self._native(model), install.python, install.root)
         try:
             PackJob.start(job)
         except PackError as e:
@@ -363,7 +352,7 @@ class StrataManager(ModelManager):
                 h = strata_packs.header(model.path)
                 if h is None:
                     raise StoreError("The model's header cannot be read.")
-                like, root = self._like(target.native), self._root()
+                like, root = self._like(target.native), self._install().root
                 exe = str(like["exe"]) if like else str(root / strata_templates.ENGINES[target.native])
                 cfg = strata_templates.from_template(
                     shape, target, name, folder, root, like, self.machine(), Weights.of(read_files([model.path])),

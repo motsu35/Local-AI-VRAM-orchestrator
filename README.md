@@ -160,6 +160,7 @@ More in [Installing](docs/INSTALL.md).
 | [PolyStrata](docs/POLYSTRATA.md) | The launcher, the Open WebUI filter, its profiles |
 | [GPU memory](docs/GPU.md) | The GPU process viewer, compositing GPU switching |
 | [Performance](docs/PERFORMANCE.md) | Requests, where speeds come from, the timeline, bottlenecks, memory |
+| [Benchmarks](docs/BENCHMARKS.md) | Comparing models, context and parallel speed, drafting, quality, weight formats, and how they measure |
 | [Profiling](docs/PROFILING.md) | The CUDA profiler and the GPU counter helper |
 | [Logs](docs/LOGS.md) | The Logs tab, Show log and the log viewer, log files |
 | [Headless](docs/HEADLESS.md) | Running on a VM or server, controlled from your desktop over SSH |
@@ -168,3 +169,6 @@ To support another tool, point your AI coding agent at [`ADDING_A_TOOL.md`](ADDI
 example: *"Read ADDING_A_TOOL.md and add support for SwarmUI. It is installed at `~/ai/SwarmUI` and
 its API runs on `http://127.0.0.1:7801`."* A tool that only needs starting and stopping needs no
 code at all: add it as a **Generic** service.
+
+Benchmarks of your own are one file each, found by themselves: see
+[Adding a benchmark](vram_orchestrator/benchmarks/README.md).

@@ -10,13 +10,15 @@ from __future__ import annotations
 from .estimate import SPARE, Estimate, GiB, Level, Machine, Weights, cpu_threads, gb, tokens, trained_context, whole
 from .gguf import BASE_OVERHEAD, kv_cache_bytes
 from .memory_report import ModelFiles
+from .presets import DEFAULTS
+from .presets import options as options_of
 
 # A preset may spell a setting any way llama-server does: every spelling -> the long one.
 _SPELLINGS = {
     "c": "ctx-size", "ngl": "n-gpu-layers", "gpu-layers": "n-gpu-layers", "ncmoe": "n-cpu-moe", "cmoe": "cpu-moe",
     "ctk": "cache-type-k", "ctv": "cache-type-v", "t": "threads", "ot": "override-tensor", "m": "model",
     "mm": "mmproj", "md": "model-draft", "spec-draft-model": "model-draft", "lm": "load-mode", "ub": "ubatch-size",
-    "nkvo": "no-kv-offload", "fa": "flash-attn",
+    "nkvo": "no-kv-offload", "np": "parallel", "fa": "flash-attn",
 }
 _OFF = {"0", "off", "false", "no", "disabled"}
 
@@ -35,6 +37,11 @@ def normal(options: dict[str, str]) -> dict[str, str]:
             key, value = key[3:], "on" if value.strip().lower() in _OFF else "off"
         out[key] = value
     return out
+
+
+def effective(sections: dict[str, str], name: str) -> dict[str, str]:
+    """A model's options by their long names, the defaults ([*]) it inherits included."""
+    return {**normal(options_of(sections.get(DEFAULTS, ""))), **normal(options_of(sections.get(name, "")))}
 
 
 def estimate(options: dict[str, str], files: ModelFiles, meta: dict, machine: Machine, margin: int) -> Estimate:

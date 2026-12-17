@@ -11,16 +11,19 @@ PACKAGE = Path(__file__).resolve().parent.parent / "vram_orchestrator"
 
 def test_relative_imports_resolve():
     missing = []
-    for path in sorted(PACKAGE.glob("*.py")):
+    for path in sorted(PACKAGE.rglob("*.py")):
+        # The package a module is in: what `.` stands for in it.
+        package = ("vram_orchestrator", *path.parent.relative_to(PACKAGE).parts)
         for node in ast.walk(ast.parse(path.read_text())):
-            if not (isinstance(node, ast.ImportFrom) and node.level == 1):
+            if not (isinstance(node, ast.ImportFrom) and node.level):
                 continue
-            module = "vram_orchestrator" + (f".{node.module}" if node.module else "")
+            assert node.level <= len(package), f"{path}:{node.lineno}"
+            module = ".".join([*package[:len(package) - node.level + 1], *([node.module] if node.module else [])])
             mod = importlib.import_module(module)
             for alias in node.names:
                 if not hasattr(mod, alias.name):
                     try:
                         importlib.import_module(f"{module}.{alias.name}")
                     except ImportError:
-                        missing.append(f"{path.name}:{node.lineno}: {module} has no {alias.name}")
+                        missing.append(f"{path.relative_to(PACKAGE)}:{node.lineno}: {module} has no {alias.name}")
     assert not missing, "\n".join(missing)

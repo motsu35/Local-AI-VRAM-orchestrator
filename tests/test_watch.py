@@ -11,8 +11,9 @@ from types import SimpleNamespace
 import pytest
 import shiboken6
 
-from tests.fakes import view_for
+from tests.fakes import fake_view, view_for
 from vram_orchestrator.config import Config, GlobalConfig, ServiceConfig
+from vram_orchestrator.updater import UpdateStatus
 from vram_orchestrator.watch import Rule, Watcher, exactly, models
 
 
@@ -209,7 +210,7 @@ def test_tab_ignores_changes_while_benchmarking(tab):
 
 
 def test_every_icon_style_draws_and_fills(qapp):
-    from vram_orchestrator.tray import ICON_STYLES, draw_icon
+    from vram_orchestrator.tray_icons import ICON_STYLES, draw_icon
 
     seen = set()
     for style in ICON_STYLES:
@@ -225,10 +226,11 @@ def test_every_icon_style_draws_and_fills(qapp):
 def test_icon_choice_is_saved_and_followed(qapp, monkeypatch):
     from vram_orchestrator import tray as tray_mod
     from vram_orchestrator.settings_dialog import SettingsDialog
+    from vram_orchestrator.tray_icons import ICON_STYLES
 
     d = SettingsDialog(Config())
     try:
-        assert d.general.tray_icon.currentData() == "chip" and d.general.tray_icon.count() == len(tray_mod.ICON_STYLES)
+        assert d.general.tray_icon.currentData() == "chip" and d.general.tray_icon.count() == len(ICON_STYLES)
         d.general.tray_icon.setCurrentIndex(d.general.tray_icon.findData("cloud"))
         d._save()
         assert d.config.general.tray_icon == "cloud"
@@ -242,9 +244,62 @@ def test_icon_choice_is_saved_and_followed(qapp, monkeypatch):
     t.orch = SimpleNamespace(config=Config(general=GlobalConfig(tray_icon="server")),
                              status=lambda: {"gpu": {"available": False, "total": 0, "free": 0}, "queue": [],
                                              "services": []},
-                             drain_events=lambda: [])
+                             drain_events=lambda: [], update=UpdateStatus())
+    t._blink = tray_mod.UpdateBlink(lambda on: None)
     t.config, t._settings, t._signature, t._speed_actions = Config(), None, None, {}
     t.icon = SimpleNamespace(setIcon=lambda i: None, setToolTip=lambda s: None)
     t.rebuild_menu = lambda status=None: None
     t.refresh()
     assert drawn == ["server"] and t.config.general.tray_icon == "server"  # follows the orchestrator's config
+
+
+def test_the_tray_blinks_while_an_update_is_waiting(qapp, monkeypatch):
+    """The usual icon first (the notification shows the update's), then the update's for a moment, and so on."""
+    import time
+
+    from vram_orchestrator.tray import TOAST_MS, UpdateBlink
+
+    assert (UpdateBlink.SHOW_MS, UpdateBlink.REST_MS) == (1000, 9000) and UpdateBlink.REST_MS > TOAST_MS
+    monkeypatch.setattr(UpdateBlink, "SHOW_MS", 20)
+    monkeypatch.setattr(UpdateBlink, "REST_MS", 60)
+    shown = []
+    blink = UpdateBlink(shown.append)
+
+    def spin(until):
+        deadline = time.monotonic() + 5
+        while not until():
+            assert time.monotonic() < deadline
+            qapp.processEvents()
+
+    blink.set(False)
+    assert not blink._timer.isActive()
+    blink.set(True)
+    blink.set(True)  # every refresh says so: it goes on, it does not start over
+    assert not blink.on and shown == []
+    spin(lambda: len(shown) >= 4)
+    assert shown[:4] == [True, False, True, False]
+    spin(lambda: blink.on)
+    blink.set(False)  # applied, or checking was turned off
+    assert not blink.on and shown[-1] is False and not blink._timer.isActive()
+
+
+def test_the_tray_shows_the_update_icon_only_for_the_blink(qapp, monkeypatch):
+    from vram_orchestrator import tray as tray_mod
+
+    orch = fake_view(update=UpdateStatus(available=True))
+    t = tray_mod.Tray(qapp, orch)
+    try:
+        t.timer.stop()
+        icons = []
+        monkeypatch.setattr(t.icon, "setIcon", icons.append)
+        t.refresh()
+        assert icons[-1].cacheKey() == t._usage_icon.cacheKey()
+        t._blink._turn()
+        t.refresh()  # the figures are refreshed meanwhile; the icon stays
+        assert icons[-1].cacheKey() == tray_mod.update_icon().cacheKey()
+        orch.update = UpdateStatus()
+        t.refresh()
+        assert icons[-1].cacheKey() == t._usage_icon.cacheKey()
+    finally:
+        t._blink.set(False)
+        t.icon.hide()

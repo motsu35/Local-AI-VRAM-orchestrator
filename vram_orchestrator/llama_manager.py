@@ -15,7 +15,7 @@ from . import presets as P
 from .benchmark import PRESETS_LOCK
 from .config_history import Version
 from .estimate import Estimate, Finding, Level, Machine, Weights, trained_context, whole
-from .estimate_llama import estimate, long_name, normal
+from .estimate_llama import effective, estimate, long_name, normal
 from .gguf import MiB
 from .memory_report import read_files
 from .model_folder import FoundModel
@@ -145,8 +145,7 @@ class LlamaManager(ModelManager):
 
     def _effective(self, name: str) -> dict[str, str]:
         """Its options by their long names, the defaults it inherits included."""
-        sections = self._presets().sections
-        return {**normal(P.options(sections.get(P.DEFAULTS, ""))), **normal(P.options(sections.get(name, "")))}
+        return effective(self._presets().sections, name)
 
     def _margin(self) -> int:
         return self.orch.config.general.safety_margin_mb * MiB if self.orch is not None else 0

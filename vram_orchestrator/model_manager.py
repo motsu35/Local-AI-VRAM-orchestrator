@@ -24,7 +24,8 @@ from pathlib import Path
 import psutil
 
 from . import model_folder, organize
-from .benchmark import BENCH_TAG, Job
+from .benchmark import BENCH_TAG
+from .benchmarks.framework.suite import in_hand
 from .config import GlobalConfig, ServiceConfig, expand
 from .config_history import Change, ConfigHistory, Snapshot, Version, changes
 from .control import CALL_TIMEOUT
@@ -313,7 +314,7 @@ class ModelManager:
 
     def occupied(self) -> str:
         """What works with the models' files or configs now, so that they must stay ("": nothing)."""
-        return "A benchmark is running" if Job.active else ""
+        return "A benchmark is running" if in_hand() else ""
 
     def organize(self, folder: str, token: str, keys: list[str]) -> str:
         """Carry out the plan the user confirmed (`token`) for the models `keys`. Returns what was done."""

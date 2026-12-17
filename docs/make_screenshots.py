@@ -526,6 +526,35 @@ counters.state = "ready"
 counters.auto = True
 ORCH.gpu_counters = counters
 
+# Benchmarks: the real tools' settings, and a made-up result
+from vram_orchestrator import polystrata_install  # noqa: E402
+from vram_orchestrator import strata_presets as _sp  # noqa: E402
+from vram_orchestrator.benchmarks.framework import suite as bench_suite  # noqa: E402
+from vram_orchestrator.benchmarks.framework import types as bench_types  # noqa: E402
+from vram_orchestrator.benchmarks.model_comparison import ModelComparison  # noqa: E402
+
+_PROFILES = _sp.profiles_dir(next(s for s in CONFIG.services if s.kind == "polystrata"))
+polystrata_install.find = lambda svc: polystrata_install.Install(_PROFILES, "python3", _PROFILES)  # no checkout in the demo
+_BENCH_TOOLS = bench_suite.Suite(SimpleNamespace(config=CONFIG), None, demo / "benchmarks")
+_BENCH_INFOS = _BENCH_TOOLS.infos()
+_BENCH = bench_types.BenchState(
+    "models", "20261204-193002", {s.key: s.default for s in _BENCH_INFOS[0].settings},
+    time.mktime((2026, 12, 4, 19, 30, 2, 0, 0, -1)), bench_types.Phase.DONE, progress=1.0, seconds=1260,
+    folder="state/benchmarks/models/20261204-193002",
+    tables=[bench_types.Table("Models", ModelComparison.COLUMNS, [
+        ["Qwen3-30B-A3B-Q4_K_M (llama.cpp)", "48.3", "1,210", "6.7", "41.9", "19", "10.6", "18.6", ""],
+        ["gemma-3-12b-it-Q6_K (llama.cpp)", "31.5", "1,874", "4.3", "28.8", "9", "10.9", "2.1", ""],
+        ["qwen3.8-flash-next-iq3_s (PolyStrata)", "52.8", "655", "12.4", "44.1", "41", "11.2", "47.5", ""],
+        ["qwen4-35b-a3b-ud-iq4_xs (PolyStrata)", "131.4", "590", "13.8", "112.6", "24", "11.1", "17.9", ""]],
+        note="Long prompt: about 8,000 tokens. Context: 32,768.")])
+ORCH.benchmarks = lambda: _BENCH_INFOS
+ORCH.benchmark_state = lambda: None
+ORCH.benchmark_runs = lambda tool: [
+    bench_types.RunInfo(_BENCH.run, _BENCH.started, _BENCH.phase, "All 4", _BENCH.seconds)
+] if tool == _BENCH.tool else []
+ORCH.benchmark_facts = _BENCH_TOOLS.facts
+ORCH.benchmark_result = lambda tool, run: _BENCH
+
 # ----- shooting ---------------------------------------------------------------------------------
 
 
@@ -558,6 +587,7 @@ def with_tooltip(base: QPixmap, html: str, at: QPoint) -> QPixmap:
 
 def shoot_tray() -> None:
     from vram_orchestrator import tray as tray_mod
+    from vram_orchestrator import tray_icons  # noqa: E402
 
     t = tray_mod.Tray.__new__(tray_mod.Tray)  # the menu only, no tray icon or timers
     t.app, t.orch, t.config = app, ORCH, CONFIG
@@ -567,7 +597,7 @@ def shoot_tray() -> None:
     t.rebuild_menu(status())
     settle()
     menu = t.menu.grab()
-    pm = on_mock_desktop(menu, tray_mod.draw_icon(0.62, True, True).pixmap(64, 64))
+    pm = on_mock_desktop(menu, tray_icons.draw_icon(0.62, True, True).pixmap(64, 64))
     OUT.mkdir(parents=True, exist_ok=True)
     pm.save(str(OUT / "tray_menu.png"))
     print("wrote", OUT / "tray_menu.png")
@@ -746,6 +776,17 @@ def shoot_settings() -> None:
     mem.usage.topLevelItem(1).setExpanded(False)  # RAM closed: VRAM and Disk both show
     settle()
     save(dlg, "performance_memory.png")
+
+    perf.setCurrentIndex(3)
+    bench = perf.benchmarks
+    deadline = time.monotonic() + 5
+    while (bench.page() is None or not bench.page().tables.count()) and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.02)
+    bench.page().settings.header.click()
+    dlg.resize(1250, 760)
+    settle()
+    save(dlg, "performance_benchmarks.png")
 
     # Timeline, profiler closed: a minute of ComfyUI and llama.cpp
     dlg.resize(1400, 900)

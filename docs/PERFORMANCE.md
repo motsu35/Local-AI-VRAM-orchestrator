@@ -1,7 +1,8 @@
 # Performance
 
-**Settings → Performance** has two views: **Requests**, for what is running now and the last
-requests, and **Timeline**, for what each tool was doing moment by moment, and what held it up. The
+**Settings → Performance** has four views: **Requests**, for what is running now and the last
+requests; **Timeline**, for what each tool was doing moment by moment, and what held it up;
+**Memory**, for where a loaded model's memory goes; and **Benchmarks**, measurements you start. The
 [CUDA profiler and GPU counters](PROFILING.md) sit under the timeline.
 
 ## Requests
@@ -168,3 +169,15 @@ Each figure says where it comes from, and none is guessed (`?`: the tool does no
 - **PolyStrata** reports where its routed experts are, not its other weights, KV cache and
   buffers: those are `?` on the left and in "not accounted for" at the top.
 - Other tools show their measured totals only.
+
+## Benchmarks
+
+![Performance → Benchmarks](images/performance_benchmarks.png)
+
+Measurements you start: choose one on the left, and its settings, **Start benchmark** and the results are on
+the right. There are ones that compare your models, find how a model slows down as its context fills or
+with several requests at once, try MTP and DFlash2, check whether a smaller quantisation still answers
+well, and time every weight format on your GPU.
+
+What each tells and how it measures: [Benchmarks](BENCHMARKS.md). To add your own:
+[its README](../vram_orchestrator/benchmarks/README.md).

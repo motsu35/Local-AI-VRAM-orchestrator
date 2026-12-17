@@ -15,6 +15,7 @@ Rules:
   unload is called off) instead of switching models between every step. A forced head does not wait,
   nor one that has waited `follow_up_cap` (then the switch follows the current job).
 - Services idle longer than their idle_timeout are asked to unload.
+- While one service has the GPU to itself (`exclusive`), nothing is granted to the others.
 """
 
 from __future__ import annotations
@@ -136,6 +137,8 @@ class Scheduler:
     queue: dict[tuple[str, str], Request] = field(default_factory=dict)
     reservations: list[Reservation] = field(default_factory=list)
     grants: dict[tuple[str, str], float] = field(default_factory=dict)
+    # This service has the GPU alone (a benchmark): nothing else is granted until it is done.
+    exclusive: str | None = None
     gpu_available: bool = False
     total: int = 0
     free: int = 0
@@ -350,6 +353,8 @@ class Scheduler:
     def _evaluate(self, now: float) -> None:
         head: Request | None = None
         for req in self._ordered():
+            if self.exclusive is not None and req.service != self.exclusive:
+                continue
             if head is not None and (head.forced or now - head.created >= self.starvation_seconds):
                 break  # nothing skips past a forced or starved head
             if self.services[req.service].unload is None and self._fits(req):
@@ -430,6 +435,8 @@ class Scheduler:
 
     def _wait_reason(self, req: Request, now: float) -> str:
         s = self.services[req.service]
+        if self.exclusive is not None and req.service != self.exclusive:
+            return "a benchmark has the GPU to itself until it is done"
         if s.unload is not None:
             return "waiting for this service's models to unload"
         need = self._effective_bytes(req) / 1024**3

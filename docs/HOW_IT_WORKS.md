@@ -118,10 +118,11 @@ Both are in the Logs tab: see [Logs](LOGS.md).
 | `config.example.toml` | The example setup, for the folder layout in the README (paths use `${VRAM_ORCH_ROOT}` / `${VRAM_ORCH_APP}`) |
 | `llama-presets.ini` | llama-server model presets, copied from `llama-presets.example.ini` on first start; edit in Settings → llama.cpp presets (not in git) |
 | `strata-presets.ini` | Defaults for PolyStrata's profiles, copied from `strata-presets.example.ini` on first start; edit in Settings → Strata presets (not in git) |
-| `state/` | Logs, raw console output, measured model sizes, the model configs' [history](MODELS.md#config-history), profiler captures, copies of a remote orchestrator's logs; readable only by you (not in git) |
+| `state/` | Logs, raw console output, measured model sizes, the model configs' [history](MODELS.md#config-history), [benchmark](BENCHMARKS.md) results and builds, profiler captures, copies of a remote orchestrator's logs; readable only by you (not in git) |
 | `plugins/` | Tool plugins, the PolyStrata launcher, the Open WebUI filter, `install_plugins.sh` (and its answers, `.install.conf`, not in git) |
 | `vram_orchestrator/` | The app: scheduler, GPU monitor, process manager, adapters, APIs, GUI, uninstaller |
 | `helpers/` | The GPU counter helper (the only code that runs as root) and its install script (see [Profiling](PROFILING.md#gpu-counters)); the headless systemd unit and its install script (see [Headless](HEADLESS.md)) |
 | `tests/` | pytest suite |
 | `docs/` | This documentation, its screenshots and `make_screenshots.py` |
 | `ADDING_A_TOOL.md` | Guide for an AI agent adding support for a new tool |
+| `vram_orchestrator/benchmarks/` | The [benchmarks](BENCHMARKS.md), one file or folder each, with a README and a guide for an AI agent adding one |

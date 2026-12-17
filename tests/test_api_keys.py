@@ -111,7 +111,7 @@ def test_the_orchestrators_calls_carry_the_key(keyed):
 def test_every_call_to_a_service_goes_through_the_key():
     """Outside adapters.py nothing calls http_json itself: service_json or an adapter adds the key."""
     found = []
-    for path in sorted(PACKAGE.glob("*.py")):
+    for path in sorted(PACKAGE.rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Call):
                 name = node.func.id if isinstance(node.func, ast.Name) else None

@@ -66,7 +66,7 @@ class InProcess:
         pass  # the same clock
 
     def __init__(self, service: control.ControlService):
-        control._register_defaults()
+        control.register_defaults()
         self.service = service
 
     def call(self, method: str, *args, timeout: float = control.CALL_TIMEOUT):
@@ -90,7 +90,7 @@ class SocketTransport:
     """Calls over a control socket, and keeps the offset between the two machines' clocks."""
 
     def __init__(self, path: Path | str):
-        control._register_defaults()
+        control.register_defaults()
         self.path = str(path)
         self.offset = 0.0
         self._samples: deque[tuple[float, float]] = deque(maxlen=20)  # (round trip, offset)
