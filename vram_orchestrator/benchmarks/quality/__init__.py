@@ -38,12 +38,13 @@ class Quality(Tool):
     id = "quality"
     order = 50
     title = "Quality check"
-    about = (f"Whether a model, or a smaller quantisation of it, still answers well: {len(T.TASKS)} small fixed tasks with one right "
-             "answer each: Python functions (run in a sandbox against checks), tool calls, and questions. A few minutes per model.")
+    about = (f"Whether a model, or a smaller quantisation of it, still answers well: small fixed tasks with one right answer each: tool "
+             "calls and questions, and, if you turn them on in the settings, Python functions that are run to check them. A few "
+             "minutes per model.")
     COLUMNS = [
         Column("Model", "The config: a llama.cpp preset or a PolyStrata profile.", text=True),
         Column("Right", "The share of all tasks that it got right.", best=Best.HIGH, main=True),
-        Column("Code", "Python functions that pass every check.", best=Best.HIGH),
+        Column("Code", "Python functions that pass every check (with Run code tasks on).", best=Best.HIGH),
         Column("Tool calls", "The right tool with the right arguments, or none when none is needed.", best=Best.HIGH),
         Column("Answers", "Questions: sums, reading code, finding a fact, keeping to a format.", best=Best.HIGH),
         Column("Time s", "For all the tasks, without loading the model.", best=Best.LOW),
@@ -59,8 +60,9 @@ class Quality(Tool):
     def settings(self, config) -> list[Setting]:
         return [
             models_setting(config),
-            Setting("code", "Run code tasks", Kind.BOOL, True, "The models write Python functions, which are run in a crude sandbox "
-                    "to check them. Uncheck it for models you do not trust: no code is run then.", warning=CODE_WARNING),
+            Setting("code", "Run code tasks", Kind.BOOL, False, "Adds tasks for which the models write Python functions, which are "
+                    "run in a crude sandbox to check them. Only for models you trust. Unchecked, no code is run.",
+                    warning=CODE_WARNING),
             Setting("thinking", "Let them think", Kind.BOOL, False, "Better answers, and several times as long. A model that "
                     "cannot think is not changed by it."),
             Setting("tokens", "Longest answer", Kind.INT, 2048, "Tokens; an answer cut off here is wrong. With thinking, at least "

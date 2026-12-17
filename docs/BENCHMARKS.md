@@ -86,20 +86,20 @@ it compares to no drafting, and how many guesses were right.
 
 ## Quality check
 
-22 small tasks, always the same, each with one right answer that a program can check: 8 Python
-functions, 7 uses of tools (the right one, with the right arguments, or none), and 7 questions (sums,
-reading code, finding a fact, keeping to a format). It is made to compare the quantisations of a model
-and to notice the one that got too small; it is not a ranking of models. One task is about 5%, so a
-difference of one or two may be chance. **What went wrong** lists the tasks each model failed, and
+14 small tasks, always the same, each with one right answer that a program can check: 7 uses of tools (the
+right one, with the right arguments, or none), and 7 questions (sums, reading code, finding a fact, keeping
+to a format). **Run code tasks**, off by default, adds 8 Python functions. It is made to compare the quantisations of a model
+and to notice the one that got too small; it is not a ranking of models. One task is about 7% (5% with
+the code tasks), so a difference of one or two may be chance. **What went wrong** lists the tasks each model failed, and
 `answers.md` in the run's folder has every answer.
 
-The functions are run to check them. They are code a model wrote, so they run in a process of their
+With the code tasks on, the functions are run to check them. They are code a model wrote, so they run in a process of their
 own that is meant to only compute: no files, network, programs or modules but a few such as `math` and
 `re`, and at most 5 seconds and 512 MB. Code that asks for more counts as wrong.
 
 **This sandbox is a crude one, written in Python.** It stops accidents, not code that means to get out, so
-do not run abliterated or untrusted models with the code tasks; the benchmark warns of it before each start.
-With **Run code tasks** unchecked in the settings no code is run, and the 14 other tasks are still checked.
+do not run abliterated or untrusted models with the code tasks. They are off until you turn them on, also when
+the last run had them, and the benchmark warns before each start with them. Without them no code is run.
 Tool calls are never carried out, only compared with the right ones. A more secure sandbox will be released
 soon.
 

@@ -68,6 +68,7 @@ def test_what_is_set_by_default_can_be_run(both, tmp_path):  # noqa: F811
         assert len({s.key for s in info.settings}) == len(info.settings)
         assert all(s.help for s in info.settings), info.id
         Y.checked(info.settings, {})
+        assert all(s.default is False for s in info.settings if s.warning), info.id  # a risk is off by default
 
 
 def test_a_file_or_a_folder_adds_one(add):

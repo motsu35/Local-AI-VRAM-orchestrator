@@ -195,7 +195,7 @@ class ToolPage(QWidget):
         """Start from what was run last: the same model, the same settings."""
         self._filled = True
         for key, value in settings.items():
-            if key in self.fields:
+            if key in self.fields and not self.fields[key].setting.warning:  # a risk is taken anew each time
                 self.fields[key].set(value)
 
     # ----- running ---------------------------------------------------------------------------------

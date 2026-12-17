@@ -38,7 +38,8 @@ class Setting:
     # field starts with for who would rather type one.
     from_model: str = ""
     manual: object = None
-    warning: str = ""  # BOOL: the risk of having it on, which the user has to agree to before each start
+    # BOOL: the risk of having it on, which the user has to agree to before each start. Off by default, always.
+    warning: str = ""
     follows: bool = False  # it is the model's whenever that says it, and typed only otherwise
 
 

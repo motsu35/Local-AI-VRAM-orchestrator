@@ -659,7 +659,7 @@ def test_a_risky_setting_asks_before_each_start(qapp, tab, monkeypatch):
 
     class Risky(Toy):
         def settings(self, config):
-            return [Setting("risk", "Risk", Kind.BOOL, True, warning="It may bite.")]
+            return [Setting("risk", "Risk", Kind.BOOL, False, warning="It may bite.")]
 
     t = tab(Risky())
     page = t.page()
@@ -674,6 +674,7 @@ def test_a_risky_setting_asks_before_each_start(qapp, tab, monkeypatch):
         spin(qapp, lambda: page.earlier.count() == n and page.start.isEnabled() and page.start.text() == "Start benchmark")
 
     monkeypatch.setattr(QMessageBox, "warning", warn)
+    page.fields["risk"].set(True)
     page.start.click()
     assert len(asked) == 1 and "It may bite." in asked[0][0] and asked[0][1] == QMessageBox.Cancel
     assert t.suite.state() is None and page.start.isEnabled() and not page.calls.busy("run")
@@ -684,6 +685,8 @@ def test_a_risky_setting_asks_before_each_start(qapp, tab, monkeypatch):
     page.fields["risk"].set(False)
     run(3)
     assert len(asked) == 3  # no risk, no question
+    page._fill({"risk": True})  # what the last run had, when the tab is opened again
+    assert page.values()["risk"] is False
 
 
 def test_the_tab_deletes_a_run(qapp, tab, monkeypatch):

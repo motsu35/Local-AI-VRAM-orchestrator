@@ -65,6 +65,8 @@ dependency to `pyproject.toml` unless the user agrees.
 - `from_model="context"` with `manual=32768` gives a number a **From the model** box. Its names are the keys of
   `FACTS` in `framework/servers.py`. The default `None` means the box is checked.
 - `warning="..."` on a `BOOL` is for one that is a risk when it is on: the user has to agree to it before each start.
+  Whatever lowers security (running code from a model, opening a port to the network, skipping a check) is off by
+  default and has one. If you think one should be on, ask the user; do not decide it yourself.
 - If it cannot run on this machine at all, raise `RpcError("why, and what to do")` (`vram_orchestrator/control.py`).
 
 ## 3. Measuring a model

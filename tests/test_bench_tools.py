@@ -266,7 +266,7 @@ def test_quality_check(both, tmp_path):
     wrong = next(m["content"] for m in T.TASKS[0].messages)
     (both.strata / "answers.json").write_text(json.dumps(answers | {wrong: {"text": "```python\ndef to_roman(n): return 'I'\n```"}}))
     suite = suite_for(both.config, tmp_path)
-    suite.start("quality", {"models": [L_MOE, P_NATIVE], "port": free_port()})
+    suite.start("quality", {"models": [L_MOE, P_NATIVE], "port": free_port(), "code": True})
     state = finish(suite)
     assert state.phase == Phase.DONE, state.error
     table, failed = state.tables
@@ -283,9 +283,9 @@ def test_quality_check_without_running_code(both, tmp_path, monkeypatch):
     (both.llama / "answers.json").write_text(json.dumps(right_answers()))
     suite = suite_for(both.config, tmp_path)
     setting = next(s for i in suite.infos() if i.id == "quality" for s in i.settings if s.key == "code")
-    assert setting.default is True and "crude" in setting.warning and "abliterated or untrusted" in setting.warning
+    assert setting.default is False and "crude" in setting.warning and "abliterated or untrusted" in setting.warning
     assert setting.label in setting.warning  # how to do without
-    suite.start("quality", {"models": [L_MOE, P_NATIVE, P_POLY], "port": free_port(), "code": False})
+    suite.start("quality", {"models": [L_MOE, P_NATIVE, P_POLY], "port": free_port()})  # as it is by default
     state = finish(suite)
     assert state.phase == Phase.DONE, state.error
     assert state.tables[0].rows[0][:5] == [L_SMALL, "100%", "–", "7/7", "7/7"] and "7%" in state.tables[0].note
