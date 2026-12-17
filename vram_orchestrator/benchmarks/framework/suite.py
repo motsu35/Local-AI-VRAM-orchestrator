@@ -55,6 +55,7 @@ log = logging.getLogger(__name__)
 RESULTS_DIR = STATE_DIR / "benchmarks"
 SERVICE = "benchmarks"  # its name in the scheduler, beside the services' ids
 RESULT = "result.json"
+BY_HAND = "Counted as correct by hand: "  # starts the note about Table.marked
 WORK = "work"  # beside the tools' results: what they keep for later runs
 LOG_LINES = 400
 STOP_WAIT = 30.0  # s a program gets to end by itself once asked
@@ -78,6 +79,8 @@ class Tool:
     title: str  # in the list
     about: str  # what it tells and how long it takes, above its settings
     order: int = 100  # its place in the list; of equals, by title
+    # The title of its table of failures, where the user may disagree: they can count a row as correct.
+    markable: str = ""
 
     def settings(self, config) -> list[Setting]:
         """What can be set. RpcError: it cannot run here, and why. Asked for often, so it has to be quick."""
@@ -91,9 +94,13 @@ class Tool:
         """Measure, and put the results into tables (run.table). BenchError: it cannot go on, and why."""
         raise NotImplementedError
 
+    def recount(self, state: BenchState) -> None:
+        """The user changed which rows of the `markable` table count as correct (Table.marked): work out the
+        figures of the other tables again, from what is in `state` alone."""
+
     def info(self, config) -> ToolInfo:
         try:
-            return ToolInfo(self.id, self.title, self.about, self.settings(config))
+            return ToolInfo(self.id, self.title, self.about, self.settings(config), markable=self.markable)
         except RpcError as e:
             return ToolInfo(self.id, self.title, self.about, [], str(e))
         except Exception as e:  # noqa: BLE001 - the others are still to be listed
@@ -330,8 +337,7 @@ class Suite:
         try:
             run.line(f"[{time.strftime('%H:%M:%S')}] {phase} after {took:.0f} s {error}".rstrip())
             ended.log = list(run.lines)
-            (run.folder / RESULT).write_bytes(control.dumps(ended))
-            (run.folder / "result.md").write_text(markdown(ended), encoding="utf-8")
+            _write(run.folder, ended)
         except OSError as e:
             log.warning("The benchmark's results could not be kept: %s", e)
         finally:
@@ -397,6 +403,31 @@ class Suite:
             if self._last is not None and self._last.folder == folder:
                 self._last = None
 
+    def mark(self, tool: str, run: str, row: int, correct: bool) -> BenchState:
+        """Count a row of the tool's table of failures as correct, or not any more. Returns the results as they
+        are then; they are kept so."""
+        t, folder = self._tool(tool), self._folder(tool, run)
+        with self._lock:
+            if Suite.current is not None and Suite.current.folder == folder:
+                raise RpcError("This run has not ended yet.")
+            state = self.result(tool, run)
+            table = next((x for x in state.tables if t.markable and x.title == t.markable), None)
+            if table is None or not 0 <= row < len(table.rows):
+                raise RpcError("There is no such row to count as correct.")
+            marked = set(table.marked or ()) - {row} | ({row} if correct else set())
+            table.marked = sorted(marked) or None
+            t.recount(state)
+            state.notes = [n for n in state.notes if not n.startswith(BY_HAND)]
+            if marked:
+                state.notes.append(BY_HAND + "; ".join(", ".join(table.rows[i][:-1]) for i in table.marked) + ".")
+            try:
+                _write(folder, state)
+            except OSError as e:
+                raise RpcError(f"The change could not be kept: {e}") from None
+            if self._last is not None and self._last.folder == folder:
+                self._last.state = state
+        return state
+
     def _folder(self, tool: str, run: str) -> Path:
         self._tool(tool)
         if not re.fullmatch(r"\d{8}-\d{6}", run):
@@ -411,6 +442,14 @@ def _name(started: float) -> str:
 def in_hand() -> bool:
     """Some benchmark runs: one of these, or one of a model's settings (benchmark.py)."""
     return bool(Job.active) or Suite.current is not None
+
+
+def _write(folder: Path, state: BenchState) -> None:
+    """Keep a run's results. The old ones stay whole until the new ones are."""
+    for name, data in ((RESULT, control.dumps(state)), ("result.md", markdown(state).encode())):
+        new = folder / f"{name}.new"
+        new.write_bytes(data)
+        new.replace(folder / name)
 
 
 def _read(path: Path) -> BenchState | None:

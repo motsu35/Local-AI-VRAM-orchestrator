@@ -120,6 +120,8 @@ with m.source.serve(run, m.name, Step("tag", context=8192)) as server:
   empty.
 - `table.add(row, tip=[("Expected", ...), ("Got", ...)])` adds a row whose last cell explains itself when the mouse
   rests on it: for what a short cell cannot say.
+- If a table lists failures the user may see differently, name it in the class: `markable = "its title"`. They can then
+  count a row as correct, and `recount(state)` works out the other tables again (see `quality/__init__.py`).
 - `run.say("What it does now", 0.4)` for the progress (0 to 1), `run.line(...)` for the log, `run.note(...)` for
   what one must know to read the results (what was left out, the context used).
 

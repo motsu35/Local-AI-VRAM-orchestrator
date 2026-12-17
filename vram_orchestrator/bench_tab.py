@@ -270,6 +270,10 @@ class ToolPage(QWidget):
             self.calls.start("delete", self.tab.orch.benchmark_delete, self.info.id, run, done=lambda _: self.load_runs(),
                              failed=self._failed)
 
+    def _mark(self, row: int, correct: bool) -> None:
+        self.calls.start("mark", self.tab.orch.benchmark_mark, self.info.id, self._state.run, row, correct, done=self._result,
+                         failed=self._failed)
+
     def _result(self, state: BenchState) -> None:
         if not self.tab.running_here(self.info.id):
             self.show_state(state)
@@ -301,7 +305,7 @@ class ToolPage(QWidget):
         if not running:
             notes.append(f"<small>Everything of this run is in {html.escape(state.folder)}</small>")
         self.notes.setText("<br>".join(notes))
-        shown = (state.run, repr(state.tables))
+        shown = (state.run, running, repr(state.tables))
         if shown != self._shown:  # a table being read is not drawn anew for nothing
             self._shown = shown
             self._draw(state.tables)
@@ -312,7 +316,6 @@ class ToolPage(QWidget):
             self.output.setPlainText(text)
             if at_end:
                 bar.setValue(bar.maximum())
-
 
     def _draw(self, tables: list) -> None:
         """The tables, each sorted as the user had the one in its place."""
@@ -327,7 +330,8 @@ class ToolPage(QWidget):
             view.hide()
             view.deleteLater()
         for t in tables:
-            self.tables.addWidget(TableView(t, self._orders.get(t.title)))
+            can_mark = bool(t.title) and t.title == self.info.markable and self._state is not None and not self._state.running
+            self.tables.addWidget(TableView(t, self._orders.get(t.title), self._mark if can_mark else None))
 
 
 def run_text(r: RunInfo) -> str:

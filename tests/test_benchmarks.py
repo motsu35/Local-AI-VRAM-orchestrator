@@ -440,7 +440,7 @@ def served(suite: Suite) -> SimpleNamespace:
     service = control.ControlService(suite.orch, headless=False)
     transport = InProcess(service)
     names = ("benchmarks", "benchmark_start", "benchmark_stop", "benchmark_state", "benchmark_runs", "benchmark_result",
-             "benchmark_delete", "benchmark_facts")
+             "benchmark_delete", "benchmark_facts", "benchmark_mark")
     return fake_view(**{n: (lambda *a, n=n: transport.call(n, *a)) for n in names})
 
 
@@ -702,6 +702,47 @@ def test_a_cell_explains_itself(qapp):
     first, second = view.tree.topLevelItem(0), view.tree.topLevelItem(1)
     assert "1 &lt; 2" in first.toolTip(1) and "&lt;img src=x&gt;\n2" in first.toolTip(1) and first.toolTip(0) == ""
     assert second.toolTip(1) == ""
+
+
+def test_a_failure_is_counted_as_correct_from_its_menu(qapp, tab):
+    from PySide6.QtCore import Qt
+
+    from vram_orchestrator.bench_results import TableView
+    from vram_orchestrator.table_tools import row_menu
+
+    class Judged(Toy):
+        markable = "Failed"
+
+        def recount(self, state):
+            state.tables[0].rows[0][0] = str(2 - len(state.tables[1].marked or ()))
+
+    def do(run):
+        run.table(Table("Wrong ones", [Column("n")], [["2"]]))
+        run.table(Table("Failed", [Column("Task", text=True), Column("Why", text=True)], [["b", "x"], ["a", "y"]]))
+
+    t = tab(Judged(do))
+    page = t.page()
+    t.suite.start("toy", {})
+    views = lambda: [page.tables.itemAt(i).widget() for i in range(page.tables.count())]  # noqa: E731
+    spin(qapp, lambda: len(views()) == 2 and page.earlier.count() == 1)
+
+    def menu(view, text):
+        item = next(view.tree.topLevelItem(i) for i in range(view.tree.topLevelItemCount()) if view.tree.topLevelItem(i).text(0) == text)
+        return row_menu(view.tree, item, 0, view.row_actions)
+
+    assert all(isinstance(v, TableView) for v in views()) and "Count" not in menu(views()[0], "2").actions()[0].text()
+    views()[1].tree.sortByColumn(0, Qt.AscendingOrder)  # the menu is the row's, not the line's
+    action = menu(views()[1], "a").actions()[0]
+    assert action.text() == "Count as correct"
+    action.trigger()
+    spin(qapp, lambda: views()[0].tree.topLevelItem(0).text(0) == "1")
+    assert views()[1].tree.topLevelItem(0).text(1) == "✓ counted as correct (y)"
+    assert "Counted as correct by hand: a." in page.notes.text() and t.suite.result("toy", page._state.run).tables[1].marked == [1]
+    action = menu(views()[1], "a").actions()[0]
+    assert action.text() == "Count as wrong again"
+    action.trigger()
+    spin(qapp, lambda: views()[0].tree.topLevelItem(0).text(0) == "2")
+    assert "by hand" not in page.notes.text()
 
 
 def test_the_tab_deletes_a_run(qapp, tab, monkeypatch):

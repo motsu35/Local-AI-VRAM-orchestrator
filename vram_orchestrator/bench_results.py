@@ -4,9 +4,10 @@ marked (types.best_rows)."""
 from __future__ import annotations
 
 import html
+from collections.abc import Callable
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtGui import QBrush, QColor, QPalette
 from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from .benchmarks.framework.types import Table, best_rows, number
@@ -16,6 +17,8 @@ from .table_tools import inspectable
 BEST_ROW = QColor(46, 160, 67, 70)  # over the table's own colour, so it suits light and dark
 BEST_CELL = QColor(46, 160, 67, 70)
 RIGHT = Qt.AlignRight | Qt.AlignVCenter
+ROW = Qt.UserRole + 1  # a row's number in the table, however it is sorted
+Mark = Callable[[int, bool], None]  # (row, it counts as correct)
 Order = tuple[int, Qt.SortOrder]
 
 
@@ -42,7 +45,8 @@ def explained(tip: list[tuple[str, str]]) -> str:
 
 
 class TableView(QWidget):
-    def __init__(self, table: Table, order: Order | None = None, parent=None):
+    def __init__(self, table: Table, order: Order | None = None, mark: Mark | None = None, parent=None):
+        """`mark`: the user can count its rows as correct, and this says so to the orchestrator."""
         super().__init__(parent)
         self.title = table.title
         self.tree = tree = QTreeWidget()
@@ -59,8 +63,8 @@ class TableView(QWidget):
             if not c.text:
                 tree.headerItem().setTextAlignment(col, RIGHT)
         best = best_rows(table)
-        for i, row in enumerate(table.rows):
-            self._add(table, i, row, best)
+        for i in range(len(table.rows)):
+            self._add(table, i, table.cells(i), best)
         for col in range(len(table.columns)):
             tree.resizeColumnToContents(col)
             tree.setColumnWidth(col, tree.columnWidth(col) + 18)
@@ -70,7 +74,8 @@ class TableView(QWidget):
             tree.setColumnHidden(col, True)
         shown = [c for col, c in enumerate(table.columns) if col not in silent]
         tree.header().setStretchLastSection(len(shown) > 1 and shown[-1].text)
-        inspectable(tree)
+        self.row_actions = (lambda item: self._actions(table, item, mark)) if mark is not None else lambda item: []
+        inspectable(tree, self.row_actions)
         # No column at first: the order the benchmark gave.
         tree.header().setSortIndicator(*(order or (-1, Qt.AscendingOrder)))
         tree.setSortingEnabled(True)
@@ -81,11 +86,14 @@ class TableView(QWidget):
         layout.setContentsMargins(0, 0, 0, 6)
         layout.addWidget(rich_label(f"<b>{html.escape(table.title)}</b>"))
         layout.addWidget(tree)
+        if mark is not None and table.rows:
+            layout.addWidget(rich_label("<small>Right-click a row to count it as correct.</small>"))
         if table.note:
             layout.addWidget(rich_label(html.escape(table.note)))
 
     def _add(self, table: Table, i: int, row: list[str], best: dict[int, set[int]]) -> None:
         item = _Row(self.tree, row)
+        item.setData(0, ROW, i)
         winner = any(c.main and i in best.get(col, ()) for col, c in enumerate(table.columns))
         for col, c in enumerate(table.columns):
             if not c.text:
@@ -102,6 +110,14 @@ class TableView(QWidget):
                 item.setToolTip(col, f"The best of this column: {row[col]}")
             if tip := (table.tips or {}).get((i, col)):
                 item.setToolTip(col, explained(tip))
+            if i in (table.marked or ()):
+                item.setForeground(col, self.palette().brush(QPalette.Disabled, QPalette.Text))
+
+    @staticmethod
+    def _actions(table: Table, item: QTreeWidgetItem, mark: Mark) -> list:
+        row = item.data(0, ROW)
+        correct = row not in (table.marked or ())
+        return [("Count as correct" if correct else "Count as wrong again", lambda: mark(row, correct))]
 
     def order(self) -> Order | None:
         """How it is sorted, for the table that takes its place; None: as it came."""

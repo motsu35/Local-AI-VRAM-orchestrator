@@ -21,7 +21,7 @@ from ..framework.servers import (
     port_setting,
 )
 from ..framework.suite import BenchError, Run, Tool
-from ..framework.types import Best, Column, Kind, Setting, Table
+from ..framework.types import BenchState, Best, Column, Kind, Setting, Table
 from . import tasks as T
 from .tasks import Area, Task
 
@@ -58,6 +58,8 @@ class Quality(Tool):
                "answers are in the run's folder (answers.md).", text=True),
     ]
 
+    markable = "What went wrong"
+
     def settings(self, config) -> list[Setting]:
         return [
             models_setting(config),
@@ -77,7 +79,7 @@ class Quality(Tool):
         tasks = [t for t in T.TASKS if t.area != Area.CODE or run.settings["code"]]
         table = Table("Models", self.COLUMNS, note=f"One task is {100 / len(tasks):.0f}% of the total: a difference of one or "
                                                    "two tasks may be chance.")
-        wrong = Table("What went wrong", self.WRONG)
+        wrong = Table(self.markable, self.WRONG)
         run.table(table)
         run.note(f"Task set {T.VERSION}, temperature 0, thinking {'on' if thinking else 'off'}.")
         if not run.settings["code"]:
@@ -110,6 +112,19 @@ class Quality(Tool):
                 table.rows.append([m.label, *["–"] * 6, why(str(e))])
         if all(row[1] == "–" for row in table.rows):
             raise BenchError(f"No model could be checked. {table.rows[0][0]}: {table.rows[0][-1]}")
+
+    def recount(self, state: BenchState) -> None:
+        tables = {t.title: t for t in state.tables}
+        wrong, areas = tables[self.markable], [c.name for c in self.COLUMNS].index(Area.CODE)
+        for row in tables["Models"].rows:
+            # "7/8" says how many tasks there were; how many are wrong, the rows that still count.
+            total = [int(cell.partition("/")[2] or 0) for cell in row[areas:areas + len(Area)]]
+            if not sum(total):
+                continue  # it could not be checked
+            failed = [r[1].partition(": ")[0] for i, r in enumerate(wrong.rows) if r[0] == row[0] and i not in (wrong.marked or ())]
+            right = [of - failed.count(area) for of, area in zip(total, Area)]
+            row[areas:areas + len(Area)] = [f"{n}/{of}" if of else "–" for n, of in zip(right, total)]
+            row[areas - 1] = f"{100 * sum(right) / sum(total):.0f}%"
 
 
 PART = 700  # characters of a text in an explanation

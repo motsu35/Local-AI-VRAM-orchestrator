@@ -732,6 +732,11 @@ class ControlService:
         self.orch.benchmarks.delete(tool, str(run))
 
     @api()
+    def benchmark_mark(self, tool: str, run: str, row: int, correct: bool):
+        """Count a row of the benchmark's table of failures as correct, or not any more; the results then."""
+        return self.orch.benchmarks.mark(tool, str(run), int(row), bool(correct))
+
+    @api()
     def benchmark_facts(self, tool: str, model: str) -> dict:
         """What the model's file says, for the settings that are left to it."""
         return self.orch.benchmarks.facts(tool, str(model))

@@ -66,12 +66,18 @@ class Table:
     unranked: list[int] | None = None  # rows that cannot be the best (their results are wrong)
     # (row, column) -> what is shown when the mouse rests on that cell, as (title, text) parts.
     tips: dict[tuple[int, int], list[tuple[str, str]]] | None = None
+    marked: list[int] | None = None  # rows the user counts as correct (ToolInfo.markable)
 
     def add(self, row: list[str], tip: list[tuple[str, str]] | None = None) -> None:
         """Add a row; `tip` explains its last cell."""
         if tip:
             self.tips = {**(self.tips or {}), (len(self.rows), len(row) - 1): tip}
         self.rows.append(row)
+
+    def cells(self, i: int) -> list[str]:
+        """A row as it is shown."""
+        row = self.rows[i]
+        return [*row[:-1], f"✓ counted as correct ({row[-1]})"] if i in (self.marked or ()) else row
 
 
 @dataclass
@@ -81,6 +87,7 @@ class ToolInfo:
     about: str
     settings: list[Setting]
     problem: str = ""  # why it cannot run here
+    markable: str = ""  # the title of the table whose rows the user can count as correct after all
 
 
 class Phase(StrEnum):
@@ -228,8 +235,8 @@ def markdown(state: BenchState) -> str:
         best = best_rows(t)
         rows = ["| " + " | ".join(cell(c.name) for c in t.columns) + " |",
                 "|" + "|".join("---" if c.text else "---:" for c in t.columns) + "|",
-                *("| " + " | ".join(f"**{cell(x)}**" if i in best.get(col, ()) else cell(x) for col, x in enumerate(row)) + " |"
-                  for i, row in enumerate(t.rows))]
+                *("| " + " | ".join(f"**{cell(x)}**" if i in best.get(col, ()) else cell(x) for col, x in enumerate(t.cells(i))) + " |"
+                  for i in range(len(t.rows)))]
         parts.append(f"**{t.title}**\n\n" + "\n".join(rows) + (f"\n\n{t.note}" if t.note else ""))
     if state.notes:
         parts.append("\n".join(f"- {n}" for n in state.notes))

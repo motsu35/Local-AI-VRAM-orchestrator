@@ -93,6 +93,10 @@ and to notice the one that got too small; it is not a ranking of models. One tas
 the code tasks), so a difference of one or two may be chance. **What went wrong** lists the tasks each model failed (rest
 the mouse on **What was wrong** for the task, what was expected and what the model gave), and `answers.md` in the run's folder has every answer.
 
+Where you see it differently (the right answer in bold, say), right-click the row and choose **Count as
+correct**. The model's figures are worked out again and kept, a note says what was counted by hand, and the
+same menu takes it back.
+
 With the code tasks on, the functions are run to check them. They are code a model wrote, so they run in a process of their
 own that is meant to only compute: no files, network, programs or modules but a few such as `math` and
 `re`, and at most 5 seconds and 512 MB. Code that asks for more counts as wrong.

@@ -279,6 +279,47 @@ def test_quality_check(both, tmp_path):
     assert not list(Path(state.folder).glob("job.*"))
 
 
+def test_counting_an_answer_as_correct(both, tmp_path):
+    """The right answer with other formatting: the user decides, and the figures follow."""
+    answers = right_answers()
+    locker = next(t for t in T.TASKS if t.name == "Find the fact").messages[0]["content"]
+    answers[locker] = {"text": "**Teal-47**"}
+    for folder in (both.llama, both.strata):
+        (folder / "answers.json").write_text(json.dumps(answers))
+    suite = suite_for(both.config, tmp_path)
+    suite.start("quality", {"models": [L_MOE, P_NATIVE], "port": free_port()})
+    first = finish(suite)
+    assert [r[:5] for r in first.tables[0].rows] == [[L_SMALL, "93%", "–", "7/7", "6/7"], [P_POLY, "93%", "–", "7/7", "6/7"]]
+    assert next(i for i in suite.infos() if i.id == "quality").markable == first.tables[1].title
+    state = suite.mark("quality", first.run, 1, True)
+    models, wrong = state.tables
+    assert [r[:5] for r in models.rows] == [[L_SMALL, "93%", "–", "7/7", "6/7"], [P_POLY, "100%", "–", "7/7", "7/7"]]
+    assert wrong.marked == [1] and models.rows[1][5:] == first.tables[0].rows[1][5:]
+    assert state.notes[-1] == f"Counted as correct by hand: {P_POLY}, Answers: Find the fact."
+    assert suite.result("quality", first.run) == state == suite.state()  # it is kept
+    folder = Path(state.folder)
+    assert "✓ counted as correct ('**Teal-47**', not 'Teal-47')" in (folder / "result.md").read_text()
+    assert not list(folder.glob("*.new"))
+    suite.mark("quality", first.run, 1, True)  # twice is once
+    back = suite.mark("quality", first.run, 1, False)
+    assert back.tables == first.tables and back.notes == first.notes
+    for row in (-1, 2):
+        with pytest.raises(RpcError, match="no such row"):
+            suite.mark("quality", first.run, row, True)
+    with pytest.raises(RpcError, match="no result"):
+        suite.mark("quality", "../x", 0, True)
+
+
+def test_only_a_run_that_ended_can_be_marked(both, tmp_path):
+    (both.llama / "hang").touch()
+    suite = suite_for(both.config, tmp_path)
+    suite.start("quality", {"models": [L_MOE, P_NATIVE, P_POLY], "port": free_port()})
+    with pytest.raises(RpcError, match="not ended"):
+        suite.mark("quality", suite.state().run, 0, True)
+    suite.stop()
+    finish(suite)
+
+
 def test_quality_check_without_running_code(both, tmp_path, monkeypatch):
     from vram_orchestrator.benchmarks import quality
 
