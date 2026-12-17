@@ -654,6 +654,38 @@ def test_results_are_sorted_by_their_figures(qapp):
     assert best.font(1).bold() and best.background(0).style() != Qt.NoBrush and not again.tree.topLevelItem(1).font(1).bold()
 
 
+def test_a_risky_setting_asks_before_each_start(qapp, tab, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    class Risky(Toy):
+        def settings(self, config):
+            return [Setting("risk", "Risk", Kind.BOOL, True, warning="It may bite.")]
+
+    t = tab(Risky())
+    page = t.page()
+    asked, answer = [], [QMessageBox.Cancel]
+
+    def warn(_parent, _title, text, _buttons, default):
+        asked.append((text, default))
+        return answer[0]
+
+    def run(n):
+        page.start.click()
+        spin(qapp, lambda: page.earlier.count() == n and page.start.isEnabled() and page.start.text() == "Start benchmark")
+
+    monkeypatch.setattr(QMessageBox, "warning", warn)
+    page.start.click()
+    assert len(asked) == 1 and "It may bite." in asked[0][0] and asked[0][1] == QMessageBox.Cancel
+    assert t.suite.state() is None and page.start.isEnabled() and not page.calls.busy("run")
+    answer[0] = QMessageBox.Yes
+    run(1)
+    run(2)
+    assert len(asked) == 3
+    page.fields["risk"].set(False)
+    run(3)
+    assert len(asked) == 3  # no risk, no question
+
+
 def test_the_tab_deletes_a_run(qapp, tab, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 

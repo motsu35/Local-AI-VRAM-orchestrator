@@ -276,6 +276,24 @@ def test_quality_check(both, tmp_path):
     assert not list(Path(state.folder).glob("job.*"))
 
 
+def test_quality_check_without_running_code(both, tmp_path, monkeypatch):
+    from vram_orchestrator.benchmarks import quality
+
+    monkeypatch.setattr(quality, "run_code", lambda *a: pytest.fail("ran code"))
+    (both.llama / "answers.json").write_text(json.dumps(right_answers()))
+    suite = suite_for(both.config, tmp_path)
+    setting = next(s for i in suite.infos() if i.id == "quality" for s in i.settings if s.key == "code")
+    assert setting.default is True and "crude" in setting.warning and "abliterated or untrusted" in setting.warning
+    assert setting.label in setting.warning  # how to do without
+    suite.start("quality", {"models": [L_MOE, P_NATIVE, P_POLY], "port": free_port(), "code": False})
+    state = finish(suite)
+    assert state.phase == Phase.DONE, state.error
+    assert state.tables[0].rows[0][:5] == [L_SMALL, "100%", "–", "7/7", "7/7"] and "7%" in state.tables[0].note
+    assert any("Without the code tasks" in n for n in state.notes)
+    asked = len((both.llama / "asked.txt").read_text().splitlines())
+    assert asked == 1 + 14  # the warm-up, and the tasks that are left
+
+
 @pytest.mark.parametrize(("code", "stopped"), [
     ("import os\ndef f(): return os.getcwd()", "os is not available"),
     ("def f(): return open('/etc/hostname').read()", "raises NameError"),

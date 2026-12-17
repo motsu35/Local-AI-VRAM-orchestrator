@@ -9,6 +9,10 @@ The code comes from a model, so it gets no way to anything but computing: no fil
 but a few that only compute (and of those only what they list as theirs), no names or attributes that lead
 from an object to the interpreter, and limits on time, memory and output. What needs more than that fails its
 check, which is the safe way round.
+
+This is a crude sandbox all the same: Python was not made to be fenced in from within, and there is no barrier of
+the system's around the process. It stops accidents, not code that means to get out; the user is told so before
+each start (CODE_WARNING), and can leave the code tasks out.
 """
 
 from __future__ import annotations

@@ -94,8 +94,14 @@ difference of one or two may be chance. **What went wrong** lists the tasks each
 `answers.md` in the run's folder has every answer.
 
 The functions are run to check them. They are code a model wrote, so they run in a process of their
-own that can only compute: no files, network, programs or modules but a few such as `math` and `re`,
-and at most 5 seconds and 512 MB. Code that asks for more counts as wrong.
+own that is meant to only compute: no files, network, programs or modules but a few such as `math` and
+`re`, and at most 5 seconds and 512 MB. Code that asks for more counts as wrong.
+
+**This sandbox is a crude one, written in Python.** It stops accidents, not code that means to get out, so
+do not run abliterated or untrusted models with the code tasks; the benchmark warns of it before each start.
+With **Run code tasks** unchecked in the settings no code is run, and the 14 other tasks are still checked.
+Tool calls are never carried out, only compared with the right ones. A more secure sandbox will be released
+soon.
 
 ## Weight formats
 

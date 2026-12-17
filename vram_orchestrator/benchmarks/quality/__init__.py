@@ -25,6 +25,12 @@ from ..framework.types import Best, Column, Kind, Setting, Table
 from . import tasks as T
 from .tasks import Area, Task
 
+CODE_WARNING = (
+    "The code tasks run Python code that the models write, on the orchestrator's machine. The sandbox it runs in is a crude one, "
+    "written in Python: it is no protection against code that means to get out.\n\n"
+    "Do not run abliterated or untrusted models with it.\n\n"
+    "To run no code, uncheck “Run code tasks” in the settings: the tool calls and the questions are still checked. A more "
+    "secure sandbox will be released soon.")
 SANDBOX = Path(__file__).with_name("sandbox.py")
 
 
@@ -53,6 +59,8 @@ class Quality(Tool):
     def settings(self, config) -> list[Setting]:
         return [
             models_setting(config),
+            Setting("code", "Run code tasks", Kind.BOOL, True, "The models write Python functions, which are run in a crude sandbox "
+                    "to check them. Uncheck it for models you do not trust: no code is run then.", warning=CODE_WARNING),
             Setting("thinking", "Let them think", Kind.BOOL, False, "Better answers, and several times as long. A model that "
                     "cannot think is not changed by it."),
             Setting("tokens", "Longest answer", Kind.INT, 2048, "Tokens; an answer cut off here is wrong. With thinking, at least "
@@ -63,11 +71,14 @@ class Quality(Tool):
     def run(self, run: Run) -> None:
         todo, thinking = chosen_models(run), run.settings["thinking"]
         tokens = max(run.settings["tokens"], 8192) if thinking else run.settings["tokens"]
-        table = Table("Models", self.COLUMNS, note=f"One task is {100 / len(T.TASKS):.0f}% of the total: a difference of one or "
+        tasks = [t for t in T.TASKS if t.area != Area.CODE or run.settings["code"]]
+        table = Table("Models", self.COLUMNS, note=f"One task is {100 / len(tasks):.0f}% of the total: a difference of one or "
                                                    "two tasks may be chance.")
         wrong = Table("What went wrong", self.WRONG)
         run.table(table)
         run.note(f"Task set {T.VERSION}, temperature 0, thinking {'on' if thinking else 'off'}.")
+        if not run.settings["code"]:
+            run.note("Without the code tasks: the share that is right does not compare with runs that have them.")
         for i, m in enumerate(todo):
             name = f"{m.label} ({i + 1} of {len(todo)})"
             run.say(f"{name}: loading", i / len(todo))
@@ -75,8 +86,8 @@ class Quality(Tool):
                 with m.source.serve(run, m.name, Step("quality", tokens + 4096)) as server:
                     warm_up(server)
                     right, seconds, written = dict.fromkeys(Area, 0), 0.0, 0
-                    for k, task in enumerate(T.TASKS):
-                        run.say(f"{name}: {task.area}, {task.name}", (i + 0.2 + 0.8 * k / len(T.TASKS)) / len(todo))
+                    for k, task in enumerate(tasks):
+                        run.say(f"{name}: {task.area}, {task.name}", (i + 0.2 + 0.8 * k / len(tasks)) / len(todo))
                         answer, = server.ask(server.chat(task.messages, tokens, thinking=thinking, tools=task.tools))
                         if answer.error.startswith("lost the server"):
                             raise BenchError(answer.error)
@@ -87,9 +98,9 @@ class Quality(Tool):
                         if problem:
                             wrong.rows.append([m.label, f"{task.area}: {task.name}", why(problem)])
                             run.table(wrong)
-                of = {a: sum(t.area == a for t in T.TASKS) for a in Area}
-                table.rows.append([m.label, f"{100 * sum(right.values()) / len(T.TASKS):.0f}%",
-                                   *(f"{right[a]}/{of[a]}" for a in Area), figure(seconds, 0), f"{written:,}", ""])
+                of = {a: sum(t.area == a for t in tasks) for a in Area}
+                table.rows.append([m.label, f"{100 * sum(right.values()) / len(tasks):.0f}%",
+                                   *(f"{right[a]}/{of[a]}" if of[a] else "–" for a in Area), figure(seconds, 0), f"{written:,}", ""])
             except BenchError as e:
                 run.line(f"  {e}")
                 table.rows.append([m.label, *["–"] * 6, why(str(e))])

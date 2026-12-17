@@ -64,6 +64,7 @@ dependency to `pyproject.toml` unless the user agrees.
   away, so their defaults must suit a first run.
 - `from_model="context"` with `manual=32768` gives a number a **From the model** box. Its names are the keys of
   `FACTS` in `framework/servers.py`. The default `None` means the box is checked.
+- `warning="..."` on a `BOOL` is for one that is a risk when it is on: the user has to agree to it before each start.
 - If it cannot run on this machine at all, raise `RpcError("why, and what to do")` (`vram_orchestrator/control.py`).
 
 ## 3. Measuring a model
@@ -101,7 +102,8 @@ with m.source.serve(run, m.name, Step("tag", context=8192)) as server:
   something compiled). Both are in `state/`, not in git.
 - In loops of your own, call `run.check()`, and `run.wait(seconds)` instead of `time.sleep`: they are how Stop
   gets through.
-- Do not run code a model wrote, unless through `quality/sandbox.py`.
+- Do not run code a model wrote, unless through `quality/sandbox.py`. That is a crude sandbox, so let the user turn
+  it off with a setting that has a `warning`, as `quality/__init__.py` does.
 
 ## 5. Results
 

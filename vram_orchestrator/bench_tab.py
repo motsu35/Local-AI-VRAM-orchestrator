@@ -205,11 +205,20 @@ class ToolPage(QWidget):
             self.calls.start("run", self.tab.orch.benchmark_stop, failed=self._failed)
             self.start.setEnabled(False)
             return
+        if not self._agreed():
+            return
         self._filled = True
         self.earlier.setCurrentIndex(0)
         self.start.setEnabled(False)
         self.calls.start("run", self.tab.orch.benchmark_start, self.info.id, self.values(),
                          done=lambda _: self.tab.poll(), failed=self._failed)
+
+    def _agreed(self) -> bool:
+        """The user accepts the risks of the settings that are on."""
+        risks = [f.setting.warning for f in self.fields.values() if f.setting.warning and f.value()]
+        return not risks or QMessageBox.warning(
+            self, self.info.title, "\n\n".join([*risks, "Run it anyway?"]), QMessageBox.Yes | QMessageBox.Cancel,
+            QMessageBox.Cancel) == QMessageBox.Yes
 
     def _failed(self, error: str) -> None:
         self.start.setEnabled(not self.info.problem)
