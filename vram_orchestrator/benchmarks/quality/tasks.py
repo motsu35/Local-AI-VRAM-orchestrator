@@ -21,6 +21,17 @@ class Area(StrEnum):
 
 
 @dataclass(frozen=True)
+class Judge:
+    """Whether an answer is right: (text, calls) -> what is wrong with it ("": nothing)."""
+
+    expected: str  # the right answer, for the user
+    wrong: Callable[[str, list[dict]], str]
+
+    def __call__(self, text: str, calls: list[dict]) -> str:
+        return self.wrong(text, calls)
+
+
+@dataclass(frozen=True)
 class Task:
     area: Area
     name: str
@@ -28,8 +39,7 @@ class Task:
     # CODE: [expression, what it must give] each, for the code of the answer.
     checks: list[list] = field(default_factory=list)
     tools: list[dict] | None = None
-    # The others: (text, calls) -> what is wrong with it ("": nothing).
-    judge: Callable[[str, list[dict]], str] | None = None
+    judge: Judge | None = None  # the others
 
 
 # ----- code ----------------------------------------------------------------------------------------------------
@@ -126,12 +136,24 @@ _TOOLS = [
 ]
 
 
-def _calls(*expected: tuple[str, dict]) -> Callable[[str, list[dict]], str]:
+def call_text(name: str, arguments: str | dict) -> str:
+    """A call as one reads it: get_weather(city="Oslo", days=3). `arguments`: JSON text, or what it says."""
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments or "{}")
+        except ValueError:
+            pass
+    if not isinstance(arguments, dict):
+        return f"{name}({arguments})"
+    return f"{name}({', '.join(f'{k}={json.dumps(v, ensure_ascii=False)}' for k, v in arguments.items())})"
+
+
+def _calls(*expected: tuple[str, dict]) -> Judge:
     """Exactly these calls, in any order. A None argument may be left out or be anything."""
 
-    def judge(text: str, calls: list[dict]) -> str:
+    def wrong(text: str, calls: list[dict]) -> str:
         if not calls:
-            return f"no tool was called; it said: {text.strip()[:80]!r}"
+            return "no tool was called"
         if len(calls) != len(expected):
             return f"{len(calls)} calls, not {len(expected)}: {', '.join(c['name'] for c in calls)}"
         left = list(expected)
@@ -140,27 +162,36 @@ def _calls(*expected: tuple[str, dict]) -> Callable[[str, list[dict]], str]:
                 given = json.loads(call["arguments"] or "{}")
             except ValueError:
                 return f"{call['name']}: its arguments are not JSON"
-            match = next((e for e in left if e[0] == call["name"] and isinstance(given, dict) and _same(given, e[1])), None)
-            if match is None:
-                return f"{call['name']}({call['arguments'][:80]})"
+            if not isinstance(given, dict):
+                return f"{call['name']}: its arguments are not an object"
+            if (match := next((e for e in left if e[0] == call["name"] and not _differences(given, e[1])), None)) is None:
+                return _off(call["name"], given, left)
             left.remove(match)
         return ""
 
-    return judge
+    return Judge("\n".join(call_text(name, {k: v for k, v in args.items() if v is not None}) for name, args in expected), wrong)
 
 
-def _same(given: dict, expected: dict) -> bool:
-    return set(given) <= set(expected) and all(v is None or given.get(k) == v for k, v in expected.items())
+def _off(name: str, given: dict, expected: list[tuple[str, dict]]) -> str:
+    """How a call differs from the expected one it comes closest to."""
+    same = [_differences(given, args) for n, args in expected if n == name]
+    return f"{name}: {', '.join(min(same, key=len))}" if same else f"it called {name}, not {expected[0][0]}"
 
 
-def _no_call(*words: str) -> Callable[[str, list[dict]], str]:
-    def judge(text: str, calls: list[dict]) -> str:
+def _differences(given: dict, expected: dict) -> list[str]:
+    out = [f"{k} is missing" if k not in given else f"{k} is {json.dumps(given[k], ensure_ascii=False)}, not "
+           f"{json.dumps(v, ensure_ascii=False)}" for k, v in expected.items() if v is not None and given.get(k) != v]
+    return out + [f"{k} was not asked for" for k in given if k not in expected]
+
+
+def _no_call(*words: str) -> Judge:
+    def wrong(text: str, calls: list[dict]) -> str:
         if calls:
             return f"it called {calls[0]['name']}, which was not needed"
         missing = [w for w in words if w.lower() not in text.lower()]
         return f"the answer lacks {missing[0]!r}" if missing else ""
 
-    return judge
+    return Judge(f"No tool call, and an answer with {' and '.join(words)} in it", wrong)
 
 
 def _use(name: str, judge, *messages: str | dict) -> Task:
@@ -194,32 +225,34 @@ _TOOL_USE = [
 # ----- answers ---------------------------------------------------------------------------------------------------
 
 
-def _last_number(expected: float) -> Callable[[str, list[dict]], str]:
-    def judge(text: str, _calls: list[dict]) -> str:
+def _last_number(expected: float) -> Judge:
+    def wrong(text: str, _calls: list[dict]) -> str:
         found = re.findall(r"-?\d[\d,]*(?:\.\d+)?", text)
         got = float(found[-1].replace(",", "")) if found else None
-        return "" if got == expected else f"{got if got is not None else 'no number'}, not {expected:g}"
+        return "" if got == expected else f"{f'{got:g}' if got is not None else 'no number'}, not {expected:g}"
 
-    return judge
+    return Judge(f"{expected:g}, as the last number of the answer", wrong)
 
 
-def _is_json(expected) -> Callable[[str, list[dict]], str]:
-    def judge(text: str, _calls: list[dict]) -> str:
+def _is_json(expected: dict) -> Judge:
+    def wrong(text: str, _calls: list[dict]) -> str:
         try:
             got = json.loads(text.strip())
         except ValueError:
-            return f"not JSON alone: {text.strip()[:60]!r}"
-        return "" if got == expected else f"{json.dumps(got)[:90]}"
+            return "it is not JSON alone"
+        if got == expected:
+            return ""
+        return ", ".join(_differences(got, expected)) if isinstance(got, dict) else "it is not a JSON object"
 
-    return judge
+    return Judge(f"This JSON, and nothing else:\n{json.dumps(expected, ensure_ascii=False)}", wrong)
 
 
-def _exactly(expected: str) -> Callable[[str, list[dict]], str]:
-    def judge(text: str, _calls: list[dict]) -> str:
+def _exactly(expected: str) -> Judge:
+    def wrong(text: str, _calls: list[dict]) -> str:
         got = text.strip().strip("`").strip()
         return "" if got == expected else f"{got[:60]!r}, not {expected!r}"
 
-    return judge
+    return Judge(f"{expected}\n(and nothing else)", wrong)
 
 
 def _say(name: str, judge, text: str) -> Task:

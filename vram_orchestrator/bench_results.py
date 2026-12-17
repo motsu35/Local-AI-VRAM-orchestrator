@@ -35,6 +35,12 @@ class _Row(QTreeWidgetItem):
         return a < b
 
 
+def explained(tip: list[tuple[str, str]]) -> str:
+    """A cell's explanation (Table.tips) as a tooltip. Its texts are shown as they are: they may be a model's."""
+    return "".join(f'<p><b>{html.escape(title)}</b></p><p style="white-space: pre-wrap; margin-top: 0">{html.escape(text)}</p>'
+                   for title, text in tip)
+
+
 class TableView(QWidget):
     def __init__(self, table: Table, order: Order | None = None, parent=None):
         super().__init__(parent)
@@ -94,6 +100,8 @@ class TableView(QWidget):
                 item.setFont(col, font)
                 item.setBackground(col, QBrush(BEST_CELL))
                 item.setToolTip(col, f"The best of this column: {row[col]}")
+            if tip := (table.tips or {}).get((i, col)):
+                item.setToolTip(col, explained(tip))
 
     def order(self) -> Order | None:
         """How it is sorted, for the table that takes its place; None: as it came."""

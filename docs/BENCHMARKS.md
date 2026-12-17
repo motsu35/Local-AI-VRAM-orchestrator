@@ -90,8 +90,8 @@ it compares to no drafting, and how many guesses were right.
 right one, with the right arguments, or none), and 7 questions (sums, reading code, finding a fact, keeping
 to a format). **Run code tasks**, off by default, adds 8 Python functions. It is made to compare the quantisations of a model
 and to notice the one that got too small; it is not a ranking of models. One task is about 7% (5% with
-the code tasks), so a difference of one or two may be chance. **What went wrong** lists the tasks each model failed, and
-`answers.md` in the run's folder has every answer.
+the code tasks), so a difference of one or two may be chance. **What went wrong** lists the tasks each model failed (rest
+the mouse on **What was wrong** for the task, what was expected and what the model gave), and `answers.md` in the run's folder has every answer.
 
 With the code tasks on, the functions are run to check them. They are code a model wrote, so they run in a process of their
 own that is meant to only compute: no files, network, programs or modules but a few such as `math` and

@@ -689,6 +689,21 @@ def test_a_risky_setting_asks_before_each_start(qapp, tab, monkeypatch):
     assert page.values()["risk"] is False
 
 
+def test_a_cell_explains_itself(qapp):
+    from PySide6.QtCore import Qt
+
+    from vram_orchestrator.bench_results import TableView
+
+    table = Table("T", [Column("Name", text=True), Column("Wrong", text=True)])
+    table.add(["b", "short"])
+    table.add(["a", "short"], [("Expected", "1 < 2"), ("Got", "<img src=x>\n2")])
+    view = TableView(table)
+    view.tree.sortByColumn(0, Qt.AscendingOrder)  # it goes with its row
+    first, second = view.tree.topLevelItem(0), view.tree.topLevelItem(1)
+    assert "1 &lt; 2" in first.toolTip(1) and "&lt;img src=x&gt;\n2" in first.toolTip(1) and first.toolTip(0) == ""
+    assert second.toolTip(1) == ""
+
+
 def test_the_tab_deletes_a_run(qapp, tab, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 

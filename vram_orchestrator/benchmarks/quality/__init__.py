@@ -9,12 +9,12 @@ from __future__ import annotations
 import json
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..framework.client import Answer, why
 from ..framework.measure import figure, warm_up
 from ..framework.servers import (
-    Server,
     Step,
     chosen_models,
     models_setting,
@@ -38,7 +38,7 @@ class Quality(Tool):
     id = "quality"
     order = 50
     title = "Quality check"
-    about = (f"Whether a model, or a smaller quantisation of it, still answers well: small fixed tasks with one right answer each: tool "
+    about = ("Whether a model, or a smaller quantisation of it, still answers well: small fixed tasks with one right answer each: tool "
              "calls and questions, and, if you turn them on in the settings, Python functions that are run to check them. A few "
              "minutes per model.")
     COLUMNS = [
@@ -54,7 +54,8 @@ class Quality(Tool):
     WRONG = [
         Column("Model", text=True),
         Column("Task", text=True),
-        Column("What was wrong", "Its whole answers are in the run's folder (answers.md).", text=True),
+        Column("What was wrong", "Rest the mouse on one for the task, what was expected and what the model gave. Its whole "
+               "answers are in the run's folder (answers.md).", text=True),
     ]
 
     def settings(self, config) -> list[Setting]:
@@ -93,12 +94,13 @@ class Quality(Tool):
                         answer, = server.ask(server.chat(task.messages, tokens, thinking=thinking, tools=task.tools))
                         if answer.error.startswith("lost the server"):
                             raise BenchError(answer.error)
-                        problem = self._judge(run, server, m.label, task, answer)
-                        right[task.area] += not problem
+                        verdict = judge(run, task, answer)
+                        _keep(run, m.label, task, answer, verdict)
+                        right[task.area] += verdict is None
                         seconds += (answer.last or answer.sent) - answer.sent
                         written += answer.tokens
-                        if problem:
-                            wrong.rows.append([m.label, f"{task.area}: {task.name}", why(problem)])
+                        if verdict is not None:
+                            wrong.add([m.label, f"{task.area}: {task.name}", why(verdict.problem)], verdict.explained(task))
                             run.table(wrong)
                 of = {a: sum(t.area == a for t in tasks) for a in Area}
                 table.rows.append([m.label, f"{100 * sum(right.values()) / len(tasks):.0f}%",
@@ -109,33 +111,108 @@ class Quality(Tool):
         if all(row[1] == "–" for row in table.rows):
             raise BenchError(f"No model could be checked. {table.rows[0][0]}: {table.rows[0][-1]}")
 
-    def _judge(self, run: Run, server: Server, model: str, task: Task, answer: Answer) -> str:
-        """What is wrong with the answer; "": nothing."""
-        if answer.error:
-            problem = answer.error
-        elif answer.finish == "length":
-            problem = "cut off: it did not finish within the longest answer"
-        elif task.judge is not None:
-            problem = task.judge(answer.text, answer.calls)
-        else:
-            problem = run_code(run, T.code_of(answer.text), task.checks)
-        with open(run.folder / "answers.md", "a", encoding="utf-8") as f:
-            calls = "".join(f"\n\n{c['name']}({c['arguments']})" for c in answer.calls)
-            f.write(f"## {model}: {task.name} ({problem or 'right'})\n\n{answer.text}{calls}\n\n")
-        return problem
+
+PART = 700  # characters of a text in an explanation
 
 
-def run_code(run: Run, code: str, checks: list) -> str:
-    """Run code a model wrote against checks, in a process that can only compute (sandbox.py)."""
+@dataclass
+class Wrong:
+    """What was wrong with an answer."""
+
+    problem: str  # in a line
+    expected: str
+    got: str
+
+    def explained(self, task: Task) -> list[tuple[str, str]]:
+        asked = [m["content"] for m in task.messages if m["role"] == "user"][-1]
+        return [("The task", shortened(asked)), ("Expected", shortened(self.expected)), ("What the model gave", self.got),
+                ("What was wrong", shortened(self.problem))]
+
+
+def shortened(text: str, end: bool = False) -> str:
+    """Its beginning, or its end."""
+    text = text.strip()
+    if len(text) <= PART:
+        return text
+    return f"… {text[-PART:]}" if end else f"{text[:PART]} …"
+
+
+def judge(run: Run, task: Task, answer: Answer) -> Wrong | None:
+    """None: the answer is right."""
+    expected = task.judge.expected if task.judge is not None else "\n".join(f"{e} → {shown(v)}" for e, v in task.checks)
+    said = shortened(answer.text, end=True) or "(nothing)"
+    if answer.error:
+        return Wrong(answer.error, expected, said)
+    if answer.finish == "length":
+        return Wrong("cut off: it did not finish within the longest answer", expected, said)
+    if task.judge is not None:
+        problem = task.judge(answer.text, answer.calls)
+        calls = [T.call_text(c["name"], c["arguments"]) for c in answer.calls]
+        if calls:
+            said = shortened("\n".join(calls))
+        elif task.area == Area.TOOLS:
+            said = f"No tool call. It said:\n{said}"
+        return Wrong(problem, expected, said) if problem else None
+    failed = run_code(run, T.code_of(answer.text), task.checks)
+    if not failed:
+        return None
+    first = failed[0]
+    more = f" (and {len(failed) - 1} more)" if len(failed) > 1 else ""
+    return Wrong(f"{first}{more}", "\n".join(f"{f.check} → {f.expected}" if f.check else f.expected for f in failed),
+                 shortened("\n".join(f"{f.check} → {f.got}" if f.check else f.got for f in failed)))
+
+
+def shown(expected) -> str:
+    """What a check must give, as the sandbox writes it."""
+    return expected if isinstance(expected, str) and expected.startswith("raises ") else repr(expected)
+
+
+def _keep(run: Run, model: str, task: Task, answer: Answer, wrong: Wrong | None) -> None:
+    with open(run.folder / "answers.md", "a", encoding="utf-8") as f:
+        calls = "".join(f"\n\n{T.call_text(c['name'], c['arguments'])}" for c in answer.calls)
+        verdict = f"wrong: {wrong.problem}" if wrong is not None else "right"
+        expected = f"\n\nExpected:\n\n{wrong.expected}" if wrong is not None else ""
+        f.write(f"## {model}: {task.name} ({verdict})\n\n{answer.text}{calls}{expected}\n\n")
+
+
+@dataclass
+class Failed:
+    """A check the model's code did not pass."""
+
+    check: str  # "": the code as a whole
+    expected: str
+    got: str
+
+    def __str__(self) -> str:
+        if not self.check:
+            return self.got
+        got = self.got if self.got.startswith("raises ") else f"gives {self.got}"
+        if self.expected.startswith("raises "):
+            return f"{self.check} {got}, and should raise {self.expected.removeprefix('raises ')}"
+        return f"{self.check} {got}, not {self.expected}"
+
+
+def run_code(run: Run, code: str, checks: list) -> list[Failed]:
+    """Run code a model wrote against checks, in a process that can only compute (sandbox.py). []: it passes."""
     job, said = run.folder / "job.json", run.folder / "job.log"
     job.write_text(json.dumps({"code": code, "checks": checks}), encoding="utf-8")
+    ended = True
     try:
-        out = run.output_of([sys.executable, "-I", "-S", SANDBOX, job], said, env={"PATH": os.defpath}, cwd=run.folder)
-        return str(json.loads(out.strip().splitlines()[-1]))
-    except BenchError:
-        return "it ran too long, took too much memory or crashed"
-    except (ValueError, IndexError):
-        return "it printed something else than its result"
+        try:
+            run.output_of([sys.executable, "-I", "-S", SANDBOX, job], said, env={"PATH": os.defpath}, cwd=run.folder)
+        except BenchError:
+            ended = False
+        out = []
+        for line in said.read_text(errors="replace").splitlines() if said.exists() else ():
+            try:
+                found = json.loads(line)
+            except ValueError:  # what Python said when it crashed
+                continue
+            if isinstance(found, list) and len(found) == 3:
+                out.append(Failed(*map(str, found)))
+        if not ended:
+            out.append(Failed("", "an end within 5 seconds and 512 MB", "it ran too long, took too much memory or crashed"))
+        return out
     finally:
         job.unlink(missing_ok=True)
         said.unlink(missing_ok=True)

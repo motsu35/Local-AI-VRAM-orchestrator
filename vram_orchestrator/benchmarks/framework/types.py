@@ -64,6 +64,14 @@ class Table:
     rows: list[list[str]] = field(default_factory=list)
     note: str = ""
     unranked: list[int] | None = None  # rows that cannot be the best (their results are wrong)
+    # (row, column) -> what is shown when the mouse rests on that cell, as (title, text) parts.
+    tips: dict[tuple[int, int], list[tuple[str, str]]] | None = None
+
+    def add(self, row: list[str], tip: list[tuple[str, str]] | None = None) -> None:
+        """Add a row; `tip` explains its last cell."""
+        if tip:
+            self.tips = {**(self.tips or {}), (len(self.rows), len(row) - 1): tip}
+        self.rows.append(row)
 
 
 @dataclass

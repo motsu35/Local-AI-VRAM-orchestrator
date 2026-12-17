@@ -2,7 +2,8 @@
 
     python -I -S sandbox.py job.json      {"code": ..., "checks": [[expression, expected], ...]}
 
-It prints one line of JSON: "" when every check holds, else what went wrong. This file is run as a program
+It prints a line of JSON for every check that fails, [expression, expected, got], as it goes (the code may never
+end), and [] at the end. Code that cannot be loaded fails one check without an expression. This file is run as a program
 of its own and imports nothing of the orchestrator.
 
 The code comes from a model, so it gets no way to anything but computing: no file, network, process or module
@@ -87,7 +88,8 @@ def plain(value):
     return value
 
 
-def check(code: str, checks: list) -> str:
+def check(code: str, checks: list, say) -> None:
+    """say(expression, expected, got) for every check that fails."""
     names = {n: getattr(builtins, n) for n in BUILTINS}
     names |= {n: v for n, v in vars(builtins).items() if isinstance(v, type) and issubclass(v, Exception)}
     names |= {"__import__": importer, "print": lambda *a, **k: None, "type": lambda value: type(value)}
@@ -97,17 +99,23 @@ def check(code: str, checks: list) -> str:
         look(tree)
         exec(compile(tree, "answer", "exec"), scope)  # noqa: S102 - see the top of this file
     except Refused as e:
-        return f"not run: {e}"
+        say("", "code that can be run", f"not run: {e}")
+        return
     except BaseException as e:  # noqa: BLE001 - whatever it does is a failed check
-        return f"{type(e).__name__}: {e}"
+        say("", "code that can be run", f"{type(e).__name__}: {e}")
+        return
     for expression, expected in checks:
         try:
             got = plain(eval(expression, scope))  # noqa: S307 - the benchmark's own expression
+            if got == expected:
+                continue
+            shown = f"{got!r:.300}"
         except BaseException as e:  # noqa: BLE001
-            got = f"raises {type(e).__name__}"
-        if got != expected:
-            return f"{expression} gives {got!r:.80}, not {expected!r:.80}"
-    return ""
+            if expected == f"raises {type(e).__name__}":
+                continue
+            shown = f"raises {type(e).__name__}"
+        wanted = expected if isinstance(expected, str) and expected.startswith("raises ") else repr(expected)
+        say(expression, wanted, shown)
 
 
 def limit() -> None:
@@ -123,4 +131,5 @@ if __name__ == "__main__":
         importlib.import_module(module)
     sys.modules["answer"] = types.ModuleType("answer")  # dataclasses looks up the module of a class
     limit()
-    print(json.dumps(check(job["code"], job["checks"])))
+    check(job["code"], job["checks"], lambda *failed: print(json.dumps(failed), flush=True))
+    print("[]")

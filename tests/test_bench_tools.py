@@ -28,7 +28,7 @@ from vram_orchestrator.benchmarks.framework.types import (
     Setting,
     Table,
 )
-from vram_orchestrator.benchmarks.quality import run_code
+from vram_orchestrator.benchmarks.quality import judge, run_code
 from vram_orchestrator.benchmarks.quality import tasks as T
 from vram_orchestrator.config import Config, ServiceConfig
 from vram_orchestrator.control import RpcError
@@ -253,7 +253,7 @@ def test_every_task_can_be_answered(task, run):
     """The right answer passes, and neither nothing nor another task's answer does."""
     def judged(answer: dict) -> str:
         if task.judge is None:
-            return run_code(run, T.code_of(answer.get("text", "")), task.checks)
+            return "; ".join(map(str, run_code(run, T.code_of(answer.get("text", "")), task.checks)))
         return task.judge(answer.get("text", ""), [{"name": n, "arguments": json.dumps(a)} for n, a in answer.get("calls", [])])
 
     assert judged(right_answer(task)) == ""
@@ -272,6 +272,9 @@ def test_quality_check(both, tmp_path):
     table, failed = state.tables
     assert table.rows[0][:5] == [L_SMALL, "100%", "8/8", "7/7", "7/7"] and table.rows[1][:3] == [P_POLY, "95%", "7/8"]
     assert [r[:2] for r in failed.rows] == [[P_POLY, "Code: Roman numerals"]] and "not 'MCMXCIV'" in failed.rows[0][2]
+    tip = dict(suite.result("quality", state.run).tables[1].tips[0, 2])  # kept with the results
+    assert "to_roman(1994) → 'MCMXCIV'" in tip["Expected"] and "to_roman(1994) → 'I'" in tip["What the model gave"]
+    assert "to_roman(0) → raises ValueError" in tip["Expected"] and "Roman numeral" in tip["The task"]
     assert "def to_roman(n): return 'I'" in (Path(state.folder) / "answers.md").read_text()
     assert not list(Path(state.folder).glob("job.*"))
 
@@ -315,7 +318,8 @@ def test_quality_check_without_running_code(both, tmp_path, monkeypatch):
     ("def f(): return f()", "raises RecursionError"),
 ])
 def test_code_of_a_model_can_only_compute(code, stopped, run):
-    assert stopped in run_code(run, code, [["bool(f()) or True", True]])
+    (failed,) = run_code(run, code, [["bool(f()) or True", True]])
+    assert stopped in failed.got
 
 
 def test_what_code_may_use(run):
@@ -324,7 +328,36 @@ def test_what_code_may_use(run):
             "    def __init_subclass__(cls): pass\n\n    @property\n    def z(self): return math.floor(self.x / 2)\n\n"
             "def f(n: Optional[int] = 5) -> int:\n    print('hello')\n    return P(n).z if type(n) is int else 0\n\nif __name__ == '__main__':\n"
             "    raise SystemExit(1)\n")
-    assert run_code(run, code, [["f()", 2], ["(1, 2)", [1, 2]]]) == ""
+    assert run_code(run, code, [["f()", 2], ["(1, 2)", [1, 2]]]) == []
+
+
+def test_every_failed_check_is_told(run):
+    code = "def f(n):\n    if n == 3: raise KeyError\n    while n == 4: pass\n    return n"
+    failed = run_code(run, code, [["f(1)", 1], ["f(2)", "two"], ["f(3)", "raises ValueError"], ["f(4)", 4], ["f(5)", 5]])
+    assert [(f.check, f.expected, f.got) for f in failed[:2]] == [("f(2)", "'two'", "2"), ("f(3)", "raises ValueError", "raises KeyError")]
+    assert len(failed) == 3 and "ran too long" in failed[2].got  # what came before is not lost
+    assert [str(f) for f in failed[:2]] == ["f(2) gives 2, not 'two'", "f(3) raises KeyError, and should raise ValueError"]
+
+
+@pytest.mark.parametrize(("name", "calls", "text", "problem", "expected", "got"), [
+    ("One call", [("get_weather", {"city": "Oslo", "days": 3, "unit": "celsius"})], "", 'get_weather: unit is "celsius", not "fahrenheit"',
+     'get_weather(city="Oslo", days=3, unit="fahrenheit")', 'get_weather(city="Oslo", days=3, unit="celsius")'),
+    ("Part of a file", [("read_file", {"path": "docs/setup.md", "last_line": 60, "x": 1})], "",
+     "read_file: first_line is missing, x was not asked for", 'read_file(path="docs/setup.md", first_line=40, last_line=60)', "x=1"),
+    ("The right tool", [("read_file", {"path": "src"})], "", "it called read_file, not search_files", "search_files(", "read_file("),
+    ("One call", [], "It is cold <there>.", "no tool was called", "get_weather(", "No tool call. It said:\nIt is cold <there>."),
+    ("No tool needed", [("get_weather", {})], "", "it called get_weather, which was not needed", "No tool call", "get_weather()"),
+    ("Trains", [], "It is 84 km/h, so 126.", "126, not 252", "252, as the last number", "so 126."),
+    ("Extract JSON", [], '{"name": "Mara Lind", "age": 35}', "age is 35, not 34", '"age": 34', '"age": 35'),
+    ("Follow the format", [], "fig|plum", "'fig|plum', not 'plum|fig|apple'", "plum|fig|apple", "fig|plum"),
+])
+def test_what_was_wrong_is_explained(run, name, calls, text, problem, expected, got):
+    task = next(t for t in T.TASKS if t.name == name)
+    answer = Answer(0.0, text=text, finish="stop", calls=[{"name": n, "arguments": json.dumps(a)} for n, a in calls])
+    tip = dict(judge(run, task, answer).explained(task))
+    assert list(tip) == ["The task", "Expected", "What the model gave", "What was wrong"]
+    assert tip["What was wrong"].startswith(problem) and expected in tip["Expected"] and got in tip["What the model gave"]
+    assert tip["The task"][:20] in next(m["content"] for m in task.messages if m["role"] == "user")
 
 
 def test_code_is_taken_from_the_block_that_has_it():
